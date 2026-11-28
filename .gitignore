@@ -1,0 +1,59 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Dependencies & Build outputs
+node_modules
+dist
+dist-ssr
+coverage/
+*.local
+*.tsbuildinfo
+.cache/
+.eslintcache
+src-tauri/WixTools/
+
+# Secrets, Keys & Environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.cer
+*.mobileprovision
+local.properties
+keystore.properties
+*credentials*.json
+secrets/
+
+# Local test vaults & databases
+test-vault/
+.vaultn/
+*.db
+*.sqlite
+*.sqlite3
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+*.bak
+*.orig
+*.tmp
