@@ -1,0 +1,459 @@
+use std::cmp::Ordering;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::security::{
+    atomic_write_file, parse_safe_relative_components, read_bounded_utf8, resolve_existing_path,
+    resolve_new_path, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
+};
+use crate::settings::{
+    load_app_settings, load_vault_settings, save_app_settings, save_vault_settings,
+};
+use crate::state::{
+    AppSettings, AppState, NodeKind, SortOrder, TreeNode, VaultInfo, VaultSettings,
+};
+
+fn vault_name_from_path(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| String::from("Vault"))
+}
+
+fn require_vault_root(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+    let guard = state.lock_vault_root()?;
+    guard
+        .clone()
+        .ok_or_else(|| String::from("No vault is currently open"))
+}
+
+fn canonicalize_vault_dir(path: &Path) -> Result<PathBuf, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Invalid vault directory: {e}"))?;
+    if !meta.is_dir() {
+        return Err(String::from("Selected vault path is not a directory"));
+    }
+    fs::canonicalize(path).map_err(|e| format!("Failed to resolve vault directory: {e}"))
+}
+
+fn format_rel_path(segments: &[String]) -> String {
+    segments.join("/")
+}
+
+fn sort_tree_nodes(nodes: &mut [TreeNode], sort_order: SortOrder) {
+    nodes.sort_by(|a, b| match sort_order {
+        SortOrder::FoldersFirst => match (a.kind, b.kind) {
+            (NodeKind::Folder, NodeKind::File) => Ordering::Less,
+            (NodeKind::File, NodeKind::Folder) => Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)),
+        },
+        SortOrder::Alphabetical => {
+            a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name))
+        }
+    });
+}
+
+fn collect_tree(
+    dir: &Path,
+    prefix_segments: &[String],
+    depth: usize,
+    sort_order: SortOrder,
+) -> Result<Vec<TreeNode>, String> {
+    if depth >= MAX_TREE_DEPTH {
+        return Ok(Vec::new());
+    }
+
+    let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
+    let mut nodes = Vec::new();
+
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+
+        // Never traverse or expose symlinks
+        if file_type.is_symlink() {
+            continue;
+        }
+
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+
+        if name.eq_ignore_ascii_case(VAULT_META_DIR) || name.starts_with(".vaultn-tmp-") {
+            continue;
+        }
+
+        let mut segments = prefix_segments.to_vec();
+        segments.push(name.to_owned());
+        let relative_path = format_rel_path(&segments);
+
+        if file_type.is_dir() {
+            let children = collect_tree(&entry.path(), &segments, depth + 1, sort_order)?;
+            nodes.push(TreeNode {
+                name: name.to_owned(),
+                relative_path,
+                kind: NodeKind::Folder,
+                children: Some(children),
+            });
+        } else if file_type.is_file() {
+            nodes.push(TreeNode {
+                name: name.to_owned(),
+                relative_path,
+                kind: NodeKind::File,
+                children: None,
+            });
+        }
+    }
+
+    sort_tree_nodes(&mut nodes, sort_order);
+    Ok(nodes)
+}
+
+fn remove_dir_safe(dir: &Path, depth: usize) -> Result<(), String> {
+    if depth >= MAX_TREE_DEPTH {
+        return Err(String::from("Directory nesting exceeds maximum allowed depth"));
+    }
+
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed to inspect directory: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(String::from("Refusing to delete non-directory or symbolic link"));
+    }
+
+    let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| format!("Failed to read directory entry: {e}"))?;
+        let path = entry.path();
+        let entry_meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("Failed to inspect entry metadata: {e}"))?;
+
+        if entry_meta.file_type().is_symlink() {
+            return Err(String::from("Refusing to delete directory containing symbolic links"));
+        }
+
+        if entry_meta.is_dir() {
+            remove_dir_safe(&path, depth + 1)?;
+        } else {
+            fs::remove_file(&path).map_err(|e| format!("Failed to delete file: {e}"))?;
+        }
+    }
+
+    fs::remove_dir(dir).map_err(|e| format!("Failed to remove directory: {e}"))
+}
+
+#[tauri::command]
+pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Option<VaultInfo>, String> {
+    let settings = load_app_settings(&app).unwrap_or_default();
+    let Some(last_path) = settings.last_vault_path else {
+        let mut guard = state.lock_vault_root()?;
+        *guard = None;
+        return Ok(None);
+    };
+
+    let candidate = PathBuf::from(&last_path);
+    let Ok(canonical) = canonicalize_vault_dir(&candidate) else {
+        let mut guard = state.lock_vault_root()?;
+        *guard = None;
+        return Ok(None);
+    };
+
+    let info = VaultInfo {
+        name: vault_name_from_path(&canonical),
+    };
+    let mut guard = state.lock_vault_root()?;
+    *guard = Some(canonical);
+    Ok(Some(info))
+}
+
+#[tauri::command]
+pub async fn pick_and_open_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<VaultInfo>, String> {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    app.dialog()
+        .file()
+        .set_title("Open Vault Folder")
+        .pick_folder(move |folder| {
+            let _ = tx.try_send(folder);
+        });
+
+    let Some(selected) = rx.recv().await.flatten() else {
+        return Ok(None);
+    };
+
+    let selected_path = selected
+        .into_path()
+        .map_err(|e| format!("Selected path is not accessible on local filesystem: {e}"))?;
+    let canonical = canonicalize_vault_dir(&selected_path)?;
+    let info = VaultInfo {
+        name: vault_name_from_path(&canonical),
+    };
+
+    {
+        let mut guard = state.lock_vault_root()?;
+        *guard = Some(canonical.clone());
+    }
+
+    let settings = AppSettings {
+        last_vault_path: Some(canonical.to_string_lossy().into_owned()),
+    };
+    save_app_settings(&app, &settings)?;
+
+    Ok(Some(info))
+}
+
+#[tauri::command]
+pub fn close_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut guard = state.lock_vault_root()?;
+        *guard = None;
+    }
+    save_app_settings(&app, &AppSettings::default())
+}
+
+#[tauri::command]
+pub fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>, String> {
+    let vault_root = require_vault_root(&state)?;
+    let vault_settings = load_vault_settings(&vault_root).unwrap_or_default();
+    collect_tree(&vault_root, &[], 0, vault_settings.sort_order)
+}
+
+#[tauri::command]
+pub fn read_note(state: State<'_, AppState>, relative_path: String) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    let target = resolve_existing_path(&vault_root, &relative_path)?;
+    read_bounded_utf8(&target, MAX_NOTE_BYTES)
+}
+
+#[tauri::command]
+pub fn write_note(
+    state: State<'_, AppState>,
+    relative_path: String,
+    content: String,
+) -> Result<(), String> {
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err(format!(
+            "Note content exceeds maximum allowed size ({MAX_NOTE_BYTES} bytes)"
+        ));
+    }
+    let vault_root = require_vault_root(&state)?;
+    let target = resolve_existing_path(&vault_root, &relative_path)?;
+    atomic_write_file(&target, content.as_bytes())
+}
+
+#[tauri::command]
+pub fn create_note(state: State<'_, AppState>, relative_path: String) -> Result<TreeNode, String> {
+    let vault_root = require_vault_root(&state)?;
+    let segments = parse_safe_relative_components(&relative_path)?;
+    let target = resolve_new_path(&vault_root, &relative_path)?;
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| String::from("Invalid parent directory"))?;
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Parent directory does not exist: {e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(String::from("Parent is not a valid directory"));
+    }
+
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| format!("Failed to create note: {e}"))?;
+
+    let name = segments
+        .last()
+        .cloned()
+        .ok_or_else(|| String::from("Invalid note name"))?;
+
+    Ok(TreeNode {
+        name,
+        relative_path: format_rel_path(&segments),
+        kind: NodeKind::File,
+        children: None,
+    })
+}
+
+#[tauri::command]
+pub fn create_folder(state: State<'_, AppState>, relative_path: String) -> Result<TreeNode, String> {
+    let vault_root = require_vault_root(&state)?;
+    let segments = parse_safe_relative_components(&relative_path)?;
+    let target = resolve_new_path(&vault_root, &relative_path)?;
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| String::from("Invalid parent directory"))?;
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("Parent directory does not exist: {e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(String::from("Parent is not a valid directory"));
+    }
+
+    fs::create_dir(&target).map_err(|e| format!("Failed to create folder: {e}"))?;
+
+    let name = segments
+        .last()
+        .cloned()
+        .ok_or_else(|| String::from("Invalid folder name"))?;
+
+    Ok(TreeNode {
+        name,
+        relative_path: format_rel_path(&segments),
+        kind: NodeKind::Folder,
+        children: Some(Vec::new()),
+    })
+}
+
+#[tauri::command]
+pub fn rename_entry(
+    state: State<'_, AppState>,
+    from_relative_path: String,
+    to_relative_path: String,
+) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    let src = resolve_existing_path(&vault_root, &from_relative_path)?;
+    let to_segments = parse_safe_relative_components(&to_relative_path)?;
+    let dst = resolve_new_path(&vault_root, &to_relative_path)?;
+
+    if fs::symlink_metadata(&dst).is_ok() {
+        return Err(String::from("Target already exists"));
+    }
+
+    let dst_parent = dst
+        .parent()
+        .ok_or_else(|| String::from("Invalid destination parent"))?;
+    let parent_meta = fs::symlink_metadata(dst_parent)
+        .map_err(|e| format!("Destination parent does not exist: {e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(String::from("Destination parent is not a valid directory"));
+    }
+
+    fs::rename(&src, &dst).map_err(|e| format!("Failed to rename entry: {e}"))?;
+    Ok(format_rel_path(&to_segments))
+}
+
+#[tauri::command]
+pub fn delete_entry(state: State<'_, AppState>, relative_path: String) -> Result<(), String> {
+    let trimmed = relative_path.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return Err(String::from("Cannot delete vault root"));
+    }
+
+    let vault_root = require_vault_root(&state)?;
+    let target = resolve_existing_path(&vault_root, &relative_path)?;
+    if target == vault_root {
+        return Err(String::from("Cannot delete vault root"));
+    }
+
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|e| format!("Failed to inspect target: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(String::from("Cannot delete symbolic links"));
+    }
+
+    if meta.is_dir() {
+        remove_dir_safe(&target, 0)
+    } else if meta.is_file() {
+        fs::remove_file(&target).map_err(|e| format!("Failed to delete file: {e}"))
+    } else {
+        Err(String::from("Unsupported filesystem entry"))
+    }
+}
+
+#[tauri::command]
+pub fn read_vault_settings(state: State<'_, AppState>) -> Result<VaultSettings, String> {
+    let vault_root = require_vault_root(&state)?;
+    load_vault_settings(&vault_root)
+}
+
+#[tauri::command]
+pub fn write_vault_settings(
+    state: State<'_, AppState>,
+    settings: VaultSettings,
+) -> Result<VaultSettings, String> {
+    let vault_root = require_vault_root(&state)?;
+    save_vault_settings(&vault_root, &settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vaultn-cmd-test-{label}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn collect_tree_respects_max_depth_and_skips_vaultn_and_symlinks() {
+        let root = make_temp_dir("tree");
+        fs::create_dir_all(root.join(".vaultn")).unwrap();
+        fs::write(root.join(".vaultn/settings.json"), "{}").unwrap();
+        fs::write(root.join("alpha.md"), "a").unwrap();
+
+        let mut deep = root.clone();
+        for i in 0..=MAX_TREE_DEPTH + 2 {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("too_deep.md"), "deep").unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = make_temp_dir("tree-outside");
+            fs::write(outside.join("leak.md"), "leak").unwrap();
+            std::os::unix::fs::symlink(outside.join("leak.md"), root.join("sym.md")).unwrap();
+            let _ = fs::remove_dir_all(&outside);
+        }
+
+        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst).unwrap();
+        assert!(!tree.iter().any(|n| n.name == ".vaultn"));
+        assert!(!tree.iter().any(|n| n.name == "sym.md"));
+        assert!(tree.iter().any(|n| n.name == "alpha.md"));
+
+        // Walk down tree to ensure depth stops at MAX_TREE_DEPTH
+        let mut cursor = &tree;
+        let mut depth = 0;
+        while let Some(folder) = cursor.iter().find(|n| n.kind == NodeKind::Folder) {
+            depth += 1;
+            cursor = folder.children.as_ref().unwrap();
+            if cursor.is_empty() {
+                break;
+            }
+        }
+        assert!(depth <= MAX_TREE_DEPTH);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_dir_safe_removes_nested_regular_files() {
+        let root = make_temp_dir("rm-safe");
+        let folder = root.join("sub");
+        fs::create_dir_all(folder.join("inner")).unwrap();
+        fs::write(folder.join("inner/note.md"), "hi").unwrap();
+
+        remove_dir_safe(&folder, 0).unwrap();
+        assert!(!folder.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
