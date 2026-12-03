@@ -119,6 +119,8 @@ export default function App() {
 
   const tabStateRef = useRef<TabWorkspaceState>(tabState);
   tabStateRef.current = tabState;
+  const nextTabSeqRef = useRef(1);
+  const nextCreateIdRef = useRef(1);
 
   const refreshVaultData = useCallback(async () => {
     const [, vaultSettings] = await Promise.all([
@@ -192,7 +194,10 @@ export default function App() {
     (async () => {
       try {
         const keybindings = await vaultFs.readKeybindings().catch(() => null);
-        if (!cancelled && keybindings) {
+        if (cancelled) {
+          return;
+        }
+        if (keybindings) {
           core.commandRegistry.setUserKeybindings(keybindings);
         }
         await core.vaultService.openVault();
@@ -302,7 +307,7 @@ export default function App() {
       }
 
       const newTab: WorkspaceTab = {
-        id: `md:${relativePath}:${Date.now()}`,
+        id: `md:${relativePath}:${nextTabSeqRef.current++}`,
         view: { viewType: "markdown", resourceId: relativePath },
       };
 
@@ -351,6 +356,7 @@ export default function App() {
         }));
       }
       setPendingCreate({
+        id: nextCreateIdRef.current++,
         kind,
         parentPath: selectedFolderPath,
       });

@@ -287,4 +287,44 @@ describe("DocumentStore & VaultService", () => {
     store.dispose();
     vi.useRealTimers();
   });
+
+  it("reschedules autosave when content reverts to previous savedContent while a newer save is in flight", async () => {
+    vi.useFakeTimers();
+    let resolveFirstSave!: () => void;
+    let callCount = 0;
+    const writeNote = vi.fn().mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<void>((resolve) => {
+          resolveFirstSave = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs({ writeNote });
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 200);
+
+    await store.open("revert.md");
+    store.updateContent("revert.md", "v2");
+    const firstSave = store.saveNow("revert.md");
+
+    // User reverts back to initial content while "v2" is still being written.
+    store.updateContent("revert.md", "initial content");
+
+    resolveFirstSave();
+    await firstSave;
+
+    expect(store.get("revert.md")?.saveStatus).toBe("dirty");
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(writeNote).toHaveBeenCalledTimes(2);
+    expect(writeNote).toHaveBeenLastCalledWith("revert.md", "initial content");
+    expect(store.get("revert.md")?.saveStatus).toBe("saved");
+
+    store.dispose();
+    vi.useRealTimers();
+  });
 });

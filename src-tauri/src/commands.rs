@@ -297,27 +297,26 @@ pub async fn pick_and_open_vault(
         name: vault_name_from_path(&canonical),
     };
 
-    {
-        let mut guard = state.lock_vault_root()?;
-        *guard = Some(canonical.clone());
-    }
-
     persist_last_vault_path(
         &app,
         &state,
         Some(canonical.to_string_lossy().into_owned()),
     )?;
 
+    {
+        let mut guard = state.lock_vault_root()?;
+        *guard = Some(canonical);
+    }
+
     Ok(Some(info))
 }
 
 #[tauri::command]
 pub fn close_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    {
-        let mut guard = state.lock_vault_root()?;
-        *guard = None;
-    }
-    persist_last_vault_path(&app, &state, None)
+    persist_last_vault_path(&app, &state, None)?;
+    let mut guard = state.lock_vault_root()?;
+    *guard = None;
+    Ok(())
 }
 
 #[tauri::command]

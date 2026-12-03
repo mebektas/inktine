@@ -362,6 +362,14 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
           errorMessage: null,
         };
         this.publishSnapshot();
+        if (
+          !unchanged &&
+          !latest.pendingClose &&
+          latest.saveTimer === null &&
+          this.unsubscribers.length > 0
+        ) {
+          this.scheduleAutosave(latest);
+        }
       } catch (err) {
         const message = formatError(err);
         const latest = this.recordsById.get(docId);

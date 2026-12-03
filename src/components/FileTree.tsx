@@ -10,6 +10,7 @@ import {
 } from "./Icons";
 
 export interface PendingCreate {
+  id: number;
   kind: "note" | "folder";
   parentPath: string | null;
 }
@@ -187,6 +188,7 @@ function TreeBranch({
     <>
       {showCreateHere && (
         <InlineNameForm
+          key={pendingCreate.id}
           initialValue=""
           placeholder={
             pendingCreate.kind === "note" ? "note-name.md" : "folder-name"
