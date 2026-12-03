@@ -151,4 +151,140 @@ describe("DocumentStore & VaultService", () => {
 
     store.dispose();
   });
+
+  it("survives React StrictMode disconnect/connect cycles without losing EventBus subscriptions", async () => {
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs();
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 100);
+
+    // Simulate StrictMode cleanup followed by remount on the same store instance.
+    store.disconnect();
+    store.connect();
+    // Calling connect() again must remain idempotent.
+    store.connect();
+
+    await store.open("notes/a.md");
+    await service.renameEntry("notes/a.md", "notes/b.md");
+    expect(store.get("notes/a.md")).toBeUndefined();
+    expect(store.get("notes/b.md")?.content).toBe("initial content");
+
+    await service.deleteEntry("notes/b.md");
+    expect(store.get("notes/b.md")).toBeUndefined();
+
+    store.dispose();
+  });
+
+  it("applies in-flight open() result to the new path when file:moved arrives mid-load", async () => {
+    let resolveRead!: (value: string) => void;
+    const readPromise = new Promise<string>((resolve) => {
+      resolveRead = resolve;
+    });
+
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs({
+      readNote: vi.fn().mockReturnValue(readPromise),
+    });
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 100);
+
+    const openPromise = store.open("draft.md");
+    expect(store.get("draft.md")?.isLoading).toBe(true);
+
+    await service.renameEntry("draft.md", "archive/final.md");
+    expect(store.get("draft.md")).toBeUndefined();
+    expect(store.get("archive/final.md")?.isLoading).toBe(true);
+
+    resolveRead("loaded after move");
+    await openPromise;
+
+    const finalDoc = store.get("archive/final.md");
+    expect(finalDoc?.isLoading).toBe(false);
+    expect(finalDoc?.loadFailed).toBe(false);
+    expect(finalDoc?.content).toBe("loaded after move");
+    expect(finalDoc?.saveStatus).toBe("saved");
+
+    store.dispose();
+  });
+
+  it("applies in-flight saveNow() completion to the new path when file:moved arrives mid-save", async () => {
+    let resolveWrite!: () => void;
+    const writePromise = new Promise<void>((resolve) => {
+      resolveWrite = resolve;
+    });
+
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs({
+      writeNote: vi.fn().mockReturnValue(writePromise),
+    });
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 800);
+
+    await store.open("a.md");
+    store.updateContent("a.md", "edited");
+
+    const savePromise = store.saveNow("a.md");
+    expect(store.get("a.md")?.saveStatus).toBe("saving");
+
+    await service.renameEntry("a.md", "b.md");
+    expect(store.get("a.md")).toBeUndefined();
+    expect(store.get("b.md")?.saveStatus).toBe("saving");
+
+    resolveWrite();
+    await savePromise;
+
+    const movedDoc = store.get("b.md");
+    expect(movedDoc?.saveStatus).toBe("saved");
+    expect(movedDoc?.savedContent).toBe("edited");
+
+    store.dispose();
+  });
+
+  it("flushes dirty changes immediately on flushAndClose without waiting for autosave", async () => {
+    vi.useFakeTimers();
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs();
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 800);
+
+    await store.open("closing.md");
+    store.updateContent("closing.md", "last second edit");
+
+    await store.flushAndClose("closing.md");
+
+    expect(fs.writeNote).toHaveBeenCalledTimes(1);
+    expect(fs.writeNote).toHaveBeenCalledWith("closing.md", "last second edit");
+    expect(store.get("closing.md")).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fs.writeNote).toHaveBeenCalledTimes(1);
+
+    store.dispose();
+    vi.useRealTimers();
+  });
+
+  it("flushes all dirty documents immediately on flushAll before vault switch", async () => {
+    vi.useFakeTimers();
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs();
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 800);
+
+    await store.open("one.md");
+    await store.open("two.md");
+    await store.open("clean.md");
+    store.updateContent("one.md", "dirty one");
+    store.updateContent("two.md", "dirty two");
+
+    await store.flushAll();
+
+    expect(fs.writeNote).toHaveBeenCalledTimes(2);
+    expect(fs.writeNote).toHaveBeenCalledWith("one.md", "dirty one");
+    expect(fs.writeNote).toHaveBeenCalledWith("two.md", "dirty two");
+    expect(store.get("one.md")?.saveStatus).toBe("saved");
+    expect(store.get("two.md")?.saveStatus).toBe("saved");
+
+    store.dispose();
+    vi.useRealTimers();
+  });
 });

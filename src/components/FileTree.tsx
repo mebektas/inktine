@@ -36,6 +36,56 @@ interface InlineNameFormProps {
   onCancel: () => void;
 }
 
+export interface InlineNameHandlers {
+  submit: (value: string) => void;
+  cancel: () => void;
+  blur: (value: string, initialValue: string) => void;
+}
+
+/**
+ * Ensures an inline name form settles at most once across Enter, Escape, and
+ * the blur event browsers fire when the input unmounts.
+ */
+export function createInlineNameHandlers(
+  settledRef: { current: boolean },
+  onSubmit: (value: string) => void,
+  onCancel: () => void,
+): InlineNameHandlers {
+  return {
+    submit(value: string): void {
+      if (settledRef.current) {
+        return;
+      }
+      settledRef.current = true;
+      const trimmed = value.trim();
+      if (!trimmed) {
+        onCancel();
+        return;
+      }
+      onSubmit(trimmed);
+    },
+    cancel(): void {
+      if (settledRef.current) {
+        return;
+      }
+      settledRef.current = true;
+      onCancel();
+    },
+    blur(value: string, initialValue: string): void {
+      if (settledRef.current) {
+        return;
+      }
+      settledRef.current = true;
+      const trimmed = value.trim();
+      if (trimmed && trimmed !== initialValue) {
+        onSubmit(trimmed);
+      } else {
+        onCancel();
+      }
+    },
+  };
+}
+
 function InlineNameForm({
   initialValue,
   placeholder,
@@ -44,6 +94,8 @@ function InlineNameForm({
 }: InlineNameFormProps) {
   const [value, setValue] = useState(initialValue);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const settledRef = useRef(false);
+  const handlers = createInlineNameHandlers(settledRef, onSubmit, onCancel);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -61,12 +113,7 @@ function InlineNameForm({
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    const trimmed = value.trim();
-    if (!trimmed) {
-      onCancel();
-      return;
-    }
-    onSubmit(trimmed);
+    handlers.submit(value);
   };
 
   return (
@@ -81,17 +128,10 @@ function InlineNameForm({
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
-            onCancel();
+            handlers.cancel();
           }
         }}
-        onBlur={() => {
-          const trimmed = value.trim();
-          if (trimmed && trimmed !== initialValue) {
-            onSubmit(trimmed);
-          } else {
-            onCancel();
-          }
-        }}
+        onBlur={() => handlers.blur(value, initialValue)}
       />
     </form>
   );

@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
@@ -44,16 +46,52 @@ fn format_rel_path(segments: &[String]) -> String {
     segments.join("/")
 }
 
+static RENAME_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn update_last_vault_path_with<L, S>(
+    load: L,
+    save: S,
+    path: Option<String>,
+) -> Result<(), String>
+where
+    L: FnOnce() -> Result<AppSettings, String>,
+    S: FnOnce(&AppSettings) -> Result<AppSettings, String>,
+{
+    let mut settings = load()?;
+    settings.last_vault_path = path;
+    save(&settings).map(|_| ())
+}
+
+fn merge_app_settings_with<L, S>(
+    load: L,
+    save: S,
+    settings: AppSettings,
+) -> Result<AppSettings, String>
+where
+    L: FnOnce() -> Result<AppSettings, String>,
+    S: FnOnce(&AppSettings) -> Result<AppSettings, String>,
+{
+    let current = load()?;
+    let next = AppSettings {
+        last_vault_path: current.last_vault_path,
+        ..settings
+    };
+    Ok(save(&next)?.for_frontend())
+}
+
 /// Update only `last_vault_path`, preserving every other global setting on disk.
+/// Propagates real I/O errors from `load_app_settings` so existing settings are never wiped.
 fn persist_last_vault_path(
     app: &AppHandle,
     state: &State<'_, AppState>,
     path: Option<String>,
 ) -> Result<(), String> {
     let _io = state.lock_settings_io()?;
-    let mut settings = load_app_settings(app).unwrap_or_default();
-    settings.last_vault_path = path;
-    save_app_settings(app, &settings).map(|_| ())
+    update_last_vault_path_with(
+        || load_app_settings(app),
+        |next| save_app_settings(app, next),
+        path,
+    )
 }
 
 fn sort_tree_nodes(nodes: &mut [TreeNode], sort_order: SortOrder) {
@@ -103,7 +141,9 @@ fn collect_tree(
             continue;
         };
 
-        if name.eq_ignore_ascii_case(VAULT_META_DIR) || name.starts_with(".vaultn-tmp-") {
+        if (depth == 0 && name.eq_ignore_ascii_case(VAULT_META_DIR))
+            || name.starts_with(".vaultn-tmp-")
+        {
             continue;
         }
 
@@ -112,7 +152,9 @@ fn collect_tree(
         let relative_path = format_rel_path(&segments);
 
         if file_type.is_dir() {
-            let children = collect_tree(&entry.path(), &segments, depth + 1, sort_order)?;
+            // A single unreadable subdirectory should not fail the entire vault tree.
+            let children = collect_tree(&entry.path(), &segments, depth + 1, sort_order)
+                .unwrap_or_default();
             nodes.push(TreeNode {
                 name: name.to_owned(),
                 relative_path,
@@ -133,7 +175,9 @@ fn collect_tree(
     Ok(nodes)
 }
 
-fn remove_dir_safe(dir: &Path, depth: usize) -> Result<(), String> {
+/// Read-only recursive pre-scan verifying depth bounds and absence of symlinks
+/// before any file or directory is deleted, preventing partial deletions on failure.
+fn validate_dir_for_removal(dir: &Path, depth: usize) -> Result<(), String> {
     if depth >= MAX_TREE_DEPTH {
         return Err(String::from("Directory nesting exceeds maximum allowed depth"));
     }
@@ -156,13 +200,52 @@ fn remove_dir_safe(dir: &Path, depth: usize) -> Result<(), String> {
         }
 
         if entry_meta.is_dir() {
-            remove_dir_safe(&path, depth + 1)?;
-        } else {
+            validate_dir_for_removal(&path, depth + 1)?;
+        } else if !entry_meta.is_file() {
+            return Err(String::from("Refusing to delete directory containing unsupported entries"));
+        }
+    }
+
+    Ok(())
+}
+
+fn remove_dir_recursive(dir: &Path, depth: usize) -> Result<(), String> {
+    if depth >= MAX_TREE_DEPTH {
+        return Err(String::from("Directory nesting exceeds maximum allowed depth"));
+    }
+
+    let meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("Failed to inspect directory: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(String::from("Refusing to delete non-directory or symbolic link"));
+    }
+
+    let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| format!("Failed to read directory entry: {e}"))?;
+        let path = entry.path();
+        let entry_meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("Failed to inspect entry metadata: {e}"))?;
+
+        if entry_meta.file_type().is_symlink() {
+            return Err(String::from("Refusing to delete directory containing symbolic links"));
+        }
+
+        if entry_meta.is_dir() {
+            remove_dir_recursive(&path, depth + 1)?;
+        } else if entry_meta.is_file() {
             fs::remove_file(&path).map_err(|e| format!("Failed to delete file: {e}"))?;
+        } else {
+            return Err(String::from("Refusing to delete directory containing unsupported entries"));
         }
     }
 
     fs::remove_dir(dir).map_err(|e| format!("Failed to remove directory: {e}"))
+}
+
+fn remove_dir_safe(dir: &Path, depth: usize) -> Result<(), String> {
+    validate_dir_for_removal(dir, depth)?;
+    remove_dir_recursive(dir, depth)
 }
 
 #[tauri::command]
@@ -249,12 +332,11 @@ pub fn write_app_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let _io = state.lock_settings_io()?;
-    let current = load_app_settings(&app).unwrap_or_default();
-    let next = AppSettings {
-        last_vault_path: current.last_vault_path,
-        ..settings
-    };
-    Ok(save_app_settings(&app, &next)?.for_frontend())
+    merge_app_settings_with(
+        || load_app_settings(&app),
+        |next| save_app_settings(&app, next),
+        settings,
+    )
 }
 
 #[tauri::command]
@@ -399,6 +481,141 @@ pub fn create_folder(state: State<'_, AppState>, relative_path: String) -> Resul
     })
 }
 
+fn is_same_dir_case_only_rename(
+    src: &Path,
+    dst_parent: &Path,
+    dst: &Path,
+    dst_meta: &fs::Metadata,
+) -> Result<bool, String> {
+    if dst_meta.file_type().is_symlink() || src.parent() != Some(dst_parent) {
+        return Ok(false);
+    }
+    let Some(src_name) = src.file_name().and_then(|n| n.to_str()) else {
+        return Ok(false);
+    };
+    let Some(dst_name) = dst.file_name().and_then(|n| n.to_str()) else {
+        return Ok(false);
+    };
+    if src_name == dst_name || src_name.to_lowercase() != dst_name.to_lowercase() {
+        return Ok(false);
+    }
+
+    // On macOS/Windows case-insensitive filesystems, canonicalizing the new spelling
+    // resolves back to the existing on-disk path (`src`).
+    if fs::canonicalize(dst).ok().as_deref() == Some(src) {
+        return Ok(true);
+    }
+
+    // Fallback for case-insensitive Unix filesystems whose `canonicalize`
+    // preserves the requested spelling instead of the stored entry casing.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let src_meta = fs::symlink_metadata(src)
+            .map_err(|e| format!("Failed to inspect source entry: {e}"))?;
+        if src_meta.dev() == dst_meta.dev()
+            && src_meta.ino() == dst_meta.ino()
+            && (src_meta.is_dir() || src_meta.nlink() == 1)
+        {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+fn rename_via_temp(src: &Path, dst: &Path, parent: &Path) -> Result<(), String> {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut tmp_path: Option<PathBuf> = None;
+    for _ in 0..16 {
+        let seq = RENAME_TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+        let candidate = parent.join(format!(".vaultn-tmp-rename-{pid}-{nanos}-{seq}"));
+        if matches!(
+            fs::symlink_metadata(&candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+        ) {
+            tmp_path = Some(candidate);
+            break;
+        }
+    }
+    let tmp = tmp_path.ok_or_else(|| String::from("Failed to allocate temporary rename path"))?;
+
+    fs::rename(src, &tmp).map_err(|e| format!("Failed to stage rename: {e}"))?;
+    if let Err(err) = fs::rename(&tmp, dst) {
+        let _ = fs::rename(&tmp, src);
+        return Err(format!("Failed to finalize rename: {err}"));
+    }
+    Ok(())
+}
+
+fn rename_entry_in_vault(
+    vault_root: &Path,
+    from_relative_path: &str,
+    to_relative_path: &str,
+) -> Result<String, String> {
+    let from_segments = parse_safe_relative_components(from_relative_path)?;
+    let to_segments = parse_safe_relative_components(to_relative_path)?;
+    let src = resolve_existing_path(vault_root, from_relative_path)?;
+
+    if to_segments.len() > from_segments.len()
+        && to_segments[..from_segments.len()] == from_segments[..]
+    {
+        return Err(String::from("Cannot move a directory into itself"));
+    }
+
+    let (to_name, to_parent_segments) = to_segments
+        .split_last()
+        .ok_or_else(|| String::from("Invalid destination path"))?;
+
+    let dst_parent = if to_parent_segments.is_empty() {
+        vault_root.to_path_buf()
+    } else {
+        resolve_existing_path(vault_root, &format_rel_path(to_parent_segments))?
+    };
+
+    let parent_meta = fs::symlink_metadata(&dst_parent)
+        .map_err(|e| format!("Destination parent does not exist: {e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(String::from("Destination parent is not a valid directory"));
+    }
+
+    let dst = dst_parent.join(to_name);
+    if !dst.starts_with(vault_root) || dst == vault_root {
+        return Err(String::from("Target escapes vault boundary"));
+    }
+    if dst == src {
+        return Err(String::from("Source and destination paths are identical"));
+    }
+    if dst.starts_with(&src) {
+        return Err(String::from("Cannot move a directory into itself"));
+    }
+
+    let case_only_same_entry = match fs::symlink_metadata(&dst) {
+        Ok(dst_meta) => {
+            if is_same_dir_case_only_rename(&src, &dst_parent, &dst, &dst_meta)? {
+                true
+            } else {
+                return Err(String::from("Target already exists"));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(format!("Failed to inspect destination: {err}")),
+    };
+
+    if case_only_same_entry {
+        rename_via_temp(&src, &dst, &dst_parent)?;
+    } else {
+        fs::rename(&src, &dst).map_err(|e| format!("Failed to rename entry: {e}"))?;
+    }
+
+    Ok(format_rel_path(&to_segments))
+}
+
 #[tauri::command]
 pub fn rename_entry(
     state: State<'_, AppState>,
@@ -406,25 +623,7 @@ pub fn rename_entry(
     to_relative_path: String,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    let src = resolve_existing_path(&vault_root, &from_relative_path)?;
-    let to_segments = parse_safe_relative_components(&to_relative_path)?;
-    let dst = resolve_new_path(&vault_root, &to_relative_path)?;
-
-    if fs::symlink_metadata(&dst).is_ok() {
-        return Err(String::from("Target already exists"));
-    }
-
-    let dst_parent = dst
-        .parent()
-        .ok_or_else(|| String::from("Invalid destination parent"))?;
-    let parent_meta = fs::symlink_metadata(dst_parent)
-        .map_err(|e| format!("Destination parent does not exist: {e}"))?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(String::from("Destination parent is not a valid directory"));
-    }
-
-    fs::rename(&src, &dst).map_err(|e| format!("Failed to rename entry: {e}"))?;
-    Ok(format_rel_path(&to_segments))
+    rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)
 }
 
 #[tauri::command]
@@ -536,6 +735,193 @@ mod tests {
 
         remove_dir_safe(&folder, 0).unwrap();
         assert!(!folder.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_dir_safe_preserves_all_files_when_symlink_present() {
+        let root = make_temp_dir("rm-safe-symlink-prescan");
+        let outside = make_temp_dir("rm-safe-outside");
+        let outside_file = outside.join("target.md");
+        fs::write(&outside_file, "outside").unwrap();
+
+        let folder = root.join("sub");
+        fs::create_dir_all(folder.join("nested")).unwrap();
+        let file_a = folder.join("a.md");
+        let file_b = folder.join("nested/b.md");
+        fs::write(&file_a, "keep-a").unwrap();
+        fs::write(&file_b, "keep-b").unwrap();
+        std::os::unix::fs::symlink(&outside_file, folder.join("nested/z_link.md")).unwrap();
+
+        let err = remove_dir_safe(&folder, 0).unwrap_err();
+        assert!(err.contains("symbolic links"));
+        assert!(file_a.exists());
+        assert!(file_b.exists());
+        assert!(outside_file.exists());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn remove_dir_safe_preserves_all_files_when_depth_exceeded() {
+        let root = make_temp_dir("rm-safe-depth-prescan");
+        let folder = root.join("sub");
+        fs::create_dir_all(&folder).unwrap();
+        let keep_file = folder.join("keep.md");
+        fs::write(&keep_file, "must survive").unwrap();
+
+        let mut deep = folder.clone();
+        for i in 0..=MAX_TREE_DEPTH {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("leaf.md"), "deep").unwrap();
+
+        let err = remove_dir_safe(&folder, 0).unwrap_err();
+        assert!(err.contains("maximum allowed depth"));
+        assert!(keep_file.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_tree_hides_vaultn_only_at_root_and_tolerates_unreadable_subdir() {
+        let root = make_temp_dir("tree-nested-vaultn");
+        fs::create_dir_all(root.join(".vaultn")).unwrap();
+        fs::write(root.join(".vaultn/settings.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("notes/.vaultn")).unwrap();
+        fs::write(root.join("notes/.vaultn/nested.md"), "ok").unwrap();
+        fs::write(root.join("visible.md"), "v").unwrap();
+
+        #[cfg(unix)]
+        let locked_dir = {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = root.join("locked");
+            fs::create_dir_all(locked.join("inner")).unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            locked
+        };
+
+        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst).unwrap();
+        assert!(!tree.iter().any(|n| n.name == ".vaultn"));
+        assert!(tree.iter().any(|n| n.name == "visible.md"));
+
+        let notes = tree.iter().find(|n| n.name == "notes").unwrap();
+        let notes_children = notes.children.as_ref().unwrap();
+        assert!(notes_children.iter().any(|n| n.name == ".vaultn"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(tree.iter().any(|n| n.name == "locked"));
+            let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_entry_rejects_moving_directory_into_itself() {
+        let root = make_temp_dir("rename-self");
+        fs::create_dir_all(root.join("folder/sub")).unwrap();
+        fs::write(root.join("folder/note.md"), "hello").unwrap();
+
+        let err = rename_entry_in_vault(&root, "folder", "folder/sub/moved").unwrap_err();
+        assert!(err.contains("into itself"));
+
+        let err_nested = rename_entry_in_vault(&root, "folder", "folder/new-child").unwrap_err();
+        assert!(err_nested.contains("into itself"));
+        assert!(root.join("folder/note.md").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_entry_supports_case_only_rename_and_rejects_distinct_collision() {
+        let root = make_temp_dir("rename-case");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/note.md"), "content").unwrap();
+
+        let renamed = rename_entry_in_vault(&root, "docs/note.md", "docs/Note.md").unwrap();
+        assert_eq!(renamed, "docs/Note.md");
+        assert_eq!(fs::read_to_string(root.join("docs/Note.md")).unwrap(), "content");
+
+        // Exercise the two-step temp-staging helper directly (used on case-insensitive FS).
+        rename_via_temp(
+            &root.join("docs/Note.md"),
+            &root.join("docs/NOTE.md"),
+            &root.join("docs"),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(root.join("docs/NOTE.md")).unwrap(), "content");
+        let leftovers: Vec<_> = fs::read_dir(root.join("docs"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".vaultn-tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Distinct file collision must still fail.
+        fs::write(root.join("docs/other.md"), "other").unwrap();
+        let err = rename_entry_in_vault(&root, "docs/NOTE.md", "docs/other.md").unwrap_err();
+        assert_eq!(err, "Target already exists");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_updates_propagate_io_errors_without_wiping_last_vault_path() {
+        use crate::security::MAX_SETTINGS_BYTES;
+        use crate::settings::{load_app_settings_from, save_app_settings_to};
+
+        let root = make_temp_dir("settings-io-guard");
+        let settings_path = root.join("settings.json");
+
+        // Happy path: merging UI settings keeps `last_vault_path` intact on disk.
+        let initial = AppSettings {
+            last_vault_path: Some(String::from("/my/vault")),
+            zoom_level: 1.0,
+            ..AppSettings::default()
+        };
+        save_app_settings_to(&settings_path, &initial).unwrap();
+
+        let frontend_view = merge_app_settings_with(
+            || load_app_settings_from(&settings_path),
+            |next| save_app_settings_to(&settings_path, next),
+            AppSettings {
+                zoom_level: 1.25,
+                sidebar_open: false,
+                ..AppSettings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(frontend_view.last_vault_path, None);
+        assert_eq!(frontend_view.zoom_level, 1.25);
+
+        let on_disk = load_app_settings_from(&settings_path).unwrap();
+        assert_eq!(on_disk.last_vault_path.as_deref(), Some("/my/vault"));
+        assert_eq!(on_disk.zoom_level, 1.25);
+
+        // Real load error (oversized file -> Err from read_bounded_utf8) must NOT overwrite disk.
+        let oversized = vec![b'x'; (MAX_SETTINGS_BYTES + 16) as usize];
+        fs::write(&settings_path, &oversized).unwrap();
+
+        assert!(merge_app_settings_with(
+            || load_app_settings_from(&settings_path),
+            |next| save_app_settings_to(&settings_path, next),
+            AppSettings::default(),
+        )
+        .is_err());
+        assert!(update_last_vault_path_with(
+            || load_app_settings_from(&settings_path),
+            |next| save_app_settings_to(&settings_path, next),
+            Some(String::from("/other")),
+        )
+        .is_err());
+        assert_eq!(fs::read(&settings_path).unwrap().len(), oversized.len());
 
         let _ = fs::remove_dir_all(&root);
     }

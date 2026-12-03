@@ -114,7 +114,7 @@ export function formatShortcut(shortcut: ResolvedShortcut): string {
 
 function matchesEvent(shortcut: ResolvedShortcut, event: KeyEventLike): boolean {
   return (
-    event.code === shortcut.code &&
+    event.code.toLowerCase() === shortcut.code.toLowerCase() &&
     event.ctrlKey === shortcut.ctrl &&
     event.metaKey === shortcut.meta &&
     event.altKey === shortcut.alt &&
@@ -193,16 +193,22 @@ export class CommandRegistry {
   }
 
   findConflicts(): ShortcutConflict[] {
-    const byShortcut = new Map<string, string[]>();
+    const byShortcut = new Map<string, { label: string; ids: string[] }>();
     for (const id of this.commands.keys()) {
       const resolved = this.getResolvedShortcut(id);
       if (!resolved) continue;
-      const key = formatShortcut(resolved);
-      byShortcut.set(key, [...(byShortcut.get(key) ?? []), id]);
+      const formatted = formatShortcut(resolved);
+      const key = formatted.toLowerCase();
+      const entry = byShortcut.get(key);
+      if (entry) {
+        entry.ids.push(id);
+      } else {
+        byShortcut.set(key, { label: formatted, ids: [id] });
+      }
     }
-    return [...byShortcut.entries()]
-      .filter(([, ids]) => ids.length > 1)
-      .map(([shortcut, ids]) => ({ shortcut, commandIds: [...ids].sort() }))
+    return [...byShortcut.values()]
+      .filter(({ ids }) => ids.length > 1)
+      .map(({ label, ids }) => ({ shortcut: label, commandIds: [...ids].sort() }))
       .sort((a, b) => a.shortcut.localeCompare(b.shortcut));
   }
 

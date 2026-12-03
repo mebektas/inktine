@@ -17,6 +17,17 @@ import { useStore } from "./core/store";
 import { VaultService } from "./core/vaultService";
 import { ViewRegistry } from "./core/viewRegistry";
 import {
+  closeTabInWorkspace,
+  createInitialTabState,
+  openTabInWorkspace,
+  pruneDeletedTabs,
+  pruneExpandedFolders,
+  remapExpandedFolders,
+  remapMovedTabs,
+  selectTabInWorkspace,
+  type TabWorkspaceState,
+} from "./core/workspaceState";
+import {
   ensureNoteExtension,
   isSameOrDescendantPath,
   joinRelativePath,
@@ -46,13 +57,6 @@ function writeBoolStorage(key: string, value: boolean): void {
   } catch {
     // Ignore storage access failures
   }
-}
-
-function createWelcomeTab(): WorkspaceTab {
-  return {
-    id: "welcome",
-    view: { viewType: "welcome", resourceId: "welcome" },
-  };
 }
 
 function formatError(err: unknown): string {
@@ -97,8 +101,9 @@ export default function App() {
 
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [tree, setTree] = useState<TreeNode[]>([]);
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => [createWelcomeTab()]);
-  const [activeTabId, setActiveTabId] = useState<string | null>("welcome");
+  const [tabState, setTabState] = useState<TabWorkspaceState>(() =>
+    createInitialTabState(),
+  );
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
@@ -112,11 +117,8 @@ export default function App() {
     readBoolStorage(STORAGE_RIGHT_PANEL_OPEN, false),
   );
 
-  const tabsRef = useRef<WorkspaceTab[]>(tabs);
-  tabsRef.current = tabs;
-
-  const activeTabIdRef = useRef<string | null>(activeTabId);
-  activeTabIdRef.current = activeTabId;
+  const tabStateRef = useRef<TabWorkspaceState>(tabState);
+  tabStateRef.current = tabState;
 
   const refreshVaultData = useCallback(async () => {
     const [, vaultSettings] = await Promise.all([
@@ -127,6 +129,10 @@ export default function App() {
   }, [core.vaultService]);
 
   useEffect(() => {
+    core.documentStore.connect();
+    const isFileBacked = (viewType: string) =>
+      core.viewRegistry.isFileBacked(viewType);
+
     const unsubs = [
       core.eventBus.on("vault:opened", ({ vault: nextVault }) => {
         setSidebarError(null);
@@ -134,8 +140,7 @@ export default function App() {
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setVault(nextVault);
-        setTabs([createWelcomeTab()]);
-        setActiveTabId("welcome");
+        setTabState(createInitialTabState());
         void refreshVaultData().catch((err) => {
           setSidebarError(formatError(err));
         });
@@ -147,53 +152,30 @@ export default function App() {
         setExpandedFolders({});
         setVault(null);
         setTree([]);
-        setTabs([createWelcomeTab()]);
-        setActiveTabId("welcome");
+        setTabState(createInitialTabState());
       }),
       core.eventBus.on("tree:refreshed", ({ tree: nextTree }) => {
         setTree(nextTree);
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
-        setTabs((prev) =>
-          prev.map((tab) => {
-            if (!core.viewRegistry.isFileBacked(tab.view.viewType)) {
-              return tab;
-            }
-            const remapped = remapRenamedPath(tab.view.resourceId, fromPath, toPath);
-            if (remapped === tab.view.resourceId) {
-              return tab;
-            }
-            return {
-              ...tab,
-              view: { ...tab.view, resourceId: remapped },
-            };
-          }),
+        setTabState((prev) =>
+          remapMovedTabs(prev, fromPath, toPath, isFileBacked),
         );
         setSelectedFolderPath((prev) =>
           prev ? remapRenamedPath(prev, fromPath, toPath) : null,
         );
+        setExpandedFolders((prev) =>
+          remapExpandedFolders(prev, fromPath, toPath),
+        );
       }),
       core.eventBus.on("file:deleted", ({ relativePath }) => {
-        setTabs((prev) => {
-          const remaining = prev.filter(
-            (tab) =>
-              !core.viewRegistry.isFileBacked(tab.view.viewType) ||
-              !isSameOrDescendantPath(tab.view.resourceId, relativePath),
-          );
-          if (remaining.length === prev.length) {
-            return prev;
-          }
-          setActiveTabId((current) => {
-            if (current && remaining.some((tab) => tab.id === current)) {
-              return current;
-            }
-            return remaining.length > 0 ? remaining[0].id : null;
-          });
-          return remaining;
-        });
+        setTabState((prev) =>
+          pruneDeletedTabs(prev, relativePath, isFileBacked),
+        );
         setSelectedFolderPath((prev) =>
           prev && isSameOrDescendantPath(prev, relativePath) ? null : prev,
         );
+        setExpandedFolders((prev) => pruneExpandedFolders(prev, relativePath));
       }),
     ];
 
@@ -201,7 +183,7 @@ export default function App() {
       for (const unsub of unsubs) {
         unsub();
       }
-      core.documentStore.dispose();
+      core.documentStore.disconnect();
     };
   }, [core, refreshVaultData]);
 
@@ -242,9 +224,9 @@ export default function App() {
         category: "File",
         defaultShortcut: "Mod+KeyS",
         execute: () => {
-          const active = tabsRef.current.find(
-            (tab) => tab.id === activeTabIdRef.current,
-          );
+          const { tabs: currentTabs, activeTabId: currentActiveId } =
+            tabStateRef.current;
+          const active = currentTabs.find((tab) => tab.id === currentActiveId);
           if (active && core.viewRegistry.isFileBacked(active.view.viewType)) {
             void core.documentStore.saveNow(active.view.resourceId);
           }
@@ -286,11 +268,12 @@ export default function App() {
   const handleOpenVault = useCallback(async () => {
     setSidebarError(null);
     try {
+      await core.documentStore.flushAll();
       await core.vaultService.pickAndOpenVault();
     } catch (err) {
       setSidebarError(formatError(err));
     }
-  }, [core.vaultService]);
+  }, [core.documentStore, core.vaultService]);
 
   const handleRefreshTree = useCallback(async () => {
     if (!vault) return;
@@ -306,13 +289,13 @@ export default function App() {
     async (relativePath: string) => {
       setSidebarError(null);
       if (!core.viewRegistry.allowsMultiple("markdown")) {
-        const existing = tabsRef.current.find(
+        const existing = tabStateRef.current.tabs.find(
           (tab) =>
             tab.view.viewType === "markdown" &&
             tab.view.resourceId === relativePath,
         );
         if (existing) {
-          setActiveTabId(existing.id);
+          setTabState((prev) => selectTabInWorkspace(prev, existing.id));
           await core.documentStore.open(relativePath);
           return;
         }
@@ -323,11 +306,7 @@ export default function App() {
         view: { viewType: "markdown", resourceId: relativePath },
       };
 
-      setTabs((prev) => [
-        ...prev.filter((tab) => tab.view.viewType !== "welcome"),
-        newTab,
-      ]);
-      setActiveTabId(newTab.id);
+      setTabState((prev) => openTabInWorkspace(prev, newTab));
       await core.documentStore.open(relativePath);
     },
     [core.documentStore, core.viewRegistry],
@@ -335,35 +314,25 @@ export default function App() {
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
-      const closing = tabsRef.current.find((tab) => tab.id === tabId);
-      setTabs((prev) => {
-        const idx = prev.findIndex((tab) => tab.id === tabId);
-        const remaining = prev.filter((tab) => tab.id !== tabId);
+      const currentTabs = tabStateRef.current.tabs;
+      const closing = currentTabs.find((tab) => tab.id === tabId);
+      if (!closing) {
+        return;
+      }
 
-        setActiveTabId((currentActive) => {
-          if (currentActive !== tabId) {
-            return currentActive;
-          }
-          if (remaining.length === 0) {
-            return null;
-          }
-          const nextIndex = Math.min(idx, remaining.length - 1);
-          return remaining[nextIndex].id;
-        });
+      const remaining = currentTabs.filter((tab) => tab.id !== tabId);
+      setTabState((prev) => closeTabInWorkspace(prev, tabId));
 
-        if (closing && core.viewRegistry.isFileBacked(closing.view.viewType)) {
-          const stillReferenced = remaining.some(
-            (tab) =>
-              core.viewRegistry.isFileBacked(tab.view.viewType) &&
-              tab.view.resourceId === closing.view.resourceId,
-          );
-          if (!stillReferenced) {
-            core.documentStore.close(closing.view.resourceId);
-          }
+      if (core.viewRegistry.isFileBacked(closing.view.viewType)) {
+        const stillReferenced = remaining.some(
+          (tab) =>
+            core.viewRegistry.isFileBacked(tab.view.viewType) &&
+            tab.view.resourceId === closing.view.resourceId,
+        );
+        if (!stillReferenced) {
+          void core.documentStore.flushAndClose(closing.view.resourceId);
         }
-
-        return remaining;
-      });
+      }
     },
     [core.documentStore, core.viewRegistry],
   );
@@ -470,6 +439,11 @@ export default function App() {
     }));
   }, []);
 
+  const handleSelectTab = useCallback((tabId: string) => {
+    setTabState((prev) => selectTabInWorkspace(prev, tabId));
+  }, []);
+
+  const { tabs, activeTabId } = tabState;
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const activeFilePath =
     activeTab && core.viewRegistry.isFileBacked(activeTab.view.viewType)
@@ -588,7 +562,7 @@ export default function App() {
             tabs={tabs}
             activeTabId={activeTabId}
             resolveMeta={resolveTabMeta}
-            onSelectTab={setActiveTabId}
+            onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
           />
           {renderMainContent()}

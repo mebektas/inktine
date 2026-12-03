@@ -145,4 +145,35 @@ describe("CommandRegistry", () => {
     expect(parseShortcut("Mod+Ctrl", false)).toBeNull();
     expect(parseShortcut("KeyA+KeyB", false)).toBeNull();
   });
+
+  it("matches KeyboardEvent.code and detects conflicts case-insensitively", () => {
+    const registry = new CommandRegistry(false);
+    const navBack = vi.fn();
+    const second = vi.fn();
+
+    registry.register({
+      id: "nav.back",
+      title: "Navigate Back",
+      category: "Navigation",
+      defaultShortcut: "mod+bracketleft",
+      execute: navBack,
+    });
+
+    const event = makeKeyEvent({ code: "BracketLeft", ctrlKey: true });
+    expect(registry.handleKeyDown(event)).toBe(true);
+    expect(navBack).toHaveBeenCalledTimes(1);
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+
+    registry.register({
+      id: "nav.other",
+      title: "Other",
+      category: "Navigation",
+      defaultShortcut: "Mod+BracketLeft",
+      execute: second,
+    });
+
+    const conflicts = registry.findConflicts();
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].commandIds).toEqual(["nav.back", "nav.other"]);
+  });
 });

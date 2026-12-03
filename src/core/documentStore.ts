@@ -12,37 +12,89 @@ function formatError(err: unknown): string {
   return "Unexpected operation error";
 }
 
+interface OpenDocumentRecord {
+  readonly docId: number;
+  relativePath: string;
+  state: DocumentState;
+  loadToken: number;
+  saveTimer: ReturnType<typeof setTimeout> | null;
+  inFlightSave: Promise<void> | null;
+  pendingClose: boolean;
+}
+
 /**
- * Central source of truth for open note documents, keyed by `relativePath`.
- * Multiple tabs/panes pointing at the same file share one `DocumentState`.
+ * Central source of truth for open note documents, exposed by `relativePath`.
+ * Internally each open document has a path-independent `docId` so in-flight
+ * loads and saves land on the current path even if the file is moved mid-flight.
  */
 export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
-  private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly loadTokens = new Map<string, number>();
+  private readonly recordsById = new Map<number, OpenDocumentRecord>();
+  private readonly idByPath = new Map<string, number>();
+  private nextDocId = 1;
   private nextLoadToken = 1;
   private readonly unsubscribers: (() => void)[] = [];
 
   constructor(
     private readonly vaultService: VaultService,
-    eventBus: VaultnEventBus,
+    private readonly eventBus: VaultnEventBus,
     private readonly autosaveDelayMs: number = DEFAULT_AUTOSAVE_DELAY_MS,
   ) {
     super(new Map());
+    this.connect();
+  }
+
+  /**
+   * Idempotently subscribe to `EventBus` lifecycle events.
+   * Safe to call repeatedly across React StrictMode mount/unmount/remount cycles.
+   */
+  connect(): void {
+    if (this.unsubscribers.length > 0) {
+      return;
+    }
 
     this.unsubscribers.push(
-      eventBus.on("file:moved", ({ fromPath, toPath }) => {
+      this.eventBus.on("file:moved", ({ fromPath, toPath }) => {
         this.handleMoved(fromPath, toPath);
       }),
-      eventBus.on("file:deleted", ({ relativePath }) => {
+      this.eventBus.on("file:deleted", ({ relativePath }) => {
         this.handleDeleted(relativePath);
       }),
-      eventBus.on("vault:opened", () => {
+      this.eventBus.on("vault:opened", () => {
         this.clearAll();
       }),
-      eventBus.on("vault:closed", () => {
+      this.eventBus.on("vault:closed", () => {
         this.clearAll();
       }),
     );
+
+    // Reschedule autosave for any dirty documents left without a timer while disconnected.
+    for (const record of this.recordsById.values()) {
+      if (
+        !record.pendingClose &&
+        !record.state.isLoading &&
+        !record.state.loadFailed &&
+        record.state.content !== record.state.savedContent &&
+        record.saveTimer === null &&
+        record.inFlightSave === null
+      ) {
+        this.scheduleAutosave(record);
+      }
+    }
+  }
+
+  /**
+   * Detach `EventBus` subscriptions and clear pending timers without destroying
+   * the store instance, allowing `connect()` to cleanly re-attach later.
+   */
+  disconnect(): void {
+    for (const unsubscribe of this.unsubscribers) {
+      unsubscribe();
+    }
+    this.unsubscribers.length = 0;
+
+    for (const record of this.recordsById.values()) {
+      this.clearRecordTimer(record);
+    }
   }
 
   get(relativePath: string): DocumentState | undefined {
@@ -50,230 +102,360 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
   }
 
   async open(relativePath: string): Promise<void> {
-    const existing = this.get(relativePath);
-    if (existing && !existing.loadFailed) {
-      return;
+    const existing = this.getRecordByPath(relativePath);
+    if (existing) {
+      existing.pendingClose = false;
+      if (!existing.state.loadFailed) {
+        return;
+      }
     }
 
     const token = this.nextLoadToken++;
-    this.loadTokens.set(relativePath, token);
+    let record: OpenDocumentRecord;
 
-    const loadingDoc: DocumentState = {
-      relativePath,
-      content: "",
-      savedContent: "",
-      isLoading: true,
-      loadFailed: false,
-      saveStatus: "saved",
-      errorMessage: null,
-    };
-    this.mutate((next) => next.set(relativePath, loadingDoc));
-
-    try {
-      const content = await this.vaultService.readNote(relativePath);
-      if (this.loadTokens.get(relativePath) !== token) {
-        return;
-      }
-      this.mutate((next) => {
-        if (!next.has(relativePath)) return;
-        next.set(relativePath, {
-          relativePath,
-          content,
-          savedContent: content,
-          isLoading: false,
-          loadFailed: false,
-          saveStatus: "saved",
-          errorMessage: null,
-        });
-      });
-    } catch (err) {
-      if (this.loadTokens.get(relativePath) !== token) {
-        return;
-      }
-      const message = formatError(err);
-      this.mutate((next) => {
-        if (!next.has(relativePath)) return;
-        next.set(relativePath, {
+    if (existing) {
+      this.clearRecordTimer(existing);
+      existing.loadToken = token;
+      existing.state = {
+        relativePath: existing.relativePath,
+        content: "",
+        savedContent: "",
+        isLoading: true,
+        loadFailed: false,
+        saveStatus: "saved",
+        errorMessage: null,
+      };
+      record = existing;
+    } else {
+      const docId = this.nextDocId++;
+      record = {
+        docId,
+        relativePath,
+        state: {
           relativePath,
           content: "",
           savedContent: "",
-          isLoading: false,
-          loadFailed: true,
-          saveStatus: "error",
-          errorMessage: message,
-        });
-      });
+          isLoading: true,
+          loadFailed: false,
+          saveStatus: "saved",
+          errorMessage: null,
+        },
+        loadToken: token,
+        saveTimer: null,
+        inFlightSave: null,
+        pendingClose: false,
+      };
+      this.recordsById.set(docId, record);
+      this.idByPath.set(relativePath, docId);
+    }
+
+    const { docId } = record;
+    this.publishSnapshot();
+
+    try {
+      const content = await this.vaultService.readNote(relativePath);
+      const latest = this.recordsById.get(docId);
+      if (!latest || latest.loadToken !== token) {
+        return;
+      }
+      latest.state = {
+        relativePath: latest.relativePath,
+        content,
+        savedContent: content,
+        isLoading: false,
+        loadFailed: false,
+        saveStatus: "saved",
+        errorMessage: null,
+      };
+      this.publishSnapshot();
+    } catch (err) {
+      const latest = this.recordsById.get(docId);
+      if (!latest || latest.loadToken !== token) {
+        return;
+      }
+      const message = formatError(err);
+      latest.state = {
+        relativePath: latest.relativePath,
+        content: "",
+        savedContent: "",
+        isLoading: false,
+        loadFailed: true,
+        saveStatus: "error",
+        errorMessage: message,
+      };
+      this.publishSnapshot();
     }
   }
 
   updateContent(relativePath: string, nextContent: string): void {
-    const current = this.get(relativePath);
-    if (!current || current.isLoading || current.loadFailed) {
+    const record = this.getRecordByPath(relativePath);
+    if (!record || record.state.isLoading || record.state.loadFailed) {
       return;
     }
 
-    const isDirty = nextContent !== current.savedContent;
-    this.mutate((next) => {
-      next.set(relativePath, {
-        ...current,
-        content: nextContent,
-        saveStatus: isDirty ? "dirty" : "saved",
-        errorMessage: null,
-      });
-    });
+    const isDirty = nextContent !== record.state.savedContent;
+    record.state = {
+      ...record.state,
+      content: nextContent,
+      saveStatus: isDirty ? "dirty" : "saved",
+      errorMessage: null,
+    };
+    this.publishSnapshot();
 
-    this.clearTimer(relativePath);
+    this.clearRecordTimer(record);
     if (isDirty) {
-      const timer = setTimeout(() => {
-        this.saveTimers.delete(relativePath);
-        void this.saveNow(relativePath);
-      }, this.autosaveDelayMs);
-      this.saveTimers.set(relativePath, timer);
+      this.scheduleAutosave(record);
     }
   }
 
   async saveNow(relativePath: string): Promise<void> {
-    this.clearTimer(relativePath);
-    const current = this.get(relativePath);
-    if (!current || current.isLoading || current.loadFailed) {
+    const record = this.getRecordByPath(relativePath);
+    if (!record) {
+      return;
+    }
+    await this.saveById(record.docId);
+  }
+
+  /**
+   * Flush any unsaved changes (or in-flight save) for `relativePath`, then close it
+   * unless the document was reopened while the flush was in flight.
+   */
+  async flushAndClose(relativePath: string): Promise<void> {
+    const record = this.getRecordByPath(relativePath);
+    if (!record) {
       return;
     }
 
-    const contentSnapshot = current.content;
-    this.mutate((next) => {
-      const latest = next.get(relativePath);
-      if (!latest) return;
-      next.set(relativePath, {
-        ...latest,
-        saveStatus: "saving",
-        errorMessage: null,
-      });
-    });
+    const { docId } = record;
+    record.pendingClose = true;
+    this.clearRecordTimer(record);
 
-    try {
-      await this.vaultService.saveNote(relativePath, contentSnapshot);
-      this.mutate((next) => {
-        const latest = next.get(relativePath);
-        if (!latest) return;
-        const unchanged = latest.content === contentSnapshot;
-        next.set(relativePath, {
-          ...latest,
-          savedContent: contentSnapshot,
-          saveStatus: unchanged ? "saved" : "dirty",
-          errorMessage: null,
-        });
-      });
-    } catch (err) {
-      const message = formatError(err);
-      this.mutate((next) => {
-        const latest = next.get(relativePath);
-        if (!latest) return;
-        next.set(relativePath, {
-          ...latest,
-          saveStatus: "error",
-          errorMessage: message,
-        });
-      });
+    if (this.needsFlush(record)) {
+      await this.flushById(docId);
     }
+
+    const latest = this.recordsById.get(docId);
+    if (latest && latest.pendingClose) {
+      this.removeRecord(latest);
+      this.publishSnapshot();
+    }
+  }
+
+  /**
+   * Immediately flush every dirty or currently-saving document to disk.
+   * Call before switching or closing a vault so pending edits are never lost.
+   */
+  async flushAll(): Promise<void> {
+    const docIds = [...this.recordsById.keys()];
+    await Promise.all(docIds.map((docId) => this.flushById(docId)));
   }
 
   close(relativePath: string): void {
-    this.clearTimer(relativePath);
-    this.loadTokens.delete(relativePath);
-    if (!this.getSnapshot().has(relativePath)) {
+    const record = this.getRecordByPath(relativePath);
+    if (!record) {
       return;
     }
-    this.mutate((next) => {
-      next.delete(relativePath);
-    });
+    this.removeRecord(record);
+    this.publishSnapshot();
   }
 
   clearAll(): void {
-    for (const timer of this.saveTimers.values()) {
-      clearTimeout(timer);
+    for (const record of this.recordsById.values()) {
+      this.clearRecordTimer(record);
     }
-    this.saveTimers.clear();
-    this.loadTokens.clear();
+    this.recordsById.clear();
+    this.idByPath.clear();
     if (this.getSnapshot().size > 0) {
       this.setState(new Map());
     }
   }
 
   dispose(): void {
+    this.disconnect();
     this.clearAll();
-    for (const unsubscribe of this.unsubscribers) {
-      unsubscribe();
+  }
+
+  private getRecordByPath(relativePath: string): OpenDocumentRecord | undefined {
+    const docId = this.idByPath.get(relativePath);
+    return docId === undefined ? undefined : this.recordsById.get(docId);
+  }
+
+  private needsFlush(record: OpenDocumentRecord): boolean {
+    if (record.inFlightSave !== null) {
+      return true;
     }
-    this.unsubscribers.length = 0;
+    if (record.state.isLoading || record.state.loadFailed) {
+      return false;
+    }
+    return record.state.content !== record.state.savedContent;
+  }
+
+  private async flushById(docId: number): Promise<void> {
+    const record = this.recordsById.get(docId);
+    if (!record) {
+      return;
+    }
+    this.clearRecordTimer(record);
+
+    while (true) {
+      const pending = this.recordsById.get(docId)?.inFlightSave ?? null;
+      if (!pending) {
+        break;
+      }
+      await pending;
+    }
+
+    const latest = this.recordsById.get(docId);
+    if (
+      latest &&
+      !latest.state.isLoading &&
+      !latest.state.loadFailed &&
+      latest.state.content !== latest.state.savedContent
+    ) {
+      await this.saveById(docId);
+    }
+  }
+
+  private async saveById(docId: number): Promise<void> {
+    const initial = this.recordsById.get(docId);
+    if (!initial) {
+      return;
+    }
+    this.clearRecordTimer(initial);
+
+    // Serialize saves per document so concurrent triggers never write out of order.
+    while (true) {
+      const pending = this.recordsById.get(docId)?.inFlightSave ?? null;
+      if (!pending) {
+        break;
+      }
+      await pending;
+    }
+
+    const current = this.recordsById.get(docId);
+    if (!current || current.state.isLoading || current.state.loadFailed) {
+      return;
+    }
+
+    const savePath = current.relativePath;
+    const contentSnapshot = current.state.content;
+    current.state = {
+      ...current.state,
+      saveStatus: "saving",
+      errorMessage: null,
+    };
+    this.publishSnapshot();
+
+    let savePromise: Promise<void> | null = null;
+    savePromise = (async () => {
+      try {
+        await this.vaultService.saveNote(savePath, contentSnapshot);
+        const latest = this.recordsById.get(docId);
+        if (!latest) {
+          return;
+        }
+        const unchanged = latest.state.content === contentSnapshot;
+        latest.state = {
+          ...latest.state,
+          savedContent: contentSnapshot,
+          saveStatus: unchanged ? "saved" : "dirty",
+          errorMessage: null,
+        };
+        this.publishSnapshot();
+      } catch (err) {
+        const message = formatError(err);
+        const latest = this.recordsById.get(docId);
+        if (!latest) {
+          return;
+        }
+        latest.state = {
+          ...latest.state,
+          saveStatus: "error",
+          errorMessage: message,
+        };
+        this.publishSnapshot();
+      } finally {
+        const latest = this.recordsById.get(docId);
+        if (latest && latest.inFlightSave === savePromise) {
+          latest.inFlightSave = null;
+        }
+      }
+    })();
+
+    current.inFlightSave = savePromise;
+    await savePromise;
   }
 
   private handleMoved(fromPath: string, toPath: string): void {
-    const current = this.getSnapshot();
     let changed = false;
-    const next = new Map<string, DocumentState>();
 
-    for (const [key, doc] of current.entries()) {
-      const remapped = remapRenamedPath(key, fromPath, toPath);
-      if (remapped !== key) {
+    for (const record of this.recordsById.values()) {
+      const remapped = remapRenamedPath(record.relativePath, fromPath, toPath);
+      if (remapped !== record.relativePath) {
         changed = true;
-        this.remapTimer(key, remapped);
-        this.loadTokens.delete(key);
-        next.set(remapped, { ...doc, relativePath: remapped });
-      } else {
-        next.set(key, doc);
+        record.relativePath = remapped;
+        record.state = { ...record.state, relativePath: remapped };
       }
     }
 
-    if (changed) {
-      this.setState(next);
+    if (!changed) {
+      return;
     }
+
+    this.idByPath.clear();
+    for (const record of this.recordsById.values()) {
+      this.idByPath.set(record.relativePath, record.docId);
+    }
+    this.publishSnapshot();
   }
 
   private handleDeleted(deletedPath: string): void {
-    const current = this.getSnapshot();
     let changed = false;
-    const next = new Map<string, DocumentState>();
 
-    for (const [key, doc] of current.entries()) {
-      if (isSameOrDescendantPath(key, deletedPath)) {
+    for (const record of [...this.recordsById.values()]) {
+      if (isSameOrDescendantPath(record.relativePath, deletedPath)) {
         changed = true;
-        this.clearTimer(key);
-        this.loadTokens.delete(key);
-      } else {
-        next.set(key, doc);
+        this.removeRecord(record);
       }
     }
 
     if (changed) {
-      this.setState(next);
+      this.publishSnapshot();
     }
   }
 
-  private remapTimer(oldPath: string, newPath: string): void {
-    const timer = this.saveTimers.get(oldPath);
-    if (timer === undefined) {
-      return;
-    }
-    clearTimeout(timer);
-    this.saveTimers.delete(oldPath);
-    const nextTimer = setTimeout(() => {
-      this.saveTimers.delete(newPath);
-      void this.saveNow(newPath);
+  private scheduleAutosave(record: OpenDocumentRecord): void {
+    this.clearRecordTimer(record);
+    const { docId } = record;
+    record.saveTimer = setTimeout(() => {
+      const current = this.recordsById.get(docId);
+      if (current) {
+        current.saveTimer = null;
+      }
+      void this.saveById(docId);
     }, this.autosaveDelayMs);
-    this.saveTimers.set(newPath, nextTimer);
   }
 
-  private clearTimer(relativePath: string): void {
-    const timer = this.saveTimers.get(relativePath);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      this.saveTimers.delete(relativePath);
+  private clearRecordTimer(record: OpenDocumentRecord): void {
+    if (record.saveTimer !== null) {
+      clearTimeout(record.saveTimer);
+      record.saveTimer = null;
     }
   }
 
-  private mutate(updater: (next: Map<string, DocumentState>) => void): void {
-    const next = new Map(this.getSnapshot());
-    updater(next);
+  private removeRecord(record: OpenDocumentRecord): void {
+    this.clearRecordTimer(record);
+    this.recordsById.delete(record.docId);
+    if (this.idByPath.get(record.relativePath) === record.docId) {
+      this.idByPath.delete(record.relativePath);
+    }
+  }
+
+  private publishSnapshot(): void {
+    const next = new Map<string, DocumentState>();
+    for (const record of this.recordsById.values()) {
+      next.set(record.relativePath, record.state);
+    }
     this.setState(next);
   }
 }
