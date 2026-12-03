@@ -28,6 +28,7 @@ export interface ShortcutConflict {
 /** Subset of `KeyboardEvent` used by the router (keeps it testable without a DOM). */
 export interface KeyEventLike {
   code: string;
+  key?: string;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
@@ -41,6 +42,12 @@ export interface KeyEventLike {
 export const UNBOUND_SHORTCUT = "none";
 
 function normalizeCode(token: string): string | null {
+  if (token === "+") {
+    return "Plus";
+  }
+  if (token === "-") {
+    return "Minus";
+  }
   if (/^[a-z]$/i.test(token)) {
     return `Key${token.toUpperCase()}`;
   }
@@ -113,13 +120,47 @@ export function formatShortcut(shortcut: ResolvedShortcut): string {
 }
 
 function matchesEvent(shortcut: ResolvedShortcut, event: KeyEventLike): boolean {
-  return (
-    event.code.toLowerCase() === shortcut.code.toLowerCase() &&
-    event.ctrlKey === shortcut.ctrl &&
-    event.metaKey === shortcut.meta &&
-    event.altKey === shortcut.alt &&
-    event.shiftKey === shortcut.shift
-  );
+  if (
+    event.ctrlKey !== shortcut.ctrl ||
+    event.metaKey !== shortcut.meta ||
+    event.altKey !== shortcut.alt
+  ) {
+    return false;
+  }
+
+  const targetCode = shortcut.code.toLowerCase();
+  const eventCode = event.code.toLowerCase();
+
+  // Layout-aware matching for `+`, `-`, and `0` so Turkish Q, US, European,
+  // and Numpad layouts all trigger zoom shortcuts predictably.
+  if (targetCode === "plus") {
+    if (event.key === "+") {
+      return true;
+    }
+    if (event.key === "=" || eventCode === "numpadadd") {
+      return event.shiftKey === shortcut.shift;
+    }
+    return event.key === undefined && eventCode === "plus" && event.shiftKey === shortcut.shift;
+  }
+
+  if (targetCode === "minus") {
+    if (event.shiftKey !== shortcut.shift) {
+      return false;
+    }
+    if (event.key !== undefined) {
+      return event.key === "-" || eventCode === "numpadsubtract";
+    }
+    return eventCode === "minus" || eventCode === "numpadsubtract";
+  }
+
+  if (targetCode === "digit0") {
+    return (
+      event.shiftKey === shortcut.shift &&
+      (eventCode === "digit0" || eventCode === "numpad0")
+    );
+  }
+
+  return eventCode === targetCode && event.shiftKey === shortcut.shift;
 }
 
 export function isEditableTarget(target: unknown): boolean {

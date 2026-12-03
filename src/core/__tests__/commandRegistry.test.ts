@@ -176,4 +176,72 @@ describe("CommandRegistry", () => {
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0].commandIds).toEqual(["nav.back", "nav.other"]);
   });
+
+  it("matches zoom shortcuts across Turkish Q, US, and Numpad layouts", () => {
+    const registry = new CommandRegistry(false);
+    const zoomIn = vi.fn();
+    const zoomOut = vi.fn();
+    const zoomReset = vi.fn();
+
+    registry.register({
+      id: "view.zoomIn",
+      title: "Zoom In",
+      category: "View",
+      defaultShortcut: "Mod+Plus",
+      execute: zoomIn,
+    });
+    registry.register({
+      id: "view.zoomOut",
+      title: "Zoom Out",
+      category: "View",
+      defaultShortcut: "Mod+Minus",
+      execute: zoomOut,
+    });
+    registry.register({
+      id: "view.zoomReset",
+      title: "Reset Zoom",
+      category: "View",
+      defaultShortcut: "Mod+Digit0",
+      execute: zoomReset,
+    });
+
+    // Turkish Q: `+` is Shift+4, `-` sits on physical Equal key.
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "Digit4", key: "+", ctrlKey: true, shiftKey: true }),
+      ),
+    ).toBe(true);
+    expect(
+      registry.handleKeyDown(makeKeyEvent({ code: "Equal", key: "-", ctrlKey: true })),
+    ).toBe(true);
+
+    // US layout: `=` without Shift, `+` with Shift, `-` on Minus.
+    expect(
+      registry.handleKeyDown(makeKeyEvent({ code: "Equal", key: "=", ctrlKey: true })),
+    ).toBe(true);
+    expect(
+      registry.handleKeyDown(makeKeyEvent({ code: "Minus", key: "-", ctrlKey: true })),
+    ).toBe(true);
+
+    // Numpad `+`, `-`, `0`.
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "NumpadAdd", key: "+", ctrlKey: true }),
+      ),
+    ).toBe(true);
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "NumpadSubtract", key: "-", ctrlKey: true }),
+      ),
+    ).toBe(true);
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "Numpad0", key: "0", ctrlKey: true }),
+      ),
+    ).toBe(true);
+
+    expect(zoomIn).toHaveBeenCalledTimes(3);
+    expect(zoomOut).toHaveBeenCalledTimes(3);
+    expect(zoomReset).toHaveBeenCalledTimes(1);
+  });
 });

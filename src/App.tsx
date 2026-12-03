@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PendingCreate } from "./components/FileTree";
+import { ResizeHandle } from "./components/ResizeHandle";
 import { StatusBar } from "./components/StatusBar";
 import { TabBar, type TabDisplayMeta, type WorkspaceTab } from "./components/TabBar";
+import { TitleBar } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
 import {
   registerBuiltinSidebarViews,
@@ -12,6 +14,15 @@ import {
 import { CommandRegistry } from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
+import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_ZOOM,
+  applyAllPanelWidthCssVars,
+  clampPanelWidth,
+  createSettingsPersister,
+  stepZoomLevel,
+  type SettingsPersister,
+} from "./core/layoutSettings";
 import { SidebarRegistry } from "./core/sidebarRegistry";
 import { useStore } from "./core/store";
 import { VaultService } from "./core/vaultService";
@@ -27,6 +38,7 @@ import {
   selectTabInWorkspace,
   type TabWorkspaceState,
 } from "./core/workspaceState";
+import { isMacOS } from "./lib/platform";
 import {
   ensureNoteExtension,
   isSameOrDescendantPath,
@@ -35,29 +47,7 @@ import {
   replaceBaseName,
 } from "./lib/relativePath";
 import { vaultFs } from "./lib/vaultFs";
-import type { TreeNode, VaultInfo } from "./types/vault";
-
-const STORAGE_SIDEBAR_OPEN = "vaultn.ui.sidebarOpen";
-const STORAGE_RIGHT_PANEL_OPEN = "vaultn.ui.rightPanelOpen";
-
-function readBoolStorage(key: string, fallback: boolean): boolean {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === "true") return true;
-    if (raw === "false") return false;
-  } catch {
-    // Ignore storage access failures
-  }
-  return fallback;
-}
-
-function writeBoolStorage(key: string, value: boolean): void {
-  try {
-    localStorage.setItem(key, String(value));
-  } catch {
-    // Ignore storage access failures
-  }
-}
+import type { AppSettings, TreeNode, VaultInfo } from "./types/vault";
 
 function formatError(err: unknown): string {
   if (typeof err === "string") return err;
@@ -72,6 +62,7 @@ interface CoreRuntime {
   commandRegistry: CommandRegistry;
   viewRegistry: ViewRegistry<MainViewHost>;
   sidebarRegistry: SidebarRegistry<SidebarViewHost>;
+  settingsPersister: SettingsPersister;
 }
 
 function createCoreRuntime(): CoreRuntime {
@@ -81,6 +72,12 @@ function createCoreRuntime(): CoreRuntime {
   const commandRegistry = new CommandRegistry();
   const viewRegistry = new ViewRegistry<MainViewHost>();
   const sidebarRegistry = new SidebarRegistry<SidebarViewHost>();
+  const settingsPersister = createSettingsPersister(
+    (next) => vaultService.writeAppSettings(next),
+    (err) => {
+      console.error("[settings] failed to persist AppSettings", err);
+    },
+  );
 
   registerBuiltinViews(viewRegistry);
   registerBuiltinSidebarViews(sidebarRegistry);
@@ -92,6 +89,7 @@ function createCoreRuntime(): CoreRuntime {
     commandRegistry,
     viewRegistry,
     sidebarRegistry,
+    settingsPersister,
   };
 }
 
@@ -110,17 +108,90 @@ export default function App() {
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [defaultNoteExtension, setDefaultNoteExtension] = useState<string>("md");
 
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
-    readBoolStorage(STORAGE_SIDEBAR_OPEN, true),
-  );
-  const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() =>
-    readBoolStorage(STORAGE_RIGHT_PANEL_OPEN, false),
-  );
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+
+  const appSettingsRef = useRef<AppSettings>(appSettings);
+  appSettingsRef.current = appSettings;
 
   const tabStateRef = useRef<TabWorkspaceState>(tabState);
   tabStateRef.current = tabState;
   const nextTabSeqRef = useRef(1);
   const nextCreateIdRef = useRef(1);
+
+  const updateAppSettings = useCallback(
+    (updater: (prev: AppSettings) => AppSettings) => {
+      const next = updater(appSettingsRef.current);
+      if (next === appSettingsRef.current) {
+        return;
+      }
+      appSettingsRef.current = next;
+      setAppSettings(next);
+      applyAllPanelWidthCssVars(next);
+      core.settingsPersister.schedule(next);
+    },
+    [core.settingsPersister],
+  );
+
+  const handleToggleSidebar = useCallback(() => {
+    updateAppSettings((prev) => ({ ...prev, sidebarOpen: !prev.sidebarOpen }));
+  }, [updateAppSettings]);
+
+  const handleToggleRightPanel = useCallback(() => {
+    updateAppSettings((prev) => ({
+      ...prev,
+      rightPanelOpen: !prev.rightPanelOpen,
+    }));
+  }, [updateAppSettings]);
+
+  const handleSwapSidebars = useCallback(() => {
+    updateAppSettings((prev) => ({
+      ...prev,
+      swapSidebars: !prev.swapSidebars,
+    }));
+  }, [updateAppSettings]);
+
+  const handleCommitLeftWidth = useCallback(
+    (width: number) => {
+      const clamped = clampPanelWidth(width);
+      updateAppSettings((prev) =>
+        prev.leftSidebarWidth === clamped
+          ? prev
+          : { ...prev, leftSidebarWidth: clamped },
+      );
+    },
+    [updateAppSettings],
+  );
+
+  const handleCommitRightWidth = useCallback(
+    (width: number) => {
+      const clamped = clampPanelWidth(width);
+      updateAppSettings((prev) =>
+        prev.rightPanelWidth === clamped
+          ? prev
+          : { ...prev, rightPanelWidth: clamped },
+      );
+    },
+    [updateAppSettings],
+  );
+
+  const handleAdjustZoom = useCallback(
+    (action: "in" | "out" | "reset") => {
+      const nextZoom = stepZoomLevel(appSettingsRef.current.zoomLevel, action);
+      if (nextZoom === appSettingsRef.current.zoomLevel) {
+        return;
+      }
+      updateAppSettings((prev) => ({ ...prev, zoomLevel: nextZoom }));
+      void vaultFs.setWindowZoom(nextZoom).catch(() => {});
+    },
+    [updateAppSettings],
+  );
+
+  const handleBeforeClose = useCallback(async () => {
+    await Promise.all([
+      core.documentStore.flushAll(),
+      core.settingsPersister.flush(),
+    ]);
+  }, [core.documentStore, core.settingsPersister]);
 
   const refreshVaultData = useCallback(async () => {
     const [, vaultSettings] = await Promise.all([
@@ -193,12 +264,23 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const keybindings = await vaultFs.readKeybindings().catch(() => null);
+        const [keybindings, loadedSettings] = await Promise.all([
+          vaultFs.readKeybindings().catch(() => null),
+          core.vaultService.readAppSettings().catch(() => null),
+        ]);
         if (cancelled) {
           return;
         }
         if (keybindings) {
           core.commandRegistry.setUserKeybindings(keybindings);
+        }
+        if (loadedSettings) {
+          appSettingsRef.current = loadedSettings;
+          setAppSettings(loadedSettings);
+          applyAllPanelWidthCssVars(loadedSettings);
+          if (loadedSettings.zoomLevel !== DEFAULT_ZOOM) {
+            void vaultFs.setWindowZoom(loadedSettings.zoomLevel).catch(() => {});
+          }
         }
         await core.vaultService.openVault();
       } catch (err) {
@@ -212,14 +294,6 @@ export default function App() {
       cancelled = true;
     };
   }, [core]);
-
-  useEffect(() => {
-    writeBoolStorage(STORAGE_SIDEBAR_OPEN, sidebarOpen);
-  }, [sidebarOpen]);
-
-  useEffect(() => {
-    writeBoolStorage(STORAGE_RIGHT_PANEL_OPEN, rightPanelOpen);
-  }, [rightPanelOpen]);
 
   useEffect(() => {
     const unsubs = [
@@ -242,33 +316,74 @@ export default function App() {
         title: "Toggle Sidebar",
         category: "View",
         defaultShortcut: "Mod+KeyB",
-        execute: () => {
-          setSidebarOpen((prev) => !prev);
-        },
+        execute: handleToggleSidebar,
       }),
       core.commandRegistry.register({
         id: "view.toggleRightPanel",
         title: "Toggle Right Panel",
         category: "View",
         defaultShortcut: "Mod+Backslash",
-        execute: () => {
-          setRightPanelOpen((prev) => !prev);
-        },
+        execute: handleToggleRightPanel,
+      }),
+      core.commandRegistry.register({
+        id: "view.swapSidebars",
+        title: "Swap Sidebars",
+        category: "View",
+        defaultShortcut: "Mod+Shift+Backslash",
+        execute: handleSwapSidebars,
+      }),
+      core.commandRegistry.register({
+        id: "view.zoomIn",
+        title: "Zoom In",
+        category: "View",
+        defaultShortcut: "Mod+Plus",
+        execute: () => handleAdjustZoom("in"),
+      }),
+      core.commandRegistry.register({
+        id: "view.zoomOut",
+        title: "Zoom Out",
+        category: "View",
+        defaultShortcut: "Mod+Minus",
+        execute: () => handleAdjustZoom("out"),
+      }),
+      core.commandRegistry.register({
+        id: "view.zoomReset",
+        title: "Reset Zoom",
+        category: "View",
+        defaultShortcut: "Mod+Digit0",
+        execute: () => handleAdjustZoom("reset"),
       }),
     ];
 
     const onKeyDown = (event: KeyboardEvent) => {
       core.commandRegistry.handleKeyDown(event);
     };
+    const mac = isMacOS();
+    const onWheel = (event: WheelEvent) => {
+      const modPressed = mac ? event.metaKey : event.ctrlKey;
+      if (!modPressed || event.altKey || event.deltaY === 0) {
+        return;
+      }
+      event.preventDefault();
+      handleAdjustZoom(event.deltaY < 0 ? "in" : "out");
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", onWheel, { passive: false });
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel);
       for (const unsub of unsubs) {
         unsub();
       }
     };
-  }, [core]);
+  }, [
+    core,
+    handleAdjustZoom,
+    handleSwapSidebars,
+    handleToggleRightPanel,
+    handleToggleSidebar,
+  ]);
 
   const handleOpenVault = useCallback(async () => {
     setSidebarError(null);
@@ -346,8 +461,8 @@ export default function App() {
     (kind: "note" | "folder") => {
       if (!vault) return;
       setSidebarError(null);
-      if (!sidebarOpen) {
-        setSidebarOpen(true);
+      if (!appSettingsRef.current.sidebarOpen) {
+        updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
       }
       if (selectedFolderPath) {
         setExpandedFolders((prev) => ({
@@ -361,7 +476,7 @@ export default function App() {
         parentPath: selectedFolderPath,
       });
     },
-    [selectedFolderPath, sidebarOpen, vault],
+    [selectedFolderPath, updateAppSettings, vault],
   );
 
   const handleSubmitCreate = useCallback(
@@ -521,7 +636,11 @@ export default function App() {
     },
     onRenameEntry: handleRenameEntry,
     onDeleteEntry: handleDeleteEntry,
-    onCloseRightPanel: () => setRightPanelOpen(false),
+    onCloseRightPanel: () => {
+      updateAppSettings((prev) =>
+        prev.rightPanelOpen ? { ...prev, rightPanelOpen: false } : prev,
+      );
+    },
   };
 
   const leftSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("left")[0];
@@ -556,12 +675,96 @@ export default function App() {
     });
   };
 
+  const renderPhysicalLeftPanel = () => {
+    if (!appSettings.swapSidebars) {
+      if (!appSettings.sidebarOpen || !leftSidebarView) {
+        return null;
+      }
+      return (
+        <>
+          {leftSidebarView.render({ host: sidebarHost, slot: "left" })}
+          <ResizeHandle
+            label="Resize Explorer sidebar"
+            physicalSide="left"
+            cssVarName="--sidebar-width"
+            currentWidth={appSettings.leftSidebarWidth}
+            onCommitWidth={handleCommitLeftWidth}
+          />
+        </>
+      );
+    }
+
+    if (!appSettings.rightPanelOpen || !rightSidebarView) {
+      return null;
+    }
+    return (
+      <>
+        {rightSidebarView.render({ host: sidebarHost, slot: "left" })}
+        <ResizeHandle
+          label="Resize Inspector panel"
+          physicalSide="left"
+          cssVarName="--right-panel-width"
+          currentWidth={appSettings.rightPanelWidth}
+          onCommitWidth={handleCommitRightWidth}
+        />
+      </>
+    );
+  };
+
+  const renderPhysicalRightPanel = () => {
+    if (!appSettings.swapSidebars) {
+      if (!appSettings.rightPanelOpen || !rightSidebarView) {
+        return null;
+      }
+      return (
+        <>
+          <ResizeHandle
+            label="Resize Inspector panel"
+            physicalSide="right"
+            cssVarName="--right-panel-width"
+            currentWidth={appSettings.rightPanelWidth}
+            onCommitWidth={handleCommitRightWidth}
+          />
+          {rightSidebarView.render({ host: sidebarHost, slot: "right" })}
+        </>
+      );
+    }
+
+    if (!appSettings.sidebarOpen || !leftSidebarView) {
+      return null;
+    }
+    return (
+      <>
+        <ResizeHandle
+          label="Resize Explorer sidebar"
+          physicalSide="right"
+          cssVarName="--sidebar-width"
+          currentWidth={appSettings.leftSidebarWidth}
+          onCommitWidth={handleCommitLeftWidth}
+        />
+        {leftSidebarView.render({ host: sidebarHost, slot: "right" })}
+      </>
+    );
+  };
+
   return (
     <div className="app-shell">
-      <div className="app-workspace">
-        {sidebarOpen &&
-          leftSidebarView &&
-          leftSidebarView.render({ host: sidebarHost, slot: "left" })}
+      <TitleBar
+        vault={vault}
+        activeFilePath={activeFilePath}
+        sidebarOpen={appSettings.sidebarOpen}
+        rightPanelOpen={appSettings.rightPanelOpen}
+        swapSidebars={appSettings.swapSidebars}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleRightPanel={handleToggleRightPanel}
+        onSwapSidebars={handleSwapSidebars}
+        onBeforeClose={handleBeforeClose}
+      />
+
+      <div
+        className={`app-workspace${appSettings.swapSidebars ? " is-swapped" : ""}`}
+      >
+        {renderPhysicalLeftPanel()}
 
         <main className="main-area">
           <TabBar
@@ -574,19 +777,19 @@ export default function App() {
           {renderMainContent()}
         </main>
 
-        {rightPanelOpen &&
-          rightSidebarView &&
-          rightSidebarView.render({ host: sidebarHost, slot: "right" })}
+        {renderPhysicalRightPanel()}
       </div>
 
       <StatusBar
         vault={vault}
         activeRelativePath={activeFilePath}
         saveStatus={activeDocument?.saveStatus ?? null}
-        sidebarOpen={sidebarOpen}
-        rightPanelOpen={rightPanelOpen}
-        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-        onToggleRightPanel={() => setRightPanelOpen((prev) => !prev)}
+        sidebarOpen={appSettings.sidebarOpen}
+        rightPanelOpen={appSettings.rightPanelOpen}
+        zoomLevel={appSettings.zoomLevel}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleRightPanel={handleToggleRightPanel}
+        onResetZoom={() => handleAdjustZoom("reset")}
       />
     </div>
   );

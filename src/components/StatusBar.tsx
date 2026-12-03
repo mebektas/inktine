@@ -1,3 +1,5 @@
+import { DEFAULT_ZOOM, formatZoomPercent } from "../core/layoutSettings";
+import { modKeyLabel } from "../lib/platform";
 import type { SaveStatus, VaultInfo } from "../types/vault";
 
 interface StatusBarProps {
@@ -6,8 +8,10 @@ interface StatusBarProps {
   saveStatus: SaveStatus | null;
   sidebarOpen: boolean;
   rightPanelOpen: boolean;
+  zoomLevel: number;
   onToggleSidebar: () => void;
   onToggleRightPanel: () => void;
+  onResetZoom: () => void;
 }
 
 function formatSaveLabel(status: SaveStatus | null): string {
@@ -31,9 +35,12 @@ export function StatusBar({
   saveStatus,
   sidebarOpen,
   rightPanelOpen,
+  zoomLevel,
   onToggleSidebar,
   onToggleRightPanel,
+  onResetZoom,
 }: StatusBarProps) {
+  const mod = modKeyLabel();
   const dotClass =
     saveStatus === "saved"
       ? "is-saved"
@@ -53,7 +60,7 @@ export function StatusBar({
           className="statusbar-toggle"
           onClick={onToggleSidebar}
           aria-pressed={sidebarOpen}
-          title="Toggle Sidebar"
+          title={`Toggle Sidebar (${mod}+B)`}
         >
           {sidebarOpen ? "Hide Sidebar" : "Show Sidebar"}
         </button>
@@ -70,6 +77,18 @@ export function StatusBar({
       </div>
 
       <div className="statusbar-group">
+        {zoomLevel !== DEFAULT_ZOOM && (
+          <button
+            type="button"
+            className="statusbar-toggle"
+            onClick={onResetZoom}
+            title={`Reset Zoom (${mod}+0)`}
+            aria-label={`Zoom ${formatZoomPercent(zoomLevel)}, click to reset`}
+          >
+            {formatZoomPercent(zoomLevel)}
+          </button>
+        )}
+
         {activeRelativePath && (
           <span className="statusbar-item">
             {dotClass && <span className={`status-dot ${dotClass}`} />}
@@ -82,7 +101,7 @@ export function StatusBar({
           className="statusbar-toggle"
           onClick={onToggleRightPanel}
           aria-pressed={rightPanelOpen}
-          title="Toggle Right Panel"
+          title={`Toggle Right Panel (${mod}+\\)`}
         >
           {rightPanelOpen ? "Hide Panel" : "Show Panel"}
         </button>
