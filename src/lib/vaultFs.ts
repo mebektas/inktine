@@ -1,6 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { TreeNode, VaultInfo, VaultSettings } from "../types/vault";
+import type {
+  AppSettings,
+  CssSnippet,
+  KeybindingsMap,
+  TreeNode,
+  VaultInfo,
+  VaultSettings,
+  VaultTheme,
+} from "../types/vault";
 
+/** Single IPC surface for all filesystem and settings access. */
 export const vaultFs = {
   getAppState(): Promise<VaultInfo | null> {
     return invoke<VaultInfo | null>("get_app_state");
@@ -49,56 +58,38 @@ export const vaultFs = {
   writeVaultSettings(settings: VaultSettings): Promise<VaultSettings> {
     return invoke<VaultSettings>("write_vault_settings", { settings });
   },
+
+  readAppSettings(): Promise<AppSettings> {
+    return invoke<AppSettings>("read_app_settings");
+  },
+
+  writeAppSettings(settings: AppSettings): Promise<AppSettings> {
+    return invoke<AppSettings>("write_app_settings", { settings });
+  },
+
+  setWindowZoom(zoom: number): Promise<number> {
+    return invoke<number>("set_window_zoom", { zoom });
+  },
+
+  readKeybindings(): Promise<KeybindingsMap> {
+    return invoke<KeybindingsMap>("read_keybindings");
+  },
+
+  writeKeybindings(bindings: KeybindingsMap): Promise<KeybindingsMap> {
+    return invoke<KeybindingsMap>("write_keybindings", { bindings });
+  },
+
+  readVaultTheme(): Promise<VaultTheme> {
+    return invoke<VaultTheme>("read_vault_theme");
+  },
+
+  writeVaultTheme(theme: VaultTheme): Promise<VaultTheme> {
+    return invoke<VaultTheme>("write_vault_theme", { theme });
+  },
+
+  listCssSnippets(): Promise<CssSnippet[]> {
+    return invoke<CssSnippet[]>("list_css_snippets");
+  },
 };
 
-export function joinRelativePath(parentPath: string | null, name: string): string {
-  const cleanName = name.trim();
-  if (!parentPath) {
-    return cleanName;
-  }
-  return `${parentPath}/${cleanName}`;
-}
-
-export function parentRelativePath(relativePath: string): string | null {
-  const idx = relativePath.lastIndexOf("/");
-  if (idx <= 0) {
-    return null;
-  }
-  return relativePath.slice(0, idx);
-}
-
-export function baseNameFromRelativePath(relativePath: string): string {
-  const idx = relativePath.lastIndexOf("/");
-  return idx === -1 ? relativePath : relativePath.slice(idx + 1);
-}
-
-export function replaceBaseName(relativePath: string, newName: string): string {
-  const parent = parentRelativePath(relativePath);
-  return joinRelativePath(parent, newName);
-}
-
-export function ensureNoteExtension(name: string, defaultExt = "md"): string {
-  const trimmed = name.trim();
-  if (!trimmed || trimmed.includes(".")) {
-    return trimmed;
-  }
-  return `${trimmed}.${defaultExt}`;
-}
-
-export function isSameOrDescendantPath(targetPath: string, deletedPath: string): boolean {
-  return targetPath === deletedPath || targetPath.startsWith(`${deletedPath}/`);
-}
-
-export function remapRenamedPath(
-  candidatePath: string,
-  oldPrefix: string,
-  newPrefix: string,
-): string {
-  if (candidatePath === oldPrefix) {
-    return newPrefix;
-  }
-  if (candidatePath.startsWith(`${oldPrefix}/`)) {
-    return `${newPrefix}${candidatePath.slice(oldPrefix.length)}`;
-  }
-  return candidatePath;
-}
+export type VaultFsApi = typeof vaultFs;

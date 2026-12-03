@@ -1,9 +1,23 @@
-import type { AppTab } from "../types/vault";
-import { CloseIcon, FileIcon, VaultIcon } from "./Icons";
+import type { ComponentType } from "react";
+import type { ViewRef } from "../core/viewRegistry";
+import { CloseIcon, FileIcon } from "./Icons";
+
+export interface WorkspaceTab {
+  id: string;
+  view: ViewRef;
+}
+
+export interface TabDisplayMeta {
+  title: string;
+  tooltip: string;
+  isDirty: boolean;
+  icon?: ComponentType<{ className?: string }>;
+}
 
 interface TabBarProps {
-  tabs: AppTab[];
+  tabs: WorkspaceTab[];
   activeTabId: string | null;
+  resolveMeta: (tab: WorkspaceTab) => TabDisplayMeta;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
 }
@@ -11,6 +25,7 @@ interface TabBarProps {
 export function TabBar({
   tabs,
   activeTabId,
+  resolveMeta,
   onSelectTab,
   onCloseTab,
 }: TabBarProps) {
@@ -22,9 +37,8 @@ export function TabBar({
     <div className="tabbar" role="tablist" aria-label="Open Tabs">
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
-        const isDirty =
-          tab.kind === "markdown" &&
-          (tab.saveStatus === "dirty" || tab.saveStatus === "saving");
+        const meta = resolveMeta(tab);
+        const Icon = meta.icon ?? FileIcon;
 
         return (
           <div
@@ -40,15 +54,15 @@ export function TabBar({
                 onSelectTab(tab.id);
               }
             }}
-            title={tab.kind === "markdown" ? tab.relativePath : tab.title}
+            title={meta.tooltip}
           >
-            {tab.kind === "markdown" ? <FileIcon /> : <VaultIcon />}
-            <span className="tab-title">{tab.title}</span>
-            {isDirty && <span className="tab-dirty-dot" title="Unsaved changes" />}
+            <Icon />
+            <span className="tab-title">{meta.title}</span>
+            {meta.isDirty && <span className="tab-dirty-dot" title="Unsaved changes" />}
             <button
               type="button"
               className="tab-close-btn"
-              aria-label={`Close ${tab.title}`}
+              aria-label={`Close ${meta.title}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onCloseTab(tab.id);

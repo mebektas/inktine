@@ -18,26 +18,48 @@ export interface VaultSettings {
   sortOrder: SortOrder;
 }
 
-export type SaveStatus = "saved" | "dirty" | "saving" | "error";
-
-export type TabKind = "markdown" | "welcome";
-
-export interface WelcomeTab {
-  id: string;
-  kind: "welcome";
-  title: string;
+/** Global settings (`app_config_dir/settings.json`). The vault path never crosses IPC. */
+export interface AppSettings {
+  zoomLevel: number;
+  swapSidebars: boolean;
+  sidebarOpen: boolean;
+  rightPanelOpen: boolean;
+  leftSidebarWidth: number;
+  rightPanelWidth: number;
 }
 
-export interface MarkdownTab {
-  id: string;
-  kind: "markdown";
-  title: string;
+export type ThemeMode = "dark" | "light" | "system";
+
+/** Per-vault appearance (`.vaultn/theme.json`). */
+export interface VaultTheme {
+  mode: ThemeMode;
+  useCustomAccent: boolean;
+  accentHue: number;
+  accentChroma: number;
+  editorFontSize: number;
+  disabledSnippets: string[];
+}
+
+export interface CssSnippet {
+  name: string;
+  content: string;
+  error: string | null;
+}
+
+/** Command id -> shortcut (e.g. `"file.save": "Mod+KeyS"`). */
+export type KeybindingsMap = Record<string, string>;
+
+export type SaveStatus = "saved" | "dirty" | "saving" | "error";
+
+export interface DocumentState {
   relativePath: string;
   content: string;
   savedContent: string;
   isLoading: boolean;
+  /** A note that failed to load must never be written back (it would truncate the file). */
+  loadFailed: boolean;
   saveStatus: SaveStatus;
   errorMessage: string | null;
 }
 
-export type AppTab = WelcomeTab | MarkdownTab;
+export type BuiltinViewType = "welcome" | "markdown";

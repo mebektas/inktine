@@ -1,23 +1,23 @@
 import { modKeyLabel } from "../lib/platform";
-import type { MarkdownTab } from "../types/vault";
+import type { DocumentState } from "../types/vault";
 
 interface EditorPaneProps {
-  tab: MarkdownTab;
-  onChangeContent: (tabId: string, nextContent: string) => void;
-  onSaveNow: (tabId: string) => void;
+  doc: DocumentState;
+  onChangeContent: (relativePath: string, nextContent: string) => void;
+  onSaveNow: (relativePath: string) => void;
 }
 
 export function EditorPane({
-  tab,
+  doc,
   onChangeContent,
   onSaveNow,
 }: EditorPaneProps) {
   const mod = modKeyLabel();
 
-  if (tab.isLoading) {
+  if (doc.isLoading) {
     return (
       <div className="pane-host">
-        <div className="editor-loading">Loading {tab.relativePath}...</div>
+        <div className="editor-loading">Loading {doc.relativePath}...</div>
       </div>
     );
   }
@@ -25,18 +25,18 @@ export function EditorPane({
   return (
     <div className="pane-host">
       <div className="editor-header">
-        <span className="editor-breadcrumb" title={tab.relativePath}>
-          {tab.relativePath}
+        <span className="editor-breadcrumb" title={doc.relativePath}>
+          {doc.relativePath}
         </span>
 
-        {tab.errorMessage ? (
-          <span role="alert">{tab.errorMessage}</span>
+        {doc.errorMessage ? (
+          <span role="alert">{doc.errorMessage}</span>
         ) : (
-          tab.saveStatus === "dirty" && (
+          doc.saveStatus === "dirty" && (
             <button
               type="button"
               className="btn btn-xs"
-              onClick={() => onSaveNow(tab.id)}
+              onClick={() => onSaveNow(doc.relativePath)}
               title={`Save (${mod}+S)`}
             >
               Save
@@ -47,11 +47,12 @@ export function EditorPane({
 
       <textarea
         className="editor-textarea"
-        value={tab.content}
-        onChange={(e) => onChangeContent(tab.id, e.target.value)}
+        value={doc.content}
+        disabled={doc.loadFailed}
+        onChange={(e) => onChangeContent(doc.relativePath, e.target.value)}
         placeholder="Start writing..."
         spellCheck={false}
-        aria-label={`Editor for ${tab.relativePath}`}
+        aria-label={`Editor for ${doc.relativePath}`}
       />
     </div>
   );

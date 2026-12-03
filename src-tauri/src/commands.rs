@@ -1,18 +1,20 @@
 use std::cmp::Ordering;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::security::{
-    atomic_write_file, parse_safe_relative_components, read_bounded_utf8, resolve_existing_path,
-    resolve_new_path, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
+    atomic_write_file, parse_safe_relative_components, read_bounded_utf8, read_vault_css_snippets,
+    resolve_existing_path, resolve_new_path, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
-    load_app_settings, load_vault_settings, save_app_settings, save_vault_settings,
+    load_app_settings, load_keybindings, load_vault_settings, load_vault_theme, save_app_settings,
+    save_keybindings, save_vault_settings, save_vault_theme,
 };
 use crate::state::{
-    AppSettings, AppState, NodeKind, SortOrder, TreeNode, VaultInfo, VaultSettings,
+    sanitize_zoom, AppSettings, AppState, CssSnippet, KeybindingsMap, NodeKind, SortOrder,
+    TreeNode, VaultInfo, VaultSettings, VaultTheme,
 };
 
 fn vault_name_from_path(path: &Path) -> String {
@@ -40,6 +42,18 @@ fn canonicalize_vault_dir(path: &Path) -> Result<PathBuf, String> {
 
 fn format_rel_path(segments: &[String]) -> String {
     segments.join("/")
+}
+
+/// Update only `last_vault_path`, preserving every other global setting on disk.
+fn persist_last_vault_path(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    path: Option<String>,
+) -> Result<(), String> {
+    let _io = state.lock_settings_io()?;
+    let mut settings = load_app_settings(app).unwrap_or_default();
+    settings.last_vault_path = path;
+    save_app_settings(app, &settings).map(|_| ())
 }
 
 fn sort_tree_nodes(nodes: &mut [TreeNode], sort_order: SortOrder) {
@@ -205,10 +219,11 @@ pub async fn pick_and_open_vault(
         *guard = Some(canonical.clone());
     }
 
-    let settings = AppSettings {
-        last_vault_path: Some(canonical.to_string_lossy().into_owned()),
-    };
-    save_app_settings(&app, &settings)?;
+    persist_last_vault_path(
+        &app,
+        &state,
+        Some(canonical.to_string_lossy().into_owned()),
+    )?;
 
     Ok(Some(info))
 }
@@ -219,7 +234,75 @@ pub fn close_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), Str
         let mut guard = state.lock_vault_root()?;
         *guard = None;
     }
-    save_app_settings(&app, &AppSettings::default())
+    persist_last_vault_path(&app, &state, None)
+}
+
+#[tauri::command]
+pub fn read_app_settings(app: AppHandle) -> Result<AppSettings, String> {
+    Ok(load_app_settings(&app).unwrap_or_default().for_frontend())
+}
+
+#[tauri::command]
+pub fn write_app_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let _io = state.lock_settings_io()?;
+    let current = load_app_settings(&app).unwrap_or_default();
+    let next = AppSettings {
+        last_vault_path: current.last_vault_path,
+        ..settings
+    };
+    Ok(save_app_settings(&app, &next)?.for_frontend())
+}
+
+#[tauri::command]
+pub fn set_window_zoom(window: WebviewWindow, zoom: f64) -> Result<f64, String> {
+    if !zoom.is_finite() {
+        return Err(String::from("Zoom level must be a finite number"));
+    }
+    let clamped = sanitize_zoom(zoom);
+    window
+        .set_zoom(clamped)
+        .map_err(|e| format!("Failed to set zoom: {e}"))?;
+    Ok(clamped)
+}
+
+#[tauri::command]
+pub fn read_keybindings(app: AppHandle) -> Result<KeybindingsMap, String> {
+    Ok(load_keybindings(&app).unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn write_keybindings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bindings: KeybindingsMap,
+) -> Result<KeybindingsMap, String> {
+    let _io = state.lock_settings_io()?;
+    save_keybindings(&app, &bindings)
+}
+
+#[tauri::command]
+pub fn read_vault_theme(state: State<'_, AppState>) -> Result<VaultTheme, String> {
+    let vault_root = require_vault_root(&state)?;
+    load_vault_theme(&vault_root)
+}
+
+#[tauri::command]
+pub fn write_vault_theme(
+    state: State<'_, AppState>,
+    theme: VaultTheme,
+) -> Result<VaultTheme, String> {
+    let vault_root = require_vault_root(&state)?;
+    save_vault_theme(&vault_root, &theme)
+}
+
+#[tauri::command]
+pub fn list_css_snippets(state: State<'_, AppState>) -> Result<Vec<CssSnippet>, String> {
+    let vault_root = require_vault_root(&state)?;
+    read_vault_css_snippets(&vault_root)
 }
 
 #[tauri::command]

@@ -4,10 +4,16 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::state::CssSnippet;
+
 pub const VAULT_META_DIR: &str = ".vaultn";
+pub const VAULT_SNIPPETS_DIR: &str = "snippets";
 pub const MAX_NOTE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+pub const MAX_SNIPPET_BYTES: u64 = 128 * 1024;
+pub const MAX_SNIPPET_COUNT: usize = 32;
 pub const MAX_TREE_DEPTH: usize = 32;
+const MAX_SNIPPET_NAME_CHARS: usize = 128;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -49,15 +55,104 @@ pub fn parse_safe_relative_components(rel_path: &str) -> Result<Vec<String>, Str
         }
     }
 
-    if segments[0].eq_ignore_ascii_case(VAULT_META_DIR) {
+    let Some(first) = segments.first() else {
         return Err(String::from("Path cannot refer to the vault root"));
-    }
+    };
 
-    if segments[0] == VAULT_META_DIR {
+    // Case-insensitive: `.VAULTN` is the same directory on Windows/macOS filesystems.
+    if first.eq_ignore_ascii_case(VAULT_META_DIR) {
         return Err(String::from("Access to internal .vaultn directory is restricted"));
     }
 
     Ok(segments)
+}
+
+/// A snippet name is a plain, visible `*.css` file name without separators or control chars.
+pub fn is_valid_snippet_file_name(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('.') || name.chars().count() > MAX_SNIPPET_NAME_CHARS {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
+        return false;
+    }
+    name.to_ascii_lowercase().ends_with(".css")
+}
+
+/// Inspect an internal directory (e.g. `.vaultn`, `.vaultn/snippets`).
+/// Returns `Ok(None)` when it does not exist, the canonical path when it is a real
+/// directory inside the vault, and an error for symlinks or foreign file types.
+fn inspect_internal_dir(vault_root: &Path, dir: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(String::from("Internal vault directory must be a regular directory"));
+            }
+            let canonical = fs::canonicalize(dir)
+                .map_err(|e| format!("Failed to resolve internal directory: {e}"))?;
+            if !canonical.starts_with(vault_root) {
+                return Err(String::from("Internal directory escapes vault boundary"));
+            }
+            Ok(Some(canonical))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("Failed to inspect internal directory: {err}")),
+    }
+}
+
+fn read_snippet_file(vault_root: &Path, path: &Path) -> Result<String, String> {
+    let canonical =
+        fs::canonicalize(path).map_err(|e| format!("Failed to resolve snippet: {e}"))?;
+    if !canonical.starts_with(vault_root) {
+        return Err(String::from("Snippet escapes vault boundary"));
+    }
+    read_bounded_utf8(path, MAX_SNIPPET_BYTES)
+}
+
+/// Read `.vaultn/snippets/*.css`. Missing directories yield an empty list; a single
+/// unreadable snippet is reported through its `error` field instead of failing the list.
+pub fn read_vault_css_snippets(vault_root: &Path) -> Result<Vec<CssSnippet>, String> {
+    let Some(meta_dir) = inspect_internal_dir(vault_root, &vault_root.join(VAULT_META_DIR))? else {
+        return Ok(Vec::new());
+    };
+    let Some(snippets_dir) =
+        inspect_internal_dir(vault_root, &meta_dir.join(VAULT_SNIPPETS_DIR))?
+    else {
+        return Ok(Vec::new());
+    };
+
+    let entries = fs::read_dir(&snippets_dir)
+        .map_err(|e| format!("Failed to read snippets directory: {e}"))?;
+
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            // `DirEntry::file_type` does not follow symlinks, so links are never `is_file()`.
+            let file_type = entry.file_type().ok()?;
+            if !file_type.is_file() {
+                return None;
+            }
+            let name = entry.file_name().into_string().ok()?;
+            is_valid_snippet_file_name(&name).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names.truncate(MAX_SNIPPET_COUNT);
+
+    let snippets = names
+        .into_iter()
+        .map(|name| {
+            let path = snippets_dir.join(&name);
+            match read_snippet_file(vault_root, &path) {
+                Ok(content) => CssSnippet { name, content, error: None },
+                Err(err) => CssSnippet { name, content: String::new(), error: Some(err) },
+            }
+        })
+        .collect();
+
+    Ok(snippets)
 }
 
 fn ensure_not_symlink(path: &Path) -> Result<fs::Metadata, String> {
@@ -152,20 +247,7 @@ pub fn resolve_vault_meta_file(vault_root: &Path, filename: &str) -> Result<Path
     }
 
     let meta_dir = vault_root.join(VAULT_META_DIR);
-    match fs::symlink_metadata(&meta_dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(String::from("Invalid .vaultn directory"));
-            }
-            let canonical_dir = fs::canonicalize(&meta_dir)
-                .map_err(|e| format!("Failed to resolve .vaultn directory: {e}"))?;
-            if !canonical_dir.starts_with(vault_root) {
-                return Err(String::from(".vaultn directory escapes vault boundary"));
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("Failed to inspect .vaultn directory: {err}")),
-    }
+    inspect_internal_dir(vault_root, &meta_dir)?;
 
     let target = meta_dir.join(filename);
     match fs::symlink_metadata(&target) {
@@ -310,6 +392,106 @@ mod tests {
         assert!(parse_safe_relative_components(".VAULTN/settings.json").is_err());
         assert!(resolve_existing_path(&root, "../outside.md").is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vaultn_access_reports_restricted_error() {
+        assert_eq!(
+            parse_safe_relative_components(".vaultn").unwrap_err(),
+            "Access to internal .vaultn directory is restricted"
+        );
+        assert_eq!(
+            parse_safe_relative_components(".VaultN/theme.json").unwrap_err(),
+            "Access to internal .vaultn directory is restricted"
+        );
+        assert!(parse_safe_relative_components("notes/.vaultn").is_ok());
+    }
+
+    #[test]
+    fn snippet_file_name_validation() {
+        assert!(is_valid_snippet_file_name("theme.css"));
+        assert!(is_valid_snippet_file_name("Wide Editor.CSS"));
+        assert!(!is_valid_snippet_file_name(".hidden.css"));
+        assert!(!is_valid_snippet_file_name("notes.txt"));
+        assert!(!is_valid_snippet_file_name("../evil.css"));
+        assert!(!is_valid_snippet_file_name("dir\\evil.css"));
+        assert!(!is_valid_snippet_file_name("bad\nname.css"));
+        assert!(!is_valid_snippet_file_name(""));
+    }
+
+    #[test]
+    fn snippets_missing_directories_return_empty_list() {
+        let root = make_temp_dir("snippets-missing");
+        assert!(read_vault_css_snippets(&root).unwrap().is_empty());
+        fs::create_dir_all(root.join(VAULT_META_DIR)).unwrap();
+        assert!(read_vault_css_snippets(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snippets_are_filtered_sorted_and_errors_are_isolated() {
+        let root = make_temp_dir("snippets-read");
+        let dir = root.join(VAULT_META_DIR).join(VAULT_SNIPPETS_DIR);
+        fs::create_dir_all(dir.join("nested.css")).unwrap();
+        fs::write(dir.join("b.css"), "body { color: red; }").unwrap();
+        fs::write(dir.join("a.css"), ".x {}").unwrap();
+        fs::write(dir.join(".hidden.css"), "hidden").unwrap();
+        fs::write(dir.join("readme.md"), "not css").unwrap();
+        fs::write(dir.join("big.css"), vec![b'a'; (MAX_SNIPPET_BYTES + 1) as usize]).unwrap();
+        fs::write(dir.join("broken.css"), [0xff, 0xfe]).unwrap();
+
+        let snippets = read_vault_css_snippets(&root).unwrap();
+        let names: Vec<&str> = snippets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["a.css", "b.css", "big.css", "broken.css"]);
+
+        assert_eq!(snippets[0].content, ".x {}");
+        assert!(snippets[0].error.is_none());
+        assert!(snippets[2].error.as_deref().unwrap().contains("maximum allowed size"));
+        assert!(snippets[2].content.is_empty());
+        assert!(snippets[3].error.as_deref().unwrap().contains("UTF-8"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snippets_respect_count_limit() {
+        let root = make_temp_dir("snippets-count");
+        let dir = root.join(VAULT_META_DIR).join(VAULT_SNIPPETS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..(MAX_SNIPPET_COUNT + 5) {
+            fs::write(dir.join(format!("s{i:03}.css")), "").unwrap();
+        }
+        let snippets = read_vault_css_snippets(&root).unwrap();
+        assert_eq!(snippets.len(), MAX_SNIPPET_COUNT);
+        assert_eq!(snippets[0].name, "s000.css");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snippets_reject_symlinked_files_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        let root = make_temp_dir("snippets-symlink");
+        let outside = make_temp_dir("snippets-outside");
+        fs::write(outside.join("leak.css"), "secret").unwrap();
+
+        let meta = root.join(VAULT_META_DIR);
+        let dir = meta.join(VAULT_SNIPPETS_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        symlink(outside.join("leak.css"), dir.join("leak.css")).unwrap();
+        fs::write(dir.join("ok.css"), "ok").unwrap();
+
+        let snippets = read_vault_css_snippets(&root).unwrap();
+        assert_eq!(snippets.len(), 1);
+        assert_eq!(snippets[0].name, "ok.css");
+
+        fs::remove_dir_all(&dir).unwrap();
+        symlink(&outside, &dir).unwrap();
+        assert!(read_vault_css_snippets(&root).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]

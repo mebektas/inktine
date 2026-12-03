@@ -23,6 +23,14 @@ pub fn run() {
             commands::delete_entry,
             commands::read_vault_settings,
             commands::write_vault_settings,
+            commands::read_app_settings,
+            commands::write_app_settings,
+            commands::set_window_zoom,
+            commands::read_keybindings,
+            commands::write_keybindings,
+            commands::read_vault_theme,
+            commands::write_vault_theme,
+            commands::list_css_snippets,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

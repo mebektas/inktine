@@ -1,3 +1,5 @@
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
@@ -6,71 +8,247 @@ use crate::security::{
     atomic_write_file, read_bounded_utf8, resolve_vault_meta_file, MAX_SETTINGS_BYTES,
     VAULT_META_DIR,
 };
-use crate::state::{AppSettings, VaultSettings};
+use crate::state::{sanitize_keybindings, AppSettings, KeybindingsMap, VaultSettings, VaultTheme};
 
 const APP_SETTINGS_FILE: &str = "settings.json";
+const KEYBINDINGS_FILE: &str = "keybindings.json";
 const VAULT_SETTINGS_FILE: &str = "settings.json";
+const VAULT_THEME_FILE: &str = "theme.json";
 
-fn app_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn app_config_file(app: &AppHandle, file_name: &str) -> Result<PathBuf, String> {
     let config_dir = app
         .path()
         .app_config_dir()
         .map_err(|e| format!("Failed to resolve app config directory: {e}"))?;
-    Ok(config_dir.join(APP_SETTINGS_FILE))
+    Ok(config_dir.join(file_name))
 }
 
-pub fn load_app_settings(app: &AppHandle) -> Result<AppSettings, String> {
-    let path = app_settings_path(app)?;
-    match fs::symlink_metadata(&path) {
+/// Read a JSON file from the app config dir. Missing, symlinked or malformed files
+/// fall back to defaults so a broken config never blocks startup.
+fn read_config_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_file() {
-                return Ok(AppSettings::default());
+                return Ok(T::default());
             }
-            let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-            let parsed = serde_json::from_str::<AppSettings>(&raw).unwrap_or_default();
-            Ok(parsed)
+            let raw = read_bounded_utf8(path, MAX_SETTINGS_BYTES)?;
+            Ok(serde_json::from_str::<T>(&raw).unwrap_or_default())
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(AppSettings::default()),
-        Err(err) => Err(format!("Failed to inspect app settings: {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(err) => Err(format!("Failed to inspect config file: {err}")),
     }
 }
 
-pub fn save_app_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
-    let path = app_settings_path(app)?;
+fn write_config_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create app config directory: {e}"))?;
     }
-    let json = serde_json::to_vec_pretty(settings)
-        .map_err(|e| format!("Failed to serialize app settings: {e}"))?;
-    atomic_write_file(&path, &json)
+    let json = serde_json::to_vec_pretty(value)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    atomic_write_file(path, &json)
 }
 
-/// Read `.vaultn/settings.json` as untrusted data with strict bounds and schema sanitization.
-pub fn load_vault_settings(vault_root: &Path) -> Result<VaultSettings, String> {
-    let path = resolve_vault_meta_file(vault_root, VAULT_SETTINGS_FILE)?;
+/// Read `.vaultn/<file>` as untrusted data. Missing files yield defaults; malformed JSON is an error.
+fn read_vault_json<T: DeserializeOwned + Default>(vault_root: &Path, file_name: &str) -> Result<T, String> {
+    let path = resolve_vault_meta_file(vault_root, file_name)?;
     match fs::symlink_metadata(&path) {
         Ok(_) => {
             let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-            let parsed = serde_json::from_str::<VaultSettings>(&raw)
-                .map_err(|e| format!("Invalid vault settings JSON: {e}"))?;
-            Ok(parsed.sanitized())
+            serde_json::from_str::<T>(&raw).map_err(|e| format!("Invalid {file_name}: {e}"))
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(VaultSettings::default()),
-        Err(err) => Err(format!("Failed to inspect vault settings: {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(err) => Err(format!("Failed to inspect {file_name}: {err}")),
     }
+}
+
+fn write_vault_json<T: Serialize>(vault_root: &Path, file_name: &str, value: &T) -> Result<(), String> {
+    let meta_dir = vault_root.join(VAULT_META_DIR);
+    match fs::symlink_metadata(&meta_dir) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&meta_dir)
+                .map_err(|e| format!("Failed to create .vaultn directory: {e}"))?;
+        }
+        Err(err) => return Err(format!("Failed to inspect .vaultn directory: {err}")),
+    }
+    // Re-validates `.vaultn` (no symlink, inside vault) before writing.
+    let path = resolve_vault_meta_file(vault_root, file_name)?;
+    let json = serde_json::to_vec_pretty(value)
+        .map_err(|e| format!("Failed to serialize {file_name}: {e}"))?;
+    atomic_write_file(&path, &json)
+}
+
+pub fn load_app_settings_from(path: &Path) -> Result<AppSettings, String> {
+    Ok(read_config_json::<AppSettings>(path)?.sanitized())
+}
+
+pub fn save_app_settings_to(path: &Path, settings: &AppSettings) -> Result<AppSettings, String> {
+    let sanitized = settings.clone().sanitized();
+    write_config_json(path, &sanitized)?;
+    Ok(sanitized)
+}
+
+pub fn load_app_settings(app: &AppHandle) -> Result<AppSettings, String> {
+    load_app_settings_from(&app_config_file(app, APP_SETTINGS_FILE)?)
+}
+
+pub fn save_app_settings(app: &AppHandle, settings: &AppSettings) -> Result<AppSettings, String> {
+    save_app_settings_to(&app_config_file(app, APP_SETTINGS_FILE)?, settings)
+}
+
+pub fn load_keybindings_from(path: &Path) -> Result<KeybindingsMap, String> {
+    Ok(sanitize_keybindings(read_config_json::<KeybindingsMap>(path)?))
+}
+
+pub fn save_keybindings_to(path: &Path, bindings: &KeybindingsMap) -> Result<KeybindingsMap, String> {
+    let sanitized = sanitize_keybindings(bindings.clone());
+    write_config_json(path, &sanitized)?;
+    Ok(sanitized)
+}
+
+pub fn load_keybindings(app: &AppHandle) -> Result<KeybindingsMap, String> {
+    load_keybindings_from(&app_config_file(app, KEYBINDINGS_FILE)?)
+}
+
+pub fn save_keybindings(app: &AppHandle, bindings: &KeybindingsMap) -> Result<KeybindingsMap, String> {
+    save_keybindings_to(&app_config_file(app, KEYBINDINGS_FILE)?, bindings)
+}
+
+pub fn load_vault_settings(vault_root: &Path) -> Result<VaultSettings, String> {
+    Ok(read_vault_json::<VaultSettings>(vault_root, VAULT_SETTINGS_FILE)?.sanitized())
 }
 
 pub fn save_vault_settings(vault_root: &Path, settings: &VaultSettings) -> Result<VaultSettings, String> {
     let sanitized = settings.clone().sanitized();
-    let meta_dir = vault_root.join(VAULT_META_DIR);
-    if !meta_dir.exists() {
-        fs::create_dir_all(&meta_dir)
-            .map_err(|e| format!("Failed to create .vaultn directory: {e}"))?;
-    }
-    let path = resolve_vault_meta_file(vault_root, VAULT_SETTINGS_FILE)?;
-    let json = serde_json::to_vec_pretty(&sanitized)
-        .map_err(|e| format!("Failed to serialize vault settings: {e}"))?;
-    atomic_write_file(&path, &json)?;
+    write_vault_json(vault_root, VAULT_SETTINGS_FILE, &sanitized)?;
     Ok(sanitized)
+}
+
+pub fn load_vault_theme(vault_root: &Path) -> Result<VaultTheme, String> {
+    Ok(read_vault_json::<VaultTheme>(vault_root, VAULT_THEME_FILE)?.sanitized())
+}
+
+pub fn save_vault_theme(vault_root: &Path, theme: &VaultTheme) -> Result<VaultTheme, String> {
+    let sanitized = theme.clone().sanitized();
+    write_vault_json(vault_root, VAULT_THEME_FILE, &sanitized)?;
+    Ok(sanitized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ThemeMode, MAX_EDITOR_FONT_SIZE};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vaultn-settings-test-{label}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn vault_theme_round_trips_and_sanitizes() {
+        let root = make_temp_dir("theme");
+        assert_eq!(load_vault_theme(&root).unwrap(), VaultTheme::default());
+
+        let theme = VaultTheme {
+            mode: ThemeMode::System,
+            use_custom_accent: true,
+            accent_hue: 400.0,
+            editor_font_size: 100,
+            disabled_snippets: vec![String::from("wide.css"), String::from("wide.css")],
+            ..VaultTheme::default()
+        };
+        let saved = save_vault_theme(&root, &theme).unwrap();
+        assert_eq!(saved.accent_hue, 40.0);
+        assert_eq!(saved.editor_font_size, MAX_EDITOR_FONT_SIZE);
+        assert_eq!(saved.disabled_snippets, vec!["wide.css"]);
+
+        let loaded = load_vault_theme(&root).unwrap();
+        assert_eq!(loaded, saved);
+        assert!(root.join(VAULT_META_DIR).join(VAULT_THEME_FILE).is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vault_theme_file_is_sanitized_on_load() {
+        let root = make_temp_dir("theme-untrusted");
+        fs::create_dir_all(root.join(VAULT_META_DIR)).unwrap();
+        fs::write(
+            root.join(VAULT_META_DIR).join(VAULT_THEME_FILE),
+            r#"{ "accentChroma": 9.5, "disabledSnippets": ["../../etc/passwd", "ok.css"] }"#,
+        )
+        .unwrap();
+        let loaded = load_vault_theme(&root).unwrap();
+        assert_eq!(loaded.accent_chroma, 0.35);
+        assert_eq!(loaded.disabled_snippets, vec!["ok.css"]);
+
+        fs::write(root.join(VAULT_META_DIR).join(VAULT_THEME_FILE), "{ not json").unwrap();
+        assert!(load_vault_theme(&root).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_theme_refuses_symlinked_meta_dir() {
+        let root = make_temp_dir("theme-symlink");
+        let outside = make_temp_dir("theme-outside");
+        std::os::unix::fs::symlink(&outside, root.join(VAULT_META_DIR)).unwrap();
+
+        assert!(save_vault_theme(&root, &VaultTheme::default()).is_err());
+        assert!(load_vault_theme(&root).is_err());
+        assert!(!outside.join(VAULT_THEME_FILE).exists());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn keybindings_round_trip_with_sanitization() {
+        let dir = make_temp_dir("keybindings");
+        let path = dir.join("config").join(KEYBINDINGS_FILE);
+        assert!(load_keybindings_from(&path).unwrap().is_empty());
+
+        let mut bindings = KeybindingsMap::new();
+        bindings.insert(String::from("view.toggleSidebar"), String::from("Mod+Shift+KeyE"));
+        bindings.insert(String::from("file.save"), String::from("Mod+KeyS"));
+        bindings.insert(String::from("broken"), String::new());
+
+        let saved = save_keybindings_to(&path, &bindings).unwrap();
+        assert_eq!(saved.len(), 2);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.find("file.save").unwrap() < raw.find("view.toggleSidebar").unwrap());
+        assert_eq!(load_keybindings_from(&path).unwrap(), saved);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_settings_round_trip_and_malformed_fallback() {
+        let dir = make_temp_dir("app-settings");
+        let path = dir.join(APP_SETTINGS_FILE);
+
+        let settings = AppSettings {
+            last_vault_path: Some(String::from("/vault")),
+            zoom_level: 1.257,
+            right_panel_open: true,
+            ..AppSettings::default()
+        };
+        let saved = save_app_settings_to(&path, &settings).unwrap();
+        assert_eq!(saved.zoom_level, 1.26);
+        assert_eq!(load_app_settings_from(&path).unwrap(), saved);
+
+        fs::write(&path, "garbage").unwrap();
+        assert_eq!(load_app_settings_from(&path).unwrap(), AppSettings::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
