@@ -1,3 +1,4 @@
+import { modKeyLabel } from "../lib/platform";
 import type { TreeNode, VaultInfo } from "../types/vault";
 import { FileTree, type PendingCreate } from "./FileTree";
 import {
@@ -5,6 +6,7 @@ import {
   NewFileIcon,
   NewFolderIcon,
   RefreshIcon,
+  SettingsIcon,
   VaultIcon,
 } from "./Icons";
 
@@ -16,8 +18,10 @@ interface SidebarProps {
   expandedFolders: Record<string, boolean>;
   pendingCreate: PendingCreate | null;
   errorMessage: string | null;
+  settingsOpen: boolean;
   onDismissError: () => void;
   onOpenVault: () => void;
+  onOpenSettings: () => void;
   onRefreshTree: () => void;
   onStartCreate: (kind: "note" | "folder") => void;
   onSubmitCreate: (name: string) => void;
@@ -37,8 +41,10 @@ export function Sidebar({
   expandedFolders,
   pendingCreate,
   errorMessage,
+  settingsOpen,
   onDismissError,
   onOpenVault,
+  onOpenSettings,
   onRefreshTree,
   onStartCreate,
   onSubmitCreate,
@@ -49,20 +55,12 @@ export function Sidebar({
   onRenameEntry,
   onDeleteEntry,
 }: SidebarProps) {
+  const mod = modKeyLabel();
+
   return (
     <aside className="sidebar" aria-label="Vault Explorer">
       <div className="sidebar-header">
-        <button
-          type="button"
-          className="vault-switcher"
-          onClick={onOpenVault}
-          title={vault ? `Switch vault (${vault.name})` : "Open Vault Folder"}
-        >
-          <VaultIcon />
-          <span className="vault-switcher-name">
-            {vault ? vault.name : "Open Vault..."}
-          </span>
-        </button>
+        <span className="sidebar-header-title">Explorer</span>
 
         <div className="sidebar-actions">
           <button
@@ -158,6 +156,31 @@ export function Sidebar({
             onDeleteEntry={onDeleteEntry}
           />
         )}
+      </div>
+
+      <div className="sidebar-footer">
+        <button
+          type="button"
+          className="vault-switcher"
+          onClick={onOpenVault}
+          title={vault ? `Switch vault (${vault.name})` : "Open Vault Folder"}
+        >
+          <VaultIcon className="vault-switcher-icon" />
+          <span className="vault-switcher-name">
+            {vault ? vault.name : "Open Vault..."}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`sidebar-footer-btn${settingsOpen ? " is-active" : ""}`}
+          aria-pressed={settingsOpen}
+          aria-label="Open Settings"
+          title={`Settings (${mod}+,)`}
+          onClick={onOpenSettings}
+        >
+          <SettingsIcon />
+        </button>
       </div>
     </aside>
   );

@@ -1,6 +1,7 @@
 import type { VaultFsApi } from "../lib/vaultFs";
 import type {
   AppSettings,
+  CssSnippet,
   TreeNode,
   VaultInfo,
   VaultSettings,
@@ -105,5 +106,9 @@ export class VaultService {
     const saved = await this.fs.writeVaultTheme(theme);
     this.eventBus.emit("theme:changed", { theme: saved });
     return saved;
+  }
+
+  listCssSnippets(): Promise<CssSnippet[]> {
+    return this.fs.listCssSnippets();
   }
 }

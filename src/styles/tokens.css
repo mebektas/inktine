@@ -1,4 +1,5 @@
-:root {
+:root,
+:root[data-theme="dark"] {
   color-scheme: dark;
 
   /* Surfaces (VS Code Modern Dark inspired) */
@@ -18,6 +19,7 @@
   /* Text */
   --text-primary: #cccccc;
   --text-bright: #ffffff;
+  --text-on-accent: #ffffff;
   --text-secondary: #9d9d9d;
   --text-muted: #6e7681;
 
@@ -28,6 +30,7 @@
   --danger: #f14c4c;
   --danger-bg: rgba(241, 76, 76, 0.14);
   --warning: #cca700;
+  --warning-bg: rgba(204, 167, 0, 0.14);
   --success: #89d185;
 
   /* Typography */
@@ -39,6 +42,7 @@
   --text-md: 13px;
   --text-base: 14px;
   --text-lg: 18px;
+  --editor-font-size: 14px;
 
   /* Spacing & Sizing */
   --space-1: 4px;
@@ -48,18 +52,51 @@
   --space-5: 20px;
   --space-6: 24px;
 
-  --radius-xs: 3px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
+  --radius: 5px;
+  --radius-window: 8px;
 
   --sidebar-width: 260px;
   --right-panel-width: 260px;
-  --titlebar-height: 34px;
+  --titlebar-height: 38px;
   --tabbar-height: 35px;
-  --statusbar-height: 24px;
   --tree-indent: 12px;
 
   --z-base: 1;
   --z-overlay: 20;
   --z-modal: 50;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces (VS Code Modern Light inspired, off-white) */
+  --bg-base: #f3f3f3;
+  --bg-elevated: #fafafa;
+  --bg-input: #ffffff;
+  --bg-hover: #e8e8e8;
+  --bg-active: #dcdce2;
+  --bg-button: #eaeaea;
+  --bg-button-hover: #dedede;
+
+  /* Borders */
+  --border-subtle: #e0e0e0;
+  --border-strong: #c6c6c6;
+  --border-focus: #0066b8;
+
+  /* Text */
+  --text-primary: #24292f;
+  --text-bright: #111315;
+  --text-on-accent: #ffffff;
+  --text-secondary: #57606a;
+  --text-muted: #6e7781;
+
+  /* Accents & Status */
+  --accent: #0066b8;
+  --accent-hover: #005499;
+  --accent-muted: rgba(0, 102, 184, 0.14);
+  --danger: #cf222e;
+  --danger-bg: rgba(207, 34, 46, 0.10);
+  --warning: #9a6700;
+  --warning-bg: rgba(154, 103, 0, 0.12);
+  --success: #1a7f37;
 }

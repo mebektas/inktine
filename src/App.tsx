@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PendingCreate } from "./components/FileTree";
 import { ResizeHandle } from "./components/ResizeHandle";
-import { StatusBar } from "./components/StatusBar";
 import { TabBar, type TabDisplayMeta, type WorkspaceTab } from "./components/TabBar";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
+import { WindowResizeFrame } from "./components/WindowResizeFrame";
 import {
   registerBuiltinSidebarViews,
   registerBuiltinViews,
@@ -16,6 +16,7 @@ import { DocumentStore } from "./core/documentStore";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
 import {
   DEFAULT_APP_SETTINGS,
+  DEFAULT_PANEL_WIDTH,
   DEFAULT_ZOOM,
   applyAllPanelWidthCssVars,
   clampPanelWidth,
@@ -24,7 +25,16 @@ import {
   type SettingsPersister,
 } from "./core/layoutSettings";
 import { SidebarRegistry } from "./core/sidebarRegistry";
+import { SnippetManager } from "./core/snippetManager";
 import { useStore } from "./core/store";
+import {
+  DEFAULT_VAULT_THEME,
+  applyVaultThemeToDocument,
+  createAsyncPersister,
+  sanitizeVaultTheme,
+  watchSystemThemePreference,
+  type AsyncPersister,
+} from "./core/themeEngine";
 import { VaultService } from "./core/vaultService";
 import { ViewRegistry } from "./core/viewRegistry";
 import {
@@ -40,6 +50,10 @@ import {
 } from "./core/workspaceState";
 import { isMacOS } from "./lib/platform";
 import {
+  isWindowMaximized,
+  subscribeWindowMaximized,
+} from "./lib/windowControls";
+import {
   ensureNoteExtension,
   isSameOrDescendantPath,
   joinRelativePath,
@@ -47,7 +61,20 @@ import {
   replaceBaseName,
 } from "./lib/relativePath";
 import { vaultFs } from "./lib/vaultFs";
-import type { AppSettings, TreeNode, VaultInfo } from "./types/vault";
+import type {
+  AppSettings,
+  CssSnippet,
+  KeybindingsMap,
+  TreeNode,
+  VaultInfo,
+  VaultSettings,
+  VaultTheme,
+} from "./types/vault";
+
+const DEFAULT_VAULT_SETTINGS: VaultSettings = {
+  defaultNoteExtension: "md",
+  sortOrder: "foldersFirst",
+};
 
 function formatError(err: unknown): string {
   if (typeof err === "string") return err;
@@ -62,7 +89,9 @@ interface CoreRuntime {
   commandRegistry: CommandRegistry;
   viewRegistry: ViewRegistry<MainViewHost>;
   sidebarRegistry: SidebarRegistry<SidebarViewHost>;
+  snippetManager: SnippetManager;
   settingsPersister: SettingsPersister;
+  themePersister: AsyncPersister<VaultTheme>;
 }
 
 function createCoreRuntime(): CoreRuntime {
@@ -72,10 +101,17 @@ function createCoreRuntime(): CoreRuntime {
   const commandRegistry = new CommandRegistry();
   const viewRegistry = new ViewRegistry<MainViewHost>();
   const sidebarRegistry = new SidebarRegistry<SidebarViewHost>();
+  const snippetManager = new SnippetManager(eventBus);
   const settingsPersister = createSettingsPersister(
     (next) => vaultService.writeAppSettings(next),
     (err) => {
       console.error("[settings] failed to persist AppSettings", err);
+    },
+  );
+  const themePersister = createAsyncPersister<VaultTheme>(
+    (next) => vaultService.writeVaultTheme(next),
+    (err) => {
+      console.error("[theme] failed to persist VaultTheme", err);
     },
   );
 
@@ -89,7 +125,9 @@ function createCoreRuntime(): CoreRuntime {
     commandRegistry,
     viewRegistry,
     sidebarRegistry,
+    snippetManager,
     settingsPersister,
+    themePersister,
   };
 }
 
@@ -106,12 +144,31 @@ export default function App() {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
-  const [defaultNoteExtension, setDefaultNoteExtension] = useState<string>("md");
+  const [vaultSettings, setVaultSettings] = useState<VaultSettings>(
+    DEFAULT_VAULT_SETTINGS,
+  );
+  const [vaultTheme, setVaultTheme] = useState<VaultTheme>(DEFAULT_VAULT_THEME);
+  const [snippets, setSnippets] = useState<CssSnippet[]>([]);
+  const [snippetsEmergencyDisabled, setSnippetsEmergencyDisabled] =
+    useState<boolean>(false);
+  const [userKeybindings, setUserKeybindings] = useState<KeybindingsMap>({});
+  const [windowMaximized, setWindowMaximized] = useState<boolean>(false);
 
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
 
   const appSettingsRef = useRef<AppSettings>(appSettings);
   appSettingsRef.current = appSettings;
+
+  const vaultThemeRef = useRef<VaultTheme>(vaultTheme);
+  vaultThemeRef.current = vaultTheme;
+
+  const snippetsRef = useRef<CssSnippet[]>(snippets);
+  snippetsRef.current = snippets;
+
+  const userKeybindingsRef = useRef<KeybindingsMap>(userKeybindings);
+  userKeybindingsRef.current = userKeybindings;
+
+  const vaultLoadSeqRef = useRef(0);
 
   const tabStateRef = useRef<TabWorkspaceState>(tabState);
   tabStateRef.current = tabState;
@@ -174,6 +231,19 @@ export default function App() {
     [updateAppSettings],
   );
 
+  const handleResetPanelWidths = useCallback(() => {
+    updateAppSettings((prev) =>
+      prev.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
+      prev.rightPanelWidth === DEFAULT_PANEL_WIDTH
+        ? prev
+        : {
+            ...prev,
+            leftSidebarWidth: DEFAULT_PANEL_WIDTH,
+            rightPanelWidth: DEFAULT_PANEL_WIDTH,
+          },
+    );
+  }, [updateAppSettings]);
+
   const handleAdjustZoom = useCallback(
     (action: "in" | "out" | "reset") => {
       const nextZoom = stepZoomLevel(appSettingsRef.current.zoomLevel, action);
@@ -186,20 +256,152 @@ export default function App() {
     [updateAppSettings],
   );
 
+  const handleUpdateVaultTheme = useCallback(
+    (updater: (prev: VaultTheme) => VaultTheme) => {
+      const next = sanitizeVaultTheme(updater(vaultThemeRef.current));
+      vaultThemeRef.current = next;
+      setVaultTheme(next);
+      applyVaultThemeToDocument(next);
+      core.snippetManager.apply(snippetsRef.current, next.disabledSnippets);
+      core.themePersister.schedule(next);
+    },
+    [core.snippetManager, core.themePersister],
+  );
+
+  const handleUpdateVaultSettings = useCallback(
+    async (next: VaultSettings) => {
+      try {
+        const saved = await core.vaultService.writeVaultSettings(next);
+        setVaultSettings(saved);
+        await core.vaultService.refreshTree();
+      } catch (err) {
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.vaultService],
+  );
+
+  const handleReloadSnippets = useCallback(async () => {
+    try {
+      const loaded = await core.vaultService.listCssSnippets();
+      snippetsRef.current = loaded;
+      setSnippets(loaded);
+      core.snippetManager.apply(loaded, vaultThemeRef.current.disabledSnippets);
+    } catch (err) {
+      setSidebarError(formatError(err));
+    }
+  }, [core.snippetManager, core.vaultService]);
+
+  const handleEmergencyDisableSnippets = useCallback(() => {
+    core.snippetManager.emergencyDisable();
+  }, [core.snippetManager]);
+
+  const handleReenableSnippets = useCallback(() => {
+    core.snippetManager.resetEmergencyDisable();
+    setSnippetsEmergencyDisabled(false);
+  }, [core.snippetManager]);
+
+  const handleUpdateKeybinding = useCallback(
+    async (commandId: string, shortcut: string | null) => {
+      const previousBindings = userKeybindingsRef.current;
+      const nextBindings: KeybindingsMap = { ...previousBindings };
+      if (shortcut === null) {
+        delete nextBindings[commandId];
+      } else {
+        nextBindings[commandId] = shortcut;
+      }
+      userKeybindingsRef.current = nextBindings;
+      try {
+        const saved = await vaultFs.writeKeybindings(nextBindings);
+        userKeybindingsRef.current = saved;
+        core.commandRegistry.setUserKeybindings(saved);
+        setUserKeybindings(saved);
+      } catch (err) {
+        userKeybindingsRef.current = previousBindings;
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.commandRegistry],
+  );
+
+  const handleOpenSettings = useCallback(() => {
+    const existing = tabStateRef.current.tabs.find(
+      (tab) => tab.view.viewType === "settings",
+    );
+    if (existing) {
+      setTabState((prev) => selectTabInWorkspace(prev, existing.id));
+      return;
+    }
+    const settingsTab: WorkspaceTab = {
+      id: "settings",
+      view: { viewType: "settings", resourceId: "settings" },
+    };
+    setTabState((prev) => openTabInWorkspace(prev, settingsTab));
+  }, []);
+
   const handleBeforeClose = useCallback(async () => {
     await Promise.all([
       core.documentStore.flushAll(),
       core.settingsPersister.flush(),
+      core.themePersister.flush(),
     ]);
-  }, [core.documentStore, core.settingsPersister]);
+  }, [core.documentStore, core.settingsPersister, core.themePersister]);
 
   const refreshVaultData = useCallback(async () => {
-    const [, vaultSettings] = await Promise.all([
+    const loadSeq = ++vaultLoadSeqRef.current;
+    const [, loadedSettings, loadedTheme, loadedSnippets] = await Promise.all([
       core.vaultService.refreshTree(),
       core.vaultService.readVaultSettings().catch(() => null),
+      core.vaultService.readVaultTheme().catch(() => null),
+      core.vaultService.listCssSnippets().catch(() => [] as CssSnippet[]),
     ]);
-    setDefaultNoteExtension(vaultSettings?.defaultNoteExtension ?? "md");
-  }, [core.vaultService]);
+    if (vaultLoadSeqRef.current !== loadSeq) {
+      return;
+    }
+    setVaultSettings(loadedSettings ?? DEFAULT_VAULT_SETTINGS);
+    const theme = sanitizeVaultTheme(loadedTheme ?? DEFAULT_VAULT_THEME);
+    vaultThemeRef.current = theme;
+    setVaultTheme(theme);
+    applyVaultThemeToDocument(theme);
+    snippetsRef.current = loadedSnippets;
+    setSnippets(loadedSnippets);
+    core.snippetManager.apply(loadedSnippets, theme.disabledSnippets);
+  }, [core.snippetManager, core.vaultService]);
+
+  useEffect(() => {
+    applyVaultThemeToDocument(vaultThemeRef.current);
+    return watchSystemThemePreference((prefersLight) => {
+      applyVaultThemeToDocument(vaultThemeRef.current, prefersLight);
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void isWindowMaximized().then((value) => {
+      if (active) {
+        setWindowMaximized(value);
+      }
+    });
+
+    void subscribeWindowMaximized((value) => {
+      if (active) {
+        setWindowMaximized(value);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     core.documentStore.connect();
@@ -208,10 +410,13 @@ export default function App() {
 
     const unsubs = [
       core.eventBus.on("vault:opened", ({ vault: nextVault }) => {
+        vaultLoadSeqRef.current += 1;
         setSidebarError(null);
         setPendingCreate(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
+        setSnippetsEmergencyDisabled(false);
+        core.snippetManager.clear();
         setVault(nextVault);
         setTabState(createInitialTabState());
         void refreshVaultData().catch((err) => {
@@ -219,13 +424,25 @@ export default function App() {
         });
       }),
       core.eventBus.on("vault:closed", () => {
+        vaultLoadSeqRef.current += 1;
         setSidebarError(null);
         setPendingCreate(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
+        setVaultSettings(DEFAULT_VAULT_SETTINGS);
+        vaultThemeRef.current = DEFAULT_VAULT_THEME;
+        setVaultTheme(DEFAULT_VAULT_THEME);
+        applyVaultThemeToDocument(DEFAULT_VAULT_THEME);
+        snippetsRef.current = [];
+        setSnippets([]);
+        setSnippetsEmergencyDisabled(false);
+        core.snippetManager.clear();
         setVault(null);
         setTree([]);
         setTabState(createInitialTabState());
+      }),
+      core.eventBus.on("snippets:emergency-disabled", () => {
+        setSnippetsEmergencyDisabled(true);
       }),
       core.eventBus.on("tree:refreshed", ({ tree: nextTree }) => {
         setTree(nextTree);
@@ -257,6 +474,7 @@ export default function App() {
         unsub();
       }
       core.documentStore.disconnect();
+      core.snippetManager.clear();
     };
   }, [core, refreshVaultData]);
 
@@ -273,6 +491,7 @@ export default function App() {
         }
         if (keybindings) {
           core.commandRegistry.setUserKeybindings(keybindings);
+          setUserKeybindings(keybindings);
         }
         if (loadedSettings) {
           appSettingsRef.current = loadedSettings;
@@ -353,6 +572,20 @@ export default function App() {
         defaultShortcut: "Mod+Digit0",
         execute: () => handleAdjustZoom("reset"),
       }),
+      core.commandRegistry.register({
+        id: "app.openSettings",
+        title: "Open Settings",
+        category: "App",
+        defaultShortcut: "Mod+Comma",
+        execute: handleOpenSettings,
+      }),
+      core.commandRegistry.register({
+        id: "snippets.emergencyDisable",
+        title: "Emergency Disable CSS Snippets",
+        category: "Appearance",
+        defaultShortcut: "Mod+Shift+Alt+KeyC",
+        execute: handleEmergencyDisableSnippets,
+      }),
     ];
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -380,6 +613,8 @@ export default function App() {
   }, [
     core,
     handleAdjustZoom,
+    handleEmergencyDisableSnippets,
+    handleOpenSettings,
     handleSwapSidebars,
     handleToggleRightPanel,
     handleToggleSidebar,
@@ -388,12 +623,15 @@ export default function App() {
   const handleOpenVault = useCallback(async () => {
     setSidebarError(null);
     try {
-      await core.documentStore.flushAll();
+      await Promise.all([
+        core.documentStore.flushAll(),
+        core.themePersister.flush(),
+      ]);
       await core.vaultService.pickAndOpenVault();
     } catch (err) {
       setSidebarError(formatError(err));
     }
-  }, [core.documentStore, core.vaultService]);
+  }, [core.documentStore, core.themePersister, core.vaultService]);
 
   const handleRefreshTree = useCallback(async () => {
     if (!vault) return;
@@ -488,13 +726,16 @@ export default function App() {
 
       try {
         if (createRequest.kind === "note") {
-          const finalName = ensureNoteExtension(rawName, defaultNoteExtension);
+          const finalName = ensureNoteExtension(
+            rawName,
+            vaultSettings.defaultNoteExtension,
+          );
           const targetRelPath = joinRelativePath(
             createRequest.parentPath,
             finalName,
           );
           await core.vaultService.createNote(targetRelPath);
-          await refreshVaultData();
+          await core.vaultService.refreshTree();
           await handleOpenFile(targetRelPath);
         } else {
           const targetRelPath = joinRelativePath(
@@ -507,7 +748,7 @@ export default function App() {
             [targetRelPath]: true,
           }));
           setSelectedFolderPath(targetRelPath);
-          await refreshVaultData();
+          await core.vaultService.refreshTree();
         }
       } catch (err) {
         setSidebarError(formatError(err));
@@ -515,10 +756,9 @@ export default function App() {
     },
     [
       core.vaultService,
-      defaultNoteExtension,
       handleOpenFile,
       pendingCreate,
-      refreshVaultData,
+      vaultSettings.defaultNoteExtension,
     ],
   );
 
@@ -532,12 +772,12 @@ export default function App() {
 
       try {
         await core.vaultService.renameEntry(relativePath, nextRelativePath);
-        await refreshVaultData();
+        await core.vaultService.refreshTree();
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.vaultService, refreshVaultData],
+    [core.vaultService],
   );
 
   const handleDeleteEntry = useCallback(
@@ -545,12 +785,12 @@ export default function App() {
       setSidebarError(null);
       try {
         await core.vaultService.deleteEntry(relativePath);
-        await refreshVaultData();
+        await core.vaultService.refreshTree();
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.vaultService, refreshVaultData],
+    [core.vaultService],
   );
 
   const handleToggleFolder = useCallback((folderPath: string) => {
@@ -570,7 +810,6 @@ export default function App() {
     activeTab && core.viewRegistry.isFileBacked(activeTab.view.viewType)
       ? activeTab.view.resourceId
       : null;
-  const activeDocument = activeFilePath ? documents.get(activeFilePath) : undefined;
 
   const resolveTabMeta = useCallback(
     (tab: WorkspaceTab): TabDisplayMeta => {
@@ -607,6 +846,30 @@ export default function App() {
     onSaveNow: (relativePath) => {
       void core.documentStore.saveNow(relativePath);
     },
+    settingsProps: {
+      vault,
+      appSettings,
+      vaultSettings,
+      vaultTheme,
+      snippets,
+      snippetsEmergencyDisabled,
+      commands: core.commandRegistry.list(),
+      userKeybindings,
+      shortcutConflicts: core.commandRegistry.findConflicts(),
+      getEffectiveShortcut: (commandId) =>
+        core.commandRegistry.getShortcut(commandId),
+      onUpdateVaultTheme: handleUpdateVaultTheme,
+      onUpdateVaultSettings: handleUpdateVaultSettings,
+      onToggleSidebar: handleToggleSidebar,
+      onToggleRightPanel: handleToggleRightPanel,
+      onSwapSidebars: handleSwapSidebars,
+      onResetPanelWidths: handleResetPanelWidths,
+      onAdjustZoom: handleAdjustZoom,
+      onReloadSnippets: handleReloadSnippets,
+      onEmergencyDisableSnippets: handleEmergencyDisableSnippets,
+      onReenableSnippets: handleReenableSnippets,
+      onUpdateKeybinding: handleUpdateKeybinding,
+    },
   };
 
   const sidebarHost: SidebarViewHost = {
@@ -617,10 +880,12 @@ export default function App() {
     expandedFolders,
     pendingCreate,
     errorMessage: sidebarError,
+    settingsOpen: activeTab?.view.viewType === "settings",
     onDismissError: () => setSidebarError(null),
     onOpenVault: () => {
       void handleOpenVault();
     },
+    onOpenSettings: handleOpenSettings,
     onRefreshTree: () => {
       void handleRefreshTree();
     },
@@ -748,16 +1013,19 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${windowMaximized ? " is-maximized" : ""}`}>
+      <WindowResizeFrame disabled={windowMaximized} />
       <TitleBar
         vault={vault}
         activeFilePath={activeFilePath}
         sidebarOpen={appSettings.sidebarOpen}
         rightPanelOpen={appSettings.rightPanelOpen}
-        swapSidebars={appSettings.swapSidebars}
+        zoomLevel={appSettings.zoomLevel}
+        maximized={windowMaximized}
+        onMaximizedChange={setWindowMaximized}
         onToggleSidebar={handleToggleSidebar}
         onToggleRightPanel={handleToggleRightPanel}
-        onSwapSidebars={handleSwapSidebars}
+        onResetZoom={() => handleAdjustZoom("reset")}
         onBeforeClose={handleBeforeClose}
       />
 
@@ -779,18 +1047,6 @@ export default function App() {
 
         {renderPhysicalRightPanel()}
       </div>
-
-      <StatusBar
-        vault={vault}
-        activeRelativePath={activeFilePath}
-        saveStatus={activeDocument?.saveStatus ?? null}
-        sidebarOpen={appSettings.sidebarOpen}
-        rightPanelOpen={appSettings.rightPanelOpen}
-        zoomLevel={appSettings.zoomLevel}
-        onToggleSidebar={handleToggleSidebar}
-        onToggleRightPanel={handleToggleRightPanel}
-        onResetZoom={() => handleAdjustZoom("reset")}
-      />
     </div>
   );
 }

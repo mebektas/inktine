@@ -1,4 +1,5 @@
 import type { AppSettings } from "../types/vault";
+import { createAsyncPersister, type AsyncPersister } from "./themeEngine";
 
 export const DEFAULT_PANEL_WIDTH = 260;
 export const MIN_PANEL_WIDTH = 180;
@@ -82,10 +83,7 @@ export function applyAllPanelWidthCssVars(settings: AppSettings): void {
   applyPanelWidthCssVar("--right-panel-width", settings.rightPanelWidth);
 }
 
-export interface SettingsPersister {
-  schedule: (settings: AppSettings) => void;
-  flush: () => Promise<void>;
-}
+export type SettingsPersister = AsyncPersister<AppSettings>;
 
 /**
  * Serializes `AppSettings` writes and coalesces rapid updates so only the latest
@@ -95,38 +93,5 @@ export function createSettingsPersister(
   write: (settings: AppSettings) => Promise<AppSettings>,
   onError: (err: unknown) => void,
 ): SettingsPersister {
-  let inFlight: Promise<void> | null = null;
-  let queued: AppSettings | null = null;
-
-  const drain = async (): Promise<void> => {
-    while (queued !== null) {
-      const next = queued;
-      queued = null;
-      try {
-        await write(next);
-      } catch (err) {
-        onError(err);
-      }
-    }
-  };
-
-  return {
-    schedule(settings: AppSettings): void {
-      queued = settings;
-      if (inFlight !== null) {
-        return;
-      }
-      inFlight = drain().finally(() => {
-        inFlight = null;
-        if (queued !== null) {
-          this.schedule(queued);
-        }
-      });
-    },
-    async flush(): Promise<void> {
-      while (inFlight !== null) {
-        await inFlight;
-      }
-    },
-  };
+  return createAsyncPersister(write, onError);
 }

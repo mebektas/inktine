@@ -1,7 +1,8 @@
 import { EditorPane } from "../components/EditorPane";
 import type { PendingCreate } from "../components/FileTree";
-import { FileIcon, FolderIcon, VaultIcon } from "../components/Icons";
+import { FileIcon, FolderIcon, SettingsIcon, VaultIcon } from "../components/Icons";
 import { RightPanel } from "../components/RightPanel";
+import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
 import { Sidebar } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
 import { baseNameFromRelativePath } from "../lib/relativePath";
@@ -16,6 +17,7 @@ export interface MainViewHost {
   onNewNote: () => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
   onSaveNow: (relativePath: string) => void;
+  settingsProps: SettingsViewProps;
 }
 
 export interface SidebarViewHost {
@@ -26,8 +28,10 @@ export interface SidebarViewHost {
   expandedFolders: Record<string, boolean>;
   pendingCreate: PendingCreate | null;
   errorMessage: string | null;
+  settingsOpen: boolean;
   onDismissError: () => void;
   onOpenVault: () => void;
+  onOpenSettings: () => void;
   onRefreshTree: () => void;
   onStartCreate: (kind: "note" | "folder") => void;
   onSubmitCreate: (name: string) => void;
@@ -80,6 +84,15 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
       );
     },
   });
+
+  registry.registerView({
+    type: "settings",
+    title: () => "Settings",
+    icon: SettingsIcon,
+    allowMultiple: false,
+    resourceKind: "none",
+    render: ({ host }) => <SettingsView {...host.settingsProps} />,
+  });
 }
 
 export function registerBuiltinSidebarViews(
@@ -100,8 +113,10 @@ export function registerBuiltinSidebarViews(
         expandedFolders={host.expandedFolders}
         pendingCreate={host.pendingCreate}
         errorMessage={host.errorMessage}
+        settingsOpen={host.settingsOpen}
         onDismissError={host.onDismissError}
         onOpenVault={host.onOpenVault}
+        onOpenSettings={host.onOpenSettings}
         onRefreshTree={host.onRefreshTree}
         onStartCreate={host.onStartCreate}
         onSubmitCreate={host.onSubmitCreate}

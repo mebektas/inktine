@@ -1,20 +1,18 @@
-import { useEffect, useState } from "react";
+import { DEFAULT_ZOOM, formatZoomPercent } from "../core/layoutSettings";
 import { modKeyLabel } from "../lib/platform";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import {
   closeWindow,
   isWindowMaximized,
   minimizeWindow,
-  subscribeWindowMaximized,
   toggleMaximizeWindow,
 } from "../lib/windowControls";
 import type { VaultInfo } from "../types/vault";
 import {
-  CloseIcon,
   SidebarLeftIcon,
   SidebarRightIcon,
-  SwapPanelsIcon,
   VaultIcon,
+  WindowCloseIcon,
   WindowMaximizeIcon,
   WindowMinimizeIcon,
   WindowRestoreIcon,
@@ -25,10 +23,12 @@ interface TitleBarProps {
   activeFilePath: string | null;
   sidebarOpen: boolean;
   rightPanelOpen: boolean;
-  swapSidebars: boolean;
+  zoomLevel: number;
+  maximized: boolean;
+  onMaximizedChange: (maximized: boolean) => void;
   onToggleSidebar: () => void;
   onToggleRightPanel: () => void;
-  onSwapSidebars: () => void;
+  onResetZoom: () => void;
   onBeforeClose: () => Promise<void>;
 }
 
@@ -37,42 +37,15 @@ export function TitleBar({
   activeFilePath,
   sidebarOpen,
   rightPanelOpen,
-  swapSidebars,
+  zoomLevel,
+  maximized,
+  onMaximizedChange,
   onToggleSidebar,
   onToggleRightPanel,
-  onSwapSidebars,
+  onResetZoom,
   onBeforeClose,
 }: TitleBarProps) {
-  const [maximized, setMaximized] = useState(false);
   const mod = modKeyLabel();
-
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | null = null;
-
-    void isWindowMaximized().then((value) => {
-      if (active) {
-        setMaximized(value);
-      }
-    });
-
-    void subscribeWindowMaximized((value) => {
-      if (active) {
-        setMaximized(value);
-      }
-    }).then((fn) => {
-      if (active) {
-        unlisten = fn;
-      } else {
-        fn();
-      }
-    });
-
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, []);
 
   const titleLabel = vault
     ? activeFilePath
@@ -93,7 +66,7 @@ export function TitleBar({
   const handleToggleMaximize = () => {
     void toggleMaximizeWindow()
       .then(() => isWindowMaximized())
-      .then(setMaximized)
+      .then(onMaximizedChange)
       .catch(() => {});
   };
 
@@ -107,7 +80,7 @@ export function TitleBar({
           </span>
         </span>
 
-        <div className="titlebar-layout-controls" role="group" aria-label="Layout controls">
+        <div className="titlebar-layout-controls" role="group" aria-label="Explorer controls">
           <button
             type="button"
             className={`titlebar-tool-btn${sidebarOpen ? " is-active" : ""}`}
@@ -117,28 +90,6 @@ export function TitleBar({
             onClick={onToggleSidebar}
           >
             <SidebarLeftIcon />
-          </button>
-
-          <button
-            type="button"
-            className={`titlebar-tool-btn${swapSidebars ? " is-active" : ""}`}
-            aria-pressed={swapSidebars}
-            aria-label="Swap Sidebars"
-            title={`Swap Sidebars (${mod}+Shift+\\)`}
-            onClick={onSwapSidebars}
-          >
-            <SwapPanelsIcon />
-          </button>
-
-          <button
-            type="button"
-            className={`titlebar-tool-btn${rightPanelOpen ? " is-active" : ""}`}
-            aria-pressed={rightPanelOpen}
-            aria-label="Toggle Inspector Panel"
-            title={`Toggle Inspector (${mod}+\\)`}
-            onClick={onToggleRightPanel}
-          >
-            <SidebarRightIcon />
           </button>
         </div>
       </div>
@@ -154,38 +105,64 @@ export function TitleBar({
         </span>
       </div>
 
-      <div className="titlebar-section titlebar-window-controls" aria-label="Window controls">
-        <button
-          type="button"
-          className="window-ctrl-btn"
-          aria-label="Minimize window"
-          title="Minimize"
-          onClick={() => {
-            void minimizeWindow().catch(() => {});
-          }}
-        >
-          <WindowMinimizeIcon />
-        </button>
+      <div className="titlebar-section titlebar-right">
+        <div className="titlebar-right-tools" role="group" aria-label="Inspector controls">
+          {zoomLevel !== DEFAULT_ZOOM && (
+            <button
+              type="button"
+              className="titlebar-zoom-btn"
+              onClick={onResetZoom}
+              title={`Reset Zoom (${mod}+0)`}
+              aria-label={`Zoom ${formatZoomPercent(zoomLevel)}, click to reset`}
+            >
+              {formatZoomPercent(zoomLevel)}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`titlebar-tool-btn${rightPanelOpen ? " is-active" : ""}`}
+            aria-pressed={rightPanelOpen}
+            aria-label="Toggle Inspector Panel"
+            title={`Toggle Inspector (${mod}+\\)`}
+            onClick={onToggleRightPanel}
+          >
+            <SidebarRightIcon />
+          </button>
+        </div>
 
-        <button
-          type="button"
-          className="window-ctrl-btn"
-          aria-label={maximized ? "Restore window" : "Maximize window"}
-          title={maximized ? "Restore" : "Maximize"}
-          onClick={handleToggleMaximize}
-        >
-          {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
-        </button>
+        <div className="titlebar-window-controls" aria-label="Window controls">
+          <button
+            type="button"
+            className="window-ctrl-btn"
+            aria-label="Minimize window"
+            title="Minimize"
+            onClick={() => {
+              void minimizeWindow().catch(() => {});
+            }}
+          >
+            <WindowMinimizeIcon />
+          </button>
 
-        <button
-          type="button"
-          className="window-ctrl-btn window-ctrl-close"
-          aria-label="Close window"
-          title="Close"
-          onClick={handleClose}
-        >
-          <CloseIcon />
-        </button>
+          <button
+            type="button"
+            className="window-ctrl-btn"
+            aria-label={maximized ? "Restore window" : "Maximize window"}
+            title={maximized ? "Restore" : "Maximize"}
+            onClick={handleToggleMaximize}
+          >
+            {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
+          </button>
+
+          <button
+            type="button"
+            className="window-ctrl-btn window-ctrl-close"
+            aria-label="Close window"
+            title="Close"
+            onClick={handleClose}
+          >
+            <WindowCloseIcon />
+          </button>
+        </div>
       </div>
     </header>
   );

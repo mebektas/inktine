@@ -47,8 +47,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
     readVaultTheme: vi.fn().mockResolvedValue({
       mode: "dark",
       useCustomAccent: false,
-      accentHue: 245,
-      accentChroma: 0.16,
+      accentColor: "#0078d4",
       editorFontSize: 14,
       disabledSnippets: [],
     }),

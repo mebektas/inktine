@@ -56,9 +56,28 @@ export async function closeWindow(): Promise<void> {
   await getCurrentWindow().close();
 }
 
+export type WindowResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
+
 export async function startWindowDragging(): Promise<void> {
   if (!hasTauriInternals()) {
     return;
   }
   await getCurrentWindow().startDragging();
+}
+
+export async function startWindowResizeDragging(
+  direction: WindowResizeDirection,
+): Promise<void> {
+  if (!hasTauriInternals()) {
+    return;
+  }
+  await getCurrentWindow().startResizeDragging(direction);
 }

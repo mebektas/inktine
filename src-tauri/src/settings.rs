@@ -159,13 +159,12 @@ mod tests {
         let theme = VaultTheme {
             mode: ThemeMode::System,
             use_custom_accent: true,
-            accent_hue: 400.0,
+            accent_color: String::from("#FF6B35"),
             editor_font_size: 100,
             disabled_snippets: vec![String::from("wide.css"), String::from("wide.css")],
-            ..VaultTheme::default()
         };
         let saved = save_vault_theme(&root, &theme).unwrap();
-        assert_eq!(saved.accent_hue, 40.0);
+        assert_eq!(saved.accent_color, "#ff6b35");
         assert_eq!(saved.editor_font_size, MAX_EDITOR_FONT_SIZE);
         assert_eq!(saved.disabled_snippets, vec!["wide.css"]);
 
@@ -178,15 +177,16 @@ mod tests {
 
     #[test]
     fn vault_theme_file_is_sanitized_on_load() {
+        use crate::state::DEFAULT_ACCENT_COLOR;
         let root = make_temp_dir("theme-untrusted");
         fs::create_dir_all(root.join(VAULT_META_DIR)).unwrap();
         fs::write(
             root.join(VAULT_META_DIR).join(VAULT_THEME_FILE),
-            r#"{ "accentChroma": 9.5, "disabledSnippets": ["../../etc/passwd", "ok.css"] }"#,
+            r#"{ "accentColor": "javascript:alert(1)", "disabledSnippets": ["../../etc/passwd", "ok.css"] }"#,
         )
         .unwrap();
         let loaded = load_vault_theme(&root).unwrap();
-        assert_eq!(loaded.accent_chroma, 0.35);
+        assert_eq!(loaded.accent_color, DEFAULT_ACCENT_COLOR);
         assert_eq!(loaded.disabled_snippets, vec!["ok.css"]);
 
         fs::write(root.join(VAULT_META_DIR).join(VAULT_THEME_FILE), "{ not json").unwrap();

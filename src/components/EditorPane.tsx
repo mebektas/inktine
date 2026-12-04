@@ -1,10 +1,23 @@
 import { modKeyLabel } from "../lib/platform";
-import type { DocumentState } from "../types/vault";
+import type { DocumentState, SaveStatus } from "../types/vault";
 
 interface EditorPaneProps {
   doc: DocumentState;
   onChangeContent: (relativePath: string, nextContent: string) => void;
   onSaveNow: (relativePath: string) => void;
+}
+
+function formatSaveStatus(status: SaveStatus): string {
+  switch (status) {
+    case "saved":
+      return "Saved";
+    case "dirty":
+      return "Unsaved";
+    case "saving":
+      return "Saving...";
+    case "error":
+      return "Save Error";
+  }
 }
 
 export function EditorPane({
@@ -13,6 +26,12 @@ export function EditorPane({
   onSaveNow,
 }: EditorPaneProps) {
   const mod = modKeyLabel();
+  const dotClass =
+    doc.saveStatus === "saved"
+      ? "is-saved"
+      : doc.saveStatus === "error"
+        ? "is-error"
+        : "is-dirty";
 
   if (doc.isLoading) {
     return (
@@ -29,20 +48,30 @@ export function EditorPane({
           {doc.relativePath}
         </span>
 
-        {doc.errorMessage ? (
-          <span role="alert">{doc.errorMessage}</span>
-        ) : (
-          doc.saveStatus === "dirty" && (
-            <button
-              type="button"
-              className="btn btn-xs"
-              onClick={() => onSaveNow(doc.relativePath)}
-              title={`Save (${mod}+S)`}
-            >
-              Save
-            </button>
-          )
-        )}
+        <div className="editor-header-status">
+          {doc.errorMessage ? (
+            <span className="editor-header-error" role="alert">
+              {doc.errorMessage}
+            </span>
+          ) : (
+            <>
+              {doc.saveStatus === "dirty" && (
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => onSaveNow(doc.relativePath)}
+                  title={`Save (${mod}+S)`}
+                >
+                  Save
+                </button>
+              )}
+              <span className="editor-save-indicator">
+                <span className={`status-dot ${dotClass}`} />
+                <span>{formatSaveStatus(doc.saveStatus)}</span>
+              </span>
+            </>
+          )}
+        </div>
       </div>
 
       <textarea

@@ -34,8 +34,7 @@ export type ThemeMode = "dark" | "light" | "system";
 export interface VaultTheme {
   mode: ThemeMode;
   useCustomAccent: boolean;
-  accentHue: number;
-  accentChroma: number;
+  accentColor: string;
   editorFontSize: number;
   disabledSnippets: string[];
 }
@@ -62,4 +61,4 @@ export interface DocumentState {
   errorMessage: string | null;
 }
 
-export type BuiltinViewType = "welcome" | "markdown";
+export type BuiltinViewType = "welcome" | "markdown" | "settings";

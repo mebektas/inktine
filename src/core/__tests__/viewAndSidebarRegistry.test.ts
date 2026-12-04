@@ -15,12 +15,19 @@ describe("ViewRegistry & SidebarRegistry", () => {
 
     const welcome = registry.getView("welcome");
     const markdown = registry.getView("markdown");
+    const settings = registry.getView("settings");
 
     expect(welcome?.title("welcome")).toBe("Welcome");
     expect(markdown?.title("folder/note.md")).toBe("note.md");
+    expect(settings?.title("settings")).toBe("Settings");
     expect(registry.isFileBacked("markdown")).toBe(true);
     expect(registry.isFileBacked("welcome")).toBe(false);
-    expect(registry.listViews().map((v) => v.type)).toEqual(["welcome", "markdown"]);
+    expect(registry.isFileBacked("settings")).toBe(false);
+    expect(registry.listViews().map((v) => v.type)).toEqual([
+      "welcome",
+      "markdown",
+      "settings",
+    ]);
 
     const unregister = registry.registerView({
       type: "canvas",

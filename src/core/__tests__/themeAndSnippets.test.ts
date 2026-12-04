@@ -1,0 +1,131 @@
+import { describe, expect, it, vi } from "vitest";
+import type { CssSnippet, VaultTheme } from "../../types/vault";
+import { EventBus, type VaultnEvents } from "../eventBus";
+import { SnippetManager, selectActiveSnippets } from "../snippetManager";
+import {
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_VAULT_THEME,
+  MAX_EDITOR_FONT_SIZE,
+  MIN_EDITOR_FONT_SIZE,
+  computeRgbThemeColorTokens,
+  createAsyncPersister,
+  formatRgbString,
+  hexToRgb,
+  resolveEffectiveThemeMode,
+  rgbToHex,
+  sanitizeHexColor,
+  sanitizeVaultTheme,
+} from "../themeEngine";
+
+describe("RGB themeEngine", () => {
+  it("sanitizes hex colors, converts RGB <-> hex, and rejects untrusted values", () => {
+    expect(sanitizeHexColor("  #1A88E0 ")).toBe("#1a88e0");
+    expect(sanitizeHexColor("not-a-color")).toBe(DEFAULT_ACCENT_COLOR);
+    expect(sanitizeHexColor("#fff; } body { display: none;")).toBe(DEFAULT_ACCENT_COLOR);
+
+    expect(hexToRgb("#0078d4")).toEqual({ r: 0, g: 120, b: 212 });
+    expect(rgbToHex({ r: 255, g: 107, b: 53 })).toBe("#ff6b35");
+    expect(rgbToHex({ r: 999, g: -10, b: 12.6 })).toBe("#ff000d");
+    expect(formatRgbString({ r: 0, g: 120, b: 212 })).toBe("rgb(0, 120, 212)");
+
+    const clean = sanitizeVaultTheme({
+      mode: "light",
+      useCustomAccent: true,
+      accentColor: "#FF6B35",
+      editorFontSize: 99,
+      disabledSnippets: ["b.css", "a.css", "b.css", "not-css.txt", ""],
+    });
+    expect(clean.accentColor).toBe("#ff6b35");
+    expect(clean.editorFontSize).toBe(MAX_EDITOR_FONT_SIZE);
+    expect(clean.disabledSnippets).toEqual(["a.css", "b.css"]);
+
+    const clamped = sanitizeVaultTheme({
+      ...DEFAULT_VAULT_THEME,
+      accentColor: "bad",
+      editorFontSize: 2,
+    });
+    expect(clamped.accentColor).toBe(DEFAULT_ACCENT_COLOR);
+    expect(clamped.editorFontSize).toBe(MIN_EDITOR_FONT_SIZE);
+  });
+
+  it("derives readable RGB hover, muted, and contrast-safe foreground tokens", () => {
+    expect(resolveEffectiveThemeMode("dark", true)).toBe("dark");
+    expect(resolveEffectiveThemeMode("light", false)).toBe("light");
+    expect(resolveEffectiveThemeMode("system", true)).toBe("light");
+    expect(resolveEffectiveThemeMode("system", false)).toBe("dark");
+
+    const darkBlue = computeRgbThemeColorTokens("dark", "#0078d4");
+    expect(darkBlue.accent).toBe("rgb(0, 120, 212)");
+    expect(darkBlue.textOnAccent).toBe("#ffffff");
+
+    // Bright yellow automatically gets dark foreground text for readability.
+    const brightYellow = computeRgbThemeColorTokens("dark", "#ffdc3c");
+    expect(brightYellow.textOnAccent).toBe("#111315");
+  });
+
+  it("coalesces rapid slider theme writes in strict order", async () => {
+    let releaseFirst!: () => void;
+    const saved: VaultTheme[] = [];
+    const write = vi.fn().mockImplementation((theme: VaultTheme) => {
+      saved.push(theme);
+      if (saved.length === 1) {
+        return new Promise<VaultTheme>((resolve) => {
+          releaseFirst = () => resolve(theme);
+        });
+      }
+      return Promise.resolve(theme);
+    });
+    const onError = vi.fn();
+    const persister = createAsyncPersister(write, onError);
+
+    const t1: VaultTheme = { ...DEFAULT_VAULT_THEME, accentColor: "#112233" };
+    const t2: VaultTheme = { ...DEFAULT_VAULT_THEME, accentColor: "#445566" };
+    const t3: VaultTheme = { ...DEFAULT_VAULT_THEME, accentColor: "#778899" };
+
+    persister.schedule(t1);
+    persister.schedule(t2);
+    persister.schedule(t3);
+
+    releaseFirst();
+    await persister.flush();
+
+    expect(saved).toEqual([t1, t3]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe("SnippetManager & active snippet selection", () => {
+  const sampleSnippets: CssSnippet[] = [
+    { name: "a.css", content: "body { color: red; }", error: null },
+    { name: "b.css", content: ".editor { padding: 8px; }", error: null },
+    { name: "broken.css", content: "", error: "File is not valid UTF-8" },
+  ];
+
+  it("filters out disabled and errored snippets, and returns none during emergency disable", () => {
+    expect(
+      selectActiveSnippets(sampleSnippets, ["b.css"], false).map((s) => s.name),
+    ).toEqual(["a.css"]);
+    expect(selectActiveSnippets(sampleSnippets, [], true)).toEqual([]);
+  });
+
+  it("emits snippets:emergency-disabled and supports re-enabling and clearing", () => {
+    const bus = new EventBus<VaultnEvents>();
+    const onEmergency = vi.fn();
+    bus.on("snippets:emergency-disabled", onEmergency);
+
+    const manager = new SnippetManager(bus);
+    manager.apply(sampleSnippets, []);
+    expect(manager.isEmergencyDisabled()).toBe(false);
+
+    manager.emergencyDisable();
+    expect(manager.isEmergencyDisabled()).toBe(true);
+    expect(onEmergency).toHaveBeenCalledTimes(1);
+
+    manager.resetEmergencyDisable();
+    expect(manager.isEmergencyDisabled()).toBe(false);
+
+    manager.emergencyDisable();
+    manager.clear();
+    expect(manager.isEmergencyDisabled()).toBe(false);
+  });
+});
