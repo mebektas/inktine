@@ -1,31 +1,11 @@
-import type { DocumentState, SaveStatus } from "../types/vault";
+import type { DocumentState } from "../types/vault";
 
 interface EditorPaneProps {
   doc: DocumentState;
   onChangeContent: (relativePath: string, nextContent: string) => void;
 }
 
-function formatSaveStatus(status: SaveStatus): string {
-  switch (status) {
-    case "saved":
-      return "Saved";
-    case "dirty":
-      return "Unsaved";
-    case "saving":
-      return "Saving...";
-    case "error":
-      return "Error";
-  }
-}
-
 export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
-  const statusClass =
-    doc.saveStatus === "saved"
-      ? "is-saved"
-      : doc.saveStatus === "error"
-        ? "is-error"
-        : "is-dirty";
-
   if (doc.isLoading) {
     return (
       <div className="pane-host">
@@ -34,6 +14,8 @@ export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
     );
   }
 
+  const showError = doc.saveStatus === "error";
+
   return (
     <div className="pane-host">
       <div className="editor-header">
@@ -41,20 +23,15 @@ export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
           {doc.relativePath}
         </span>
 
-        <div className="editor-header-status">
-          {doc.errorMessage && (
-            <span className="editor-header-error" role="alert">
-              {doc.errorMessage}
-            </span>
-          )}
+        {showError && (
           <span
-            className={`editor-save-indicator ${statusClass}`}
-            title={doc.errorMessage ?? formatSaveStatus(doc.saveStatus)}
+            className="editor-error-badge"
+            role="alert"
+            title={doc.errorMessage ?? "Save error"}
           >
-            <span className={`status-dot ${statusClass}`} />
-            <span>{formatSaveStatus(doc.saveStatus)}</span>
+            {doc.errorMessage ?? "Save error"}
           </span>
-        </div>
+        )}
       </div>
 
       <textarea

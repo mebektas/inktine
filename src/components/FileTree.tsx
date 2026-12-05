@@ -201,8 +201,11 @@ function TreeBranch({
       {nodes.map((node) => {
         const isFolder = node.kind === "folder";
         const isExpanded = isFolder && Boolean(expandedFolders[node.relativePath]);
-        const isActiveFile = !isFolder && activeFilePath === node.relativePath;
         const isSelectedFolder = isFolder && selectedFolderPath === node.relativePath;
+        const isActiveFile =
+          !isFolder &&
+          selectedFolderPath === null &&
+          activeFilePath === node.relativePath;
         const isRenaming = renamingPath === node.relativePath;
         const isConfirmingDelete = confirmDeletePath === node.relativePath;
 

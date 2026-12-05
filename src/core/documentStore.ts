@@ -4,7 +4,7 @@ import type { VaultnEventBus } from "./eventBus";
 import { Store } from "./store";
 import type { VaultService } from "./vaultService";
 
-const DEFAULT_AUTOSAVE_DELAY_MS = 800;
+const DEFAULT_AUTOSAVE_DELAY_MS = 350;
 
 function formatError(err: unknown): string {
   if (typeof err === "string") return err;
@@ -214,6 +214,18 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
       return;
     }
     await this.saveById(record.docId);
+  }
+
+  /**
+   * Immediately persist pending edits for `relativePath` without closing it.
+   * Useful on tab switches so edits land on disk without waiting for the debounce timer.
+   */
+  async flush(relativePath: string): Promise<void> {
+    const record = this.getRecordByPath(relativePath);
+    if (!record) {
+      return;
+    }
+    await this.flushById(record.docId);
   }
 
   /**

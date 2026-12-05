@@ -327,4 +327,31 @@ describe("DocumentStore & VaultService", () => {
     store.dispose();
     vi.useRealTimers();
   });
+
+  it("defaults to 350ms silent autosave and flushes immediately on tab switch via flush()", async () => {
+    vi.useFakeTimers();
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs();
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus);
+
+    await store.open("fast.md");
+    store.updateContent("fast.md", "auto 350");
+
+    await vi.advanceTimersByTimeAsync(349);
+    expect(fs.writeNote).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fs.writeNote).toHaveBeenCalledWith("fast.md", "auto 350");
+
+    // Immediate flush without waiting for timer (e.g. tab switch / blur).
+    store.updateContent("fast.md", "flushed now");
+    await store.flush("fast.md");
+    expect(fs.writeNote).toHaveBeenCalledTimes(2);
+    expect(fs.writeNote).toHaveBeenLastCalledWith("fast.md", "flushed now");
+    expect(store.get("fast.md")?.saveStatus).toBe("saved");
+
+    store.dispose();
+    vi.useRealTimers();
+  });
 });

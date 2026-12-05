@@ -10,7 +10,7 @@ export interface WorkspaceTab {
 export interface TabDisplayMeta {
   title: string;
   tooltip: string;
-  isDirty: boolean;
+  hasError: boolean;
   icon?: ComponentType<{ className?: string }>;
 }
 
@@ -58,7 +58,9 @@ export function TabBar({
           >
             <Icon />
             <span className="tab-title">{meta.title}</span>
-            {meta.isDirty && <span className="tab-dirty-dot" title="Unsaved changes" />}
+            {meta.hasError && (
+              <span className="tab-error-dot" title="Save error" aria-label="Save error" />
+            )}
             <button
               type="button"
               className="tab-close-btn"

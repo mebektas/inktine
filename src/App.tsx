@@ -341,20 +341,34 @@ export default function App() {
     [core.commandRegistry],
   );
 
+  const flushActiveDocument = useCallback(() => {
+    const { tabs: currentTabs, activeTabId: currentActiveId } =
+      tabStateRef.current;
+    const active = currentTabs.find((tab) => tab.id === currentActiveId);
+    if (active && core.viewRegistry.isFileBacked(active.view.viewType)) {
+      void core.documentStore.flush(active.view.resourceId);
+    }
+  }, [core.documentStore, core.viewRegistry]);
+
   const handleOpenSettings = useCallback(() => {
+    setSelectedFolderPath(null);
     const existing = tabStateRef.current.tabs.find(
       (tab) => tab.view.viewType === "settings",
     );
     if (existing) {
+      if (tabStateRef.current.activeTabId !== existing.id) {
+        flushActiveDocument();
+      }
       setTabState((prev) => selectTabInWorkspace(prev, existing.id));
       return;
     }
+    flushActiveDocument();
     const settingsTab: WorkspaceTab = {
       id: "settings",
       view: { viewType: "settings", resourceId: "settings" },
     };
     setTabState((prev) => openTabInWorkspace(prev, settingsTab));
-  }, []);
+  }, [flushActiveDocument]);
 
   const handleBeforeClose = useCallback(async () => {
     await Promise.all([
@@ -426,12 +440,18 @@ export default function App() {
       }
     });
 
+    const onWindowBlur = () => {
+      void core.documentStore.flushAll();
+    };
+    window.addEventListener("blur", onWindowBlur);
+
     return () => {
       active = false;
+      window.removeEventListener("blur", onWindowBlur);
       unlistenResize?.();
       unlistenClose?.();
     };
-  }, [handleBeforeClose]);
+  }, [core.documentStore, handleBeforeClose]);
 
   useEffect(() => {
     core.documentStore.connect();
@@ -728,6 +748,7 @@ export default function App() {
   const handleOpenFile = useCallback(
     async (relativePath: string) => {
       setSidebarError(null);
+      setSelectedFolderPath(null);
       if (!core.viewRegistry.allowsMultiple("markdown")) {
         const existing = tabStateRef.current.tabs.find(
           (tab) =>
@@ -735,12 +756,16 @@ export default function App() {
             tab.view.resourceId === relativePath,
         );
         if (existing) {
+          if (tabStateRef.current.activeTabId !== existing.id) {
+            flushActiveDocument();
+          }
           setTabState((prev) => selectTabInWorkspace(prev, existing.id));
           await core.documentStore.open(relativePath);
           return;
         }
       }
 
+      flushActiveDocument();
       const newTab: WorkspaceTab = {
         id: `md:${relativePath}:${nextTabSeqRef.current++}`,
         view: { viewType: "markdown", resourceId: relativePath },
@@ -749,7 +774,7 @@ export default function App() {
       setTabState((prev) => openTabInWorkspace(prev, newTab));
       await core.documentStore.open(relativePath);
     },
-    [core.documentStore, core.viewRegistry],
+    [core.documentStore, core.viewRegistry, flushActiveDocument],
   );
 
   const handleCloseTab = useCallback(
@@ -882,9 +907,16 @@ export default function App() {
     }));
   }, []);
 
-  const handleSelectTab = useCallback((tabId: string) => {
-    setTabState((prev) => selectTabInWorkspace(prev, tabId));
-  }, []);
+  const handleSelectTab = useCallback(
+    (tabId: string) => {
+      setSelectedFolderPath(null);
+      if (tabStateRef.current.activeTabId !== tabId) {
+        flushActiveDocument();
+      }
+      setTabState((prev) => selectTabInWorkspace(prev, tabId));
+    },
+    [flushActiveDocument],
+  );
 
   const { tabs, activeTabId } = tabState;
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
@@ -901,14 +933,12 @@ export default function App() {
         : tab.view.resourceId;
       const isFileBacked = core.viewRegistry.isFileBacked(tab.view.viewType);
       const doc = isFileBacked ? documents.get(tab.view.resourceId) : undefined;
-      const isDirty =
-        doc !== undefined &&
-        (doc.saveStatus === "dirty" || doc.saveStatus === "saving");
+      const hasError = doc !== undefined && doc.saveStatus === "error";
 
       return {
         title,
         tooltip: isFileBacked ? tab.view.resourceId : title,
-        isDirty,
+        hasError,
         icon: descriptor?.icon,
       };
     },
@@ -980,11 +1010,6 @@ export default function App() {
     },
     onRenameEntry: handleRenameEntry,
     onDeleteEntry: handleDeleteEntry,
-    onCloseRightPanel: () => {
-      updateAppSettings((prev) =>
-        prev.rightPanelOpen ? { ...prev, rightPanelOpen: false } : prev,
-      );
-    },
   };
 
   const leftSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("left")[0];

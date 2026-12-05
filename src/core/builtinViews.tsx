@@ -40,7 +40,6 @@ export interface SidebarViewHost {
   onOpenFile: (filePath: string) => void;
   onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
   onDeleteEntry: (relativePath: string) => Promise<void>;
-  onCloseRightPanel: () => void;
 }
 
 export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void {
@@ -133,6 +132,6 @@ export function registerBuiltinSidebarViews(
     title: "Inspector",
     slot: "right",
     order: 0,
-    render: ({ host }) => <RightPanel onClose={host.onCloseRightPanel} />,
+    render: () => <RightPanel />,
   });
 }
