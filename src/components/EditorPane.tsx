@@ -35,6 +35,7 @@ export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
       </div>
 
       <textarea
+        key={doc.relativePath}
         className="editor-textarea"
         value={doc.content}
         disabled={doc.loadFailed}

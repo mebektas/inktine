@@ -27,9 +27,8 @@ export interface LayoutSplit {
   kind: "split";
   id: string;
   direction: SplitDirection;
-  ratio: number;
-  first: LayoutNode;
-  second: LayoutNode;
+  sizes: number[];
+  children: LayoutNode[];
 }
 
 export type LayoutNode = LayoutLeaf | LayoutSplit;
@@ -43,16 +42,50 @@ export interface OpenTabOptions {
   singletonViewTypes?: readonly string[];
 }
 
-export const MIN_SPLIT_RATIO = 0.15;
-export const MAX_SPLIT_RATIO = 0.85;
-export const DEFAULT_SPLIT_RATIO = 0.5;
+export const MIN_PANE_RATIO = 0.12;
 export const DEFAULT_SINGLETON_VIEW_TYPES: readonly string[] = ["settings"];
 
-export function clampSplitRatio(ratio: number): number {
-  if (!Number.isFinite(ratio)) {
-    return DEFAULT_SPLIT_RATIO;
+export function equalSizes(count: number): number[] {
+  if (count <= 0) {
+    return [];
   }
-  return Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
+  const weight = 1 / count;
+  return Array.from({ length: count }, () => weight);
+}
+
+export function normalizeSizes(sizes: readonly number[]): number[] {
+  if (sizes.length === 0) {
+    return [];
+  }
+  let sum = 0;
+  for (const size of sizes) {
+    if (!Number.isFinite(size) || size <= 0) {
+      return equalSizes(sizes.length);
+    }
+    sum += size;
+  }
+  if (sum <= 0) {
+    return equalSizes(sizes.length);
+  }
+  return sizes.map((size) => size / sum);
+}
+
+export function computeResizedPair(
+  firstSize: number,
+  secondSize: number,
+  delta: number,
+): [number, number] {
+  if (!Number.isFinite(delta) || delta === 0) {
+    return [firstSize, secondSize];
+  }
+  const pairSum = firstSize + secondSize;
+  const minRatio = Math.min(MIN_PANE_RATIO, pairSum * 0.25);
+  const nextFirst = Math.min(
+    pairSum - minRatio,
+    Math.max(minRatio, firstSize + delta),
+  );
+  const nextSecond = pairSum - nextFirst;
+  return [nextFirst, nextSecond];
 }
 
 function normalizeTabOrder(tabs: readonly PaneTab[]): PaneTab[] {
@@ -71,8 +104,9 @@ function normalizeTabOrder(tabs: readonly PaneTab[]): PaneTab[] {
 function collectNodeIds(node: LayoutNode, into: Set<string>): void {
   into.add(node.id);
   if (node.kind === "split") {
-    collectNodeIds(node.first, into);
-    collectNodeIds(node.second, into);
+    for (const child of node.children) {
+      collectNodeIds(child, into);
+    }
   }
 }
 
@@ -134,6 +168,53 @@ function reconcileHistory(
   };
 }
 
+/**
+ * Ensures a split has >= 2 children, flattens any direct child split sharing
+ * the same direction (preserving proportional weights), and normalizes sizes
+ * so their sum equals 1.
+ */
+function flattenAndNormalizeSplit(
+  id: string,
+  direction: SplitDirection,
+  children: readonly LayoutNode[],
+  sizes: readonly number[],
+): LayoutNode {
+  const normalizedInputSizes =
+    sizes.length === children.length
+      ? normalizeSizes(sizes)
+      : equalSizes(children.length);
+
+  const flatChildren: LayoutNode[] = [];
+  const flatSizes: number[] = [];
+
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    const slotWeight = normalizedInputSizes[i];
+    if (child.kind === "split" && child.direction === direction) {
+      const childSizes = normalizeSizes(child.sizes);
+      for (let j = 0; j < child.children.length; j += 1) {
+        flatChildren.push(child.children[j]);
+        flatSizes.push(slotWeight * childSizes[j]);
+      }
+    } else {
+      flatChildren.push(child);
+      flatSizes.push(slotWeight);
+    }
+  }
+
+  if (flatChildren.length === 1) {
+    return flatChildren[0];
+  }
+
+  return {
+    kind: "split",
+    id,
+    direction,
+    sizes: normalizeSizes(flatSizes),
+    children: flatChildren,
+  };
+}
+
 function mapLeaves(
   node: LayoutNode,
   updater: (leaf: LayoutLeaf) => LayoutLeaf,
@@ -141,12 +222,15 @@ function mapLeaves(
   if (node.kind === "leaf") {
     return updater(node);
   }
-  const nextFirst = mapLeaves(node.first, updater);
-  const nextSecond = mapLeaves(node.second, updater);
-  if (nextFirst === node.first && nextSecond === node.second) {
-    return node;
-  }
-  return { ...node, first: nextFirst, second: nextSecond };
+  let changed = false;
+  const nextChildren = node.children.map((child) => {
+    const next = mapLeaves(child, updater);
+    if (next !== child) {
+      changed = true;
+    }
+    return next;
+  });
+  return changed ? { ...node, children: nextChildren } : node;
 }
 
 function updateLeafById(
@@ -161,7 +245,13 @@ export function findLeaf(root: LayoutNode, paneId: string): LayoutLeaf | null {
   if (root.kind === "leaf") {
     return root.id === paneId ? root : null;
   }
-  return findLeaf(root.first, paneId) ?? findLeaf(root.second, paneId);
+  for (const child of root.children) {
+    const found = findLeaf(child, paneId);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
 }
 
 export function findSplit(root: LayoutNode, splitId: string): LayoutSplit | null {
@@ -171,14 +261,61 @@ export function findSplit(root: LayoutNode, splitId: string): LayoutSplit | null
   if (root.id === splitId) {
     return root;
   }
-  return findSplit(root.first, splitId) ?? findSplit(root.second, splitId);
+  for (const child of root.children) {
+    const found = findSplit(child, splitId);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
 }
 
 export function listLeaves(root: LayoutNode): LayoutLeaf[] {
   if (root.kind === "leaf") {
     return [root];
   }
-  return [...listLeaves(root.first), ...listLeaves(root.second)];
+  const result: LayoutLeaf[] = [];
+  for (const child of root.children) {
+    result.push(...listLeaves(child));
+  }
+  return result;
+}
+
+export function resolveFocusedPaneId(
+  root: LayoutNode,
+  preferredPaneId: string | null,
+): string {
+  if (preferredPaneId && findLeaf(root, preferredPaneId)) {
+    return preferredPaneId;
+  }
+  return listLeaves(root)[0].id;
+}
+
+export function findNextLeafId(root: LayoutNode, currentPaneId: string): string {
+  const leaves = listLeaves(root);
+  if (leaves.length <= 1) {
+    return leaves[0].id;
+  }
+  const idx = leaves.findIndex((leaf) => leaf.id === currentPaneId);
+  if (idx === -1) {
+    return leaves[0].id;
+  }
+  return leaves[(idx + 1) % leaves.length].id;
+}
+
+export function isResourceReferencedInTree(
+  root: LayoutNode,
+  resourceId: string,
+  isFileBacked: (viewType: string) => boolean = defaultIsFileBacked,
+): boolean {
+  if (root.kind === "leaf") {
+    return root.tabs.some(
+      (tab) => isFileBacked(tab.viewType) && tab.resourceId === resourceId,
+    );
+  }
+  return root.children.some((child) =>
+    isResourceReferencedInTree(child, resourceId, isFileBacked),
+  );
 }
 
 export function findTabByViewType(
@@ -189,10 +326,13 @@ export function findTabByViewType(
     const tab = root.tabs.find((item) => item.viewType === viewType);
     return tab ? { paneId: root.id, tab } : null;
   }
-  return (
-    findTabByViewType(root.first, viewType) ??
-    findTabByViewType(root.second, viewType)
-  );
+  for (const child of root.children) {
+    const found = findTabByViewType(child, viewType);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
 }
 
 export function createInitialLayout(
@@ -228,6 +368,13 @@ export function selectTabInPane(
   });
 }
 
+/**
+ * Obsidian-style N-ary split:
+ * - If the target leaf's direct parent already splits in `direction`, insert
+ *   the new leaf directly beside it and equalize all siblings (`1 / n`).
+ * - If the target leaf is root or its direct parent splits perpendicular to
+ *   `direction`, wrap only the target leaf in a new 2-child split `[0.5, 0.5]`.
+ */
 export function splitPane(
   root: LayoutNode,
   paneId: string,
@@ -240,42 +387,84 @@ export function splitPane(
 
   const splitId = allocateNodeId(root, "split");
   const newPaneId = allocateNodeId(root, "pane");
-  const secondTabs = initialTab ? [initialTab] : [];
-  const secondActiveId = initialTab ? initialTab.id : null;
-  const secondLeaf: LayoutLeaf = {
+  const newLeaf: LayoutLeaf = {
     kind: "leaf",
     id: newPaneId,
-    tabs: secondTabs,
-    activeTabId: secondActiveId,
-    history: secondActiveId ? [secondActiveId] : [],
-    historyIndex: secondActiveId ? 0 : -1,
+    tabs: initialTab ? [initialTab] : [],
+    activeTabId: initialTab ? initialTab.id : null,
+    history: initialTab ? [initialTab.id] : [],
+    historyIndex: initialTab ? 0 : -1,
   };
 
-  const replace = (node: LayoutNode): LayoutNode => {
+  if (root.kind === "leaf") {
+    return {
+      kind: "split",
+      id: splitId,
+      direction,
+      sizes: [0.5, 0.5],
+      children: [root, newLeaf],
+    };
+  }
+
+  const visit = (node: LayoutNode): LayoutNode => {
     if (node.kind === "leaf") {
-      if (node.id !== paneId) {
-        return node;
+      return node;
+    }
+
+    const directIdx = node.children.findIndex(
+      (child) => child.kind === "leaf" && child.id === paneId,
+    );
+    if (directIdx !== -1) {
+      if (node.direction === direction) {
+        const nextChildren = [
+          ...node.children.slice(0, directIdx + 1),
+          newLeaf,
+          ...node.children.slice(directIdx + 1),
+        ];
+        return {
+          ...node,
+          children: nextChildren,
+          sizes: equalSizes(nextChildren.length),
+        };
       }
-      return {
+
+      const targetLeaf = node.children[directIdx];
+      const wrapped: LayoutSplit = {
         kind: "split",
         id: splitId,
         direction,
-        ratio: DEFAULT_SPLIT_RATIO,
-        first: node,
-        second: secondLeaf,
+        sizes: [0.5, 0.5],
+        children: [targetLeaf, newLeaf],
+      };
+      const nextChildren = node.children.map((child, idx) =>
+        idx === directIdx ? wrapped : child,
+      );
+      return {
+        ...node,
+        children: nextChildren,
       };
     }
-    const nextFirst = replace(node.first);
-    const nextSecond = replace(node.second);
-    if (nextFirst === node.first && nextSecond === node.second) {
-      return node;
-    }
-    return { ...node, first: nextFirst, second: nextSecond };
+
+    let changed = false;
+    const nextChildren = node.children.map((child) => {
+      const next = visit(child);
+      if (next !== child) {
+        changed = true;
+      }
+      return next;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
   };
 
-  return replace(root);
+  return visit(root);
 }
 
+/**
+ * Removes `paneId` from its parent split, re-normalizes sibling weights to sum
+ * to 1, promotes a sole remaining child upward, and flattens any same-direction
+ * split that becomes a direct child of a matching split. Closing the last root
+ * leaf empties it instead of removing the root.
+ */
 export function closePane(root: LayoutNode, paneId: string): LayoutNode {
   if (root.kind === "leaf") {
     if (root.id !== paneId) {
@@ -290,39 +479,123 @@ export function closePane(root: LayoutNode, paneId: string): LayoutNode {
     };
   }
 
-  if (root.first.kind === "leaf" && root.first.id === paneId) {
-    return root.second;
-  }
-  if (root.second.kind === "leaf" && root.second.id === paneId) {
-    return root.first;
+  const remove = (node: LayoutNode): LayoutNode | null => {
+    if (node.kind === "leaf") {
+      return node.id === paneId ? null : node;
+    }
+
+    let changed = false;
+    const keptChildren: LayoutNode[] = [];
+    const keptSizes: number[] = [];
+
+    for (let i = 0; i < node.children.length; i += 1) {
+      const child = node.children[i];
+      const next = remove(child);
+      if (next !== child) {
+        changed = true;
+      }
+      if (next !== null) {
+        keptChildren.push(next);
+        keptSizes.push(node.sizes[i] ?? 1 / node.children.length);
+      }
+    }
+
+    if (!changed) {
+      return node;
+    }
+    if (keptChildren.length === 0) {
+      return null;
+    }
+    if (keptChildren.length === 1) {
+      return keptChildren[0];
+    }
+
+    return flattenAndNormalizeSplit(
+      node.id,
+      node.direction,
+      keptChildren,
+      keptSizes,
+    );
+  };
+
+  const result = remove(root);
+  if (result !== null) {
+    return result;
   }
 
-  const nextFirst = closePane(root.first, paneId);
-  const nextSecond = closePane(root.second, paneId);
-  if (nextFirst === root.first && nextSecond === root.second) {
-    return root;
-  }
-  return { ...root, first: nextFirst, second: nextSecond };
+  const firstLeaf = listLeaves(root)[0];
+  return {
+    kind: "leaf",
+    id: firstLeaf.id,
+    tabs: [],
+    activeTabId: null,
+    history: [],
+    historyIndex: -1,
+  };
 }
 
-export function setSplitRatio(
+/**
+ * Resizes the boundary between `children[dividerIndex]` and
+ * `children[dividerIndex + 1]` by `delta` (fraction of container space),
+ * preserving `pairSum` and leaving all other siblings untouched.
+ */
+export function resizeSplitDivider(
   root: LayoutNode,
   splitId: string,
-  ratio: number,
+  dividerIndex: number,
+  delta: number,
 ): LayoutNode {
-  if (root.kind === "leaf") {
+  if (!Number.isFinite(delta) || delta === 0) {
     return root;
   }
-  if (root.id === splitId) {
-    const clamped = clampSplitRatio(ratio);
-    return clamped === root.ratio ? root : { ...root, ratio: clamped };
-  }
-  const nextFirst = setSplitRatio(root.first, splitId, ratio);
-  const nextSecond = setSplitRatio(root.second, splitId, ratio);
-  if (nextFirst === root.first && nextSecond === root.second) {
-    return root;
-  }
-  return { ...root, first: nextFirst, second: nextSecond };
+
+  const visit = (node: LayoutNode): LayoutNode => {
+    if (node.kind === "leaf") {
+      return node;
+    }
+    if (node.id === splitId) {
+      if (
+        !Number.isInteger(dividerIndex) ||
+        dividerIndex < 0 ||
+        dividerIndex >= node.children.length - 1
+      ) {
+        return node;
+      }
+      const normalized = normalizeSizes(node.sizes);
+      const firstSize = normalized[dividerIndex];
+      const secondSize = normalized[dividerIndex + 1];
+      const [nextFirst, nextSecond] = computeResizedPair(
+        firstSize,
+        secondSize,
+        delta,
+      );
+      if (
+        Math.abs(nextFirst - firstSize) < 1e-9 &&
+        Math.abs(nextSecond - secondSize) < 1e-9
+      ) {
+        return node;
+      }
+      const nextSizes = [...normalized];
+      nextSizes[dividerIndex] = nextFirst;
+      nextSizes[dividerIndex + 1] = nextSecond;
+      return {
+        ...node,
+        sizes: nextSizes,
+      };
+    }
+
+    let changed = false;
+    const nextChildren = node.children.map((child) => {
+      const next = visit(child);
+      if (next !== child) {
+        changed = true;
+      }
+      return next;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+  };
+
+  return visit(root);
 }
 
 export function openTabInPane(
@@ -359,8 +632,15 @@ export function openTabInPane(
       };
     }
 
-    const nextTabs = normalizeTabOrder([...leaf.tabs, tab]);
-    const nextHistory = pushHistory(leaf.history, leaf.historyIndex, tab.id);
+    const baseTabs =
+      tab.viewType !== "welcome"
+        ? leaf.tabs.filter((item) => item.viewType !== "welcome" || item.pinned)
+        : leaf.tabs;
+    const nextTabs = normalizeTabOrder([...baseTabs, tab]);
+    const nextHistory =
+      baseTabs.length !== leaf.tabs.length
+        ? reconcileHistory(leaf.history, nextTabs, tab.id)
+        : pushHistory(leaf.history, leaf.historyIndex, tab.id);
     return {
       ...leaf,
       tabs: nextTabs,
@@ -605,7 +885,8 @@ export function closeTabsToRight(
     root,
     paneId,
     (tab, idx) => idx <= pivotIdx || Boolean(tab.pinned),
-    leaf.activeTabId && leaf.tabs.findIndex((t) => t.id === leaf.activeTabId) <= pivotIdx
+    leaf.activeTabId &&
+      leaf.tabs.findIndex((t) => t.id === leaf.activeTabId) <= pivotIdx
       ? leaf.activeTabId
       : tabId,
   );
@@ -626,21 +907,39 @@ function pruneCollapsedLeaves(
   if (node.kind === "leaf") {
     return collapsedLeafIds.has(node.id) ? null : node;
   }
-  const nextFirst = pruneCollapsedLeaves(node.first, collapsedLeafIds);
-  const nextSecond = pruneCollapsedLeaves(node.second, collapsedLeafIds);
-  if (nextFirst === null && nextSecond === null) {
-    return null;
+
+  let changed = false;
+  const keptChildren: LayoutNode[] = [];
+  const keptSizes: number[] = [];
+
+  for (let i = 0; i < node.children.length; i += 1) {
+    const child = node.children[i];
+    const next = pruneCollapsedLeaves(child, collapsedLeafIds);
+    if (next !== child) {
+      changed = true;
+    }
+    if (next !== null) {
+      keptChildren.push(next);
+      keptSizes.push(node.sizes[i] ?? 1 / node.children.length);
+    }
   }
-  if (nextFirst === null) {
-    return nextSecond;
-  }
-  if (nextSecond === null) {
-    return nextFirst;
-  }
-  if (nextFirst === node.first && nextSecond === node.second) {
+
+  if (!changed) {
     return node;
   }
-  return { ...node, first: nextFirst, second: nextSecond };
+  if (keptChildren.length === 0) {
+    return null;
+  }
+  if (keptChildren.length === 1) {
+    return keptChildren[0];
+  }
+
+  return flattenAndNormalizeSplit(
+    node.id,
+    node.direction,
+    keptChildren,
+    keptSizes,
+  );
 }
 
 export function syncTreeWithFileEvents(

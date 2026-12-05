@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PendingCreate } from "./components/FileTree";
 import { ResizeHandle } from "./components/ResizeHandle";
-import { TabBar, type TabDisplayMeta, type WorkspaceTab } from "./components/TabBar";
+import { SplitLayout } from "./components/SplitLayout";
+import type { TabDisplayMeta } from "./components/TabBar";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowResizeFrame } from "./components/WindowResizeFrame";
@@ -24,6 +25,25 @@ import {
   stepZoomLevel,
   type SettingsPersister,
 } from "./core/layoutSettings";
+import {
+  closePane,
+  closeTabInPane,
+  createInitialLayout,
+  findLeaf,
+  findNextLeafId,
+  findTabByViewType,
+  isResourceReferencedInTree,
+  listLeaves,
+  openTabInPane,
+  resizeSplitDivider,
+  resolveFocusedPaneId,
+  selectTabInPane,
+  splitPane,
+  syncTreeWithFileEvents,
+  type LayoutNode,
+  type PaneTab,
+  type SplitDirection,
+} from "./core/layoutTree";
 import { SidebarRegistry } from "./core/sidebarRegistry";
 import { SnippetManager } from "./core/snippetManager";
 import { useStore } from "./core/store";
@@ -38,15 +58,8 @@ import {
 import { VaultService } from "./core/vaultService";
 import { ViewRegistry } from "./core/viewRegistry";
 import {
-  closeTabInWorkspace,
-  createInitialTabState,
-  openTabInWorkspace,
-  pruneDeletedTabs,
   pruneExpandedFolders,
   remapExpandedFolders,
-  remapMovedTabs,
-  selectTabInWorkspace,
-  type TabWorkspaceState,
 } from "./core/workspaceState";
 import { isMacOS } from "./lib/platform";
 import {
@@ -55,6 +68,7 @@ import {
   subscribeWindowMaximized,
 } from "./lib/windowControls";
 import {
+  baseNameFromRelativePath,
   ensureNoteExtension,
   isSameOrDescendantPath,
   joinRelativePath,
@@ -139,9 +153,10 @@ export default function App() {
 
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [tree, setTree] = useState<TreeNode[]>([]);
-  const [tabState, setTabState] = useState<TabWorkspaceState>(() =>
-    createInitialTabState(),
+  const [layoutRoot, setLayoutRoot] = useState<LayoutNode>(() =>
+    createInitialLayout(),
   );
+  const [focusedPaneId, setFocusedPaneId] = useState<string>("pane-1");
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
@@ -175,10 +190,28 @@ export default function App() {
 
   const vaultLoadSeqRef = useRef(0);
 
-  const tabStateRef = useRef<TabWorkspaceState>(tabState);
-  tabStateRef.current = tabState;
+  const layoutRootRef = useRef<LayoutNode>(layoutRoot);
+  layoutRootRef.current = layoutRoot;
+  const focusedPaneIdRef = useRef<string>(focusedPaneId);
+  focusedPaneIdRef.current = focusedPaneId;
   const nextTabSeqRef = useRef(1);
   const nextCreateIdRef = useRef(1);
+
+  const commitLayout = useCallback(
+    (nextRoot: LayoutNode, preferredFocusId?: string | null) => {
+      const nextFocus = resolveFocusedPaneId(
+        nextRoot,
+        preferredFocusId !== undefined
+          ? preferredFocusId
+          : focusedPaneIdRef.current,
+      );
+      layoutRootRef.current = nextRoot;
+      focusedPaneIdRef.current = nextFocus;
+      setLayoutRoot(nextRoot);
+      setFocusedPaneId(nextFocus);
+    },
+    [],
+  );
 
   const updateAppSettings = useCallback(
     (updater: (prev: AppSettings) => AppSettings) => {
@@ -341,34 +374,59 @@ export default function App() {
     [core.commandRegistry],
   );
 
-  const flushActiveDocument = useCallback(() => {
-    const { tabs: currentTabs, activeTabId: currentActiveId } =
-      tabStateRef.current;
-    const active = currentTabs.find((tab) => tab.id === currentActiveId);
-    if (active && core.viewRegistry.isFileBacked(active.view.viewType)) {
-      void core.documentStore.flush(active.view.resourceId);
-    }
-  }, [core.documentStore, core.viewRegistry]);
+  const flushActiveDocumentInPane = useCallback(
+    (paneId?: string) => {
+      const targetId = resolveFocusedPaneId(
+        layoutRootRef.current,
+        paneId ?? focusedPaneIdRef.current,
+      );
+      const leaf = findLeaf(layoutRootRef.current, targetId);
+      if (!leaf || !leaf.activeTabId) {
+        return;
+      }
+      const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
+      if (active && core.viewRegistry.isFileBacked(active.viewType)) {
+        void core.documentStore.flush(active.resourceId);
+      }
+    },
+    [core.documentStore, core.viewRegistry],
+  );
 
   const handleOpenSettings = useCallback(() => {
     setSelectedFolderPath(null);
-    const existing = tabStateRef.current.tabs.find(
-      (tab) => tab.view.viewType === "settings",
-    );
+    const existing = findTabByViewType(layoutRootRef.current, "settings");
     if (existing) {
-      if (tabStateRef.current.activeTabId !== existing.id) {
-        flushActiveDocument();
+      const existingLeaf = findLeaf(layoutRootRef.current, existing.paneId);
+      if (existingLeaf && existingLeaf.activeTabId !== existing.tab.id) {
+        flushActiveDocumentInPane(existing.paneId);
       }
-      setTabState((prev) => selectTabInWorkspace(prev, existing.id));
+      const nextRoot = selectTabInPane(
+        layoutRootRef.current,
+        existing.paneId,
+        existing.tab.id,
+      );
+      commitLayout(nextRoot, existing.paneId);
       return;
     }
-    flushActiveDocument();
-    const settingsTab: WorkspaceTab = {
+
+    const targetPaneId = resolveFocusedPaneId(
+      layoutRootRef.current,
+      focusedPaneIdRef.current,
+    );
+    flushActiveDocumentInPane(targetPaneId);
+    const settingsTab: PaneTab = {
       id: "settings",
-      view: { viewType: "settings", resourceId: "settings" },
+      viewType: "settings",
+      resourceId: "settings",
+      title: "Settings",
     };
-    setTabState((prev) => openTabInWorkspace(prev, settingsTab));
-  }, [flushActiveDocument]);
+    const nextRoot = openTabInPane(
+      layoutRootRef.current,
+      targetPaneId,
+      settingsTab,
+    );
+    commitLayout(nextRoot, targetPaneId);
+  }, [commitLayout, flushActiveDocumentInPane]);
 
   const handleBeforeClose = useCallback(async () => {
     await Promise.all([
@@ -468,7 +526,7 @@ export default function App() {
         setSnippetsEmergencyDisabled(false);
         core.snippetManager.clear();
         setVault(nextVault);
-        setTabState(createInitialTabState());
+        commitLayout(createInitialLayout(), "pane-1");
         void refreshVaultData().catch((err) => {
           setSidebarError(formatError(err));
         });
@@ -489,7 +547,7 @@ export default function App() {
         core.snippetManager.clear();
         setVault(null);
         setTree([]);
-        setTabState(createInitialTabState());
+        commitLayout(createInitialLayout(), "pane-1");
       }),
       core.eventBus.on("snippets:emergency-disabled", () => {
         setSnippetsEmergencyDisabled(true);
@@ -550,8 +608,12 @@ export default function App() {
         setTree(nextTree);
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
-        setTabState((prev) =>
-          remapMovedTabs(prev, fromPath, toPath, isFileBacked),
+        commitLayout(
+          syncTreeWithFileEvents(
+            layoutRootRef.current,
+            { type: "file:moved", fromPath, toPath },
+            isFileBacked,
+          ),
         );
         setSelectedFolderPath((prev) =>
           prev ? remapRenamedPath(prev, fromPath, toPath) : null,
@@ -561,8 +623,12 @@ export default function App() {
         );
       }),
       core.eventBus.on("file:deleted", ({ relativePath }) => {
-        setTabState((prev) =>
-          pruneDeletedTabs(prev, relativePath, isFileBacked),
+        commitLayout(
+          syncTreeWithFileEvents(
+            layoutRootRef.current,
+            { type: "file:deleted", relativePath },
+            isFileBacked,
+          ),
         );
         setSelectedFolderPath((prev) =>
           prev && isSameOrDescendantPath(prev, relativePath) ? null : prev,
@@ -578,7 +644,7 @@ export default function App() {
       core.documentStore.disconnect();
       core.snippetManager.clear();
     };
-  }, [core, refreshVaultData]);
+  }, [commitLayout, core, refreshVaultData]);
 
   useEffect(() => {
     let cancelled = false;
@@ -616,6 +682,130 @@ export default function App() {
     };
   }, [core]);
 
+  const handleFocusPane = useCallback(
+    (paneId: string) => {
+      if (paneId === focusedPaneIdRef.current) {
+        return;
+      }
+      if (!findLeaf(layoutRootRef.current, paneId)) {
+        return;
+      }
+      flushActiveDocumentInPane(focusedPaneIdRef.current);
+      focusedPaneIdRef.current = paneId;
+      setFocusedPaneId(paneId);
+    },
+    [flushActiveDocumentInPane],
+  );
+
+  const handleSplitPane = useCallback(
+    (paneId: string, direction: SplitDirection) => {
+      const targetId = resolveFocusedPaneId(layoutRootRef.current, paneId);
+      const sourceLeaf = findLeaf(layoutRootRef.current, targetId);
+      if (!sourceLeaf) {
+        return;
+      }
+      flushActiveDocumentInPane(targetId);
+
+      const activeTab =
+        sourceLeaf.tabs.find((tab) => tab.id === sourceLeaf.activeTabId) ??
+        null;
+      const initialTab: PaneTab =
+        activeTab && core.viewRegistry.isFileBacked(activeTab.viewType)
+          ? {
+              id: `md:${activeTab.resourceId}:${nextTabSeqRef.current++}`,
+              viewType: activeTab.viewType,
+              resourceId: activeTab.resourceId,
+              title: activeTab.title,
+            }
+          : {
+              id: `welcome:${nextTabSeqRef.current++}`,
+              viewType: "welcome",
+              resourceId: "welcome",
+              title: "New Tab",
+            };
+
+      const beforeIds = new Set(
+        listLeaves(layoutRootRef.current).map((leaf) => leaf.id),
+      );
+      const nextRoot = splitPane(
+        layoutRootRef.current,
+        targetId,
+        direction,
+        initialTab,
+      );
+      const newLeaf = listLeaves(nextRoot).find(
+        (leaf) => !beforeIds.has(leaf.id),
+      );
+      commitLayout(nextRoot, newLeaf?.id ?? targetId);
+    },
+    [commitLayout, core.viewRegistry, flushActiveDocumentInPane],
+  );
+
+  const handleCloseTab = useCallback(
+    (paneId: string, tabId: string) => {
+      const leaf = findLeaf(layoutRootRef.current, paneId);
+      const closing = leaf?.tabs.find((tab) => tab.id === tabId);
+      if (!closing) {
+        return;
+      }
+
+      const nextRoot = closeTabInPane(layoutRootRef.current, paneId, tabId);
+      commitLayout(nextRoot);
+
+      const isFileBacked = (viewType: string) =>
+        core.viewRegistry.isFileBacked(viewType);
+      if (
+        isFileBacked(closing.viewType) &&
+        !isResourceReferencedInTree(nextRoot, closing.resourceId, isFileBacked)
+      ) {
+        void core.documentStore.flushAndClose(closing.resourceId);
+      }
+    },
+    [commitLayout, core.documentStore, core.viewRegistry],
+  );
+
+  const handleClosePane = useCallback(
+    (paneId: string) => {
+      const leaf = findLeaf(layoutRootRef.current, paneId);
+      if (!leaf) {
+        return;
+      }
+
+      const isFileBacked = (viewType: string) =>
+        core.viewRegistry.isFileBacked(viewType);
+      const candidateResources = [
+        ...new Set(
+          leaf.tabs
+            .filter((tab) => isFileBacked(tab.viewType))
+            .map((tab) => tab.resourceId),
+        ),
+      ];
+
+      const nextRoot = closePane(layoutRootRef.current, paneId);
+      commitLayout(nextRoot);
+
+      for (const resourceId of candidateResources) {
+        if (!isResourceReferencedInTree(nextRoot, resourceId, isFileBacked)) {
+          void core.documentStore.flushAndClose(resourceId);
+        }
+      }
+    },
+    [commitLayout, core.documentStore, core.viewRegistry],
+  );
+
+  const handleResizeSplitDivider = useCallback(
+    (splitId: string, dividerIndex: number, delta: number) => {
+      const nextRoot = resizeSplitDivider(
+        layoutRootRef.current,
+        splitId,
+        dividerIndex,
+        delta,
+      );
+      commitLayout(nextRoot);
+    },
+    [commitLayout],
+  );
+
   useEffect(() => {
     const unsubs = [
       core.commandRegistry.register({
@@ -624,12 +814,64 @@ export default function App() {
         category: "File",
         defaultShortcut: "Mod+KeyS",
         execute: () => {
-          const { tabs: currentTabs, activeTabId: currentActiveId } =
-            tabStateRef.current;
-          const active = currentTabs.find((tab) => tab.id === currentActiveId);
-          if (active && core.viewRegistry.isFileBacked(active.view.viewType)) {
-            void core.documentStore.saveNow(active.view.resourceId);
+          const targetId = resolveFocusedPaneId(
+            layoutRootRef.current,
+            focusedPaneIdRef.current,
+          );
+          const leaf = findLeaf(layoutRootRef.current, targetId);
+          const active = leaf?.tabs.find((tab) => tab.id === leaf.activeTabId);
+          if (active && core.viewRegistry.isFileBacked(active.viewType)) {
+            void core.documentStore.saveNow(active.resourceId);
           }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "pane.splitHorizontal",
+        title: "Split Pane Right",
+        category: "View",
+        defaultShortcut: "Mod+Alt+KeyD",
+        execute: () =>
+          handleSplitPane(focusedPaneIdRef.current, "horizontal"),
+      }),
+      core.commandRegistry.register({
+        id: "pane.splitVertical",
+        title: "Split Pane Down",
+        category: "View",
+        defaultShortcut: "Mod+Shift+Alt+KeyD",
+        execute: () => handleSplitPane(focusedPaneIdRef.current, "vertical"),
+      }),
+      core.commandRegistry.register({
+        id: "pane.closeActiveTab",
+        title: "Close Active Tab",
+        category: "View",
+        defaultShortcut: "Mod+KeyW",
+        execute: () => {
+          const targetId = resolveFocusedPaneId(
+            layoutRootRef.current,
+            focusedPaneIdRef.current,
+          );
+          const leaf = findLeaf(layoutRootRef.current, targetId);
+          if (!leaf) {
+            return;
+          }
+          if (leaf.activeTabId) {
+            handleCloseTab(leaf.id, leaf.activeTabId);
+          } else if (layoutRootRef.current.kind === "split") {
+            handleClosePane(leaf.id);
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "pane.focusNext",
+        title: "Focus Next Pane",
+        category: "View",
+        defaultShortcut: "Mod+Alt+KeyN",
+        execute: () => {
+          const nextId = findNextLeafId(
+            layoutRootRef.current,
+            focusedPaneIdRef.current,
+          );
+          handleFocusPane(nextId);
         },
       }),
       core.commandRegistry.register({
@@ -715,8 +957,12 @@ export default function App() {
   }, [
     core,
     handleAdjustZoom,
+    handleClosePane,
+    handleCloseTab,
     handleEmergencyDisableSnippets,
+    handleFocusPane,
     handleOpenSettings,
+    handleSplitPane,
     handleSwapSidebars,
     handleToggleRightPanel,
     handleToggleSidebar,
@@ -749,57 +995,47 @@ export default function App() {
     async (relativePath: string) => {
       setSidebarError(null);
       setSelectedFolderPath(null);
-      if (!core.viewRegistry.allowsMultiple("markdown")) {
-        const existing = tabStateRef.current.tabs.find(
-          (tab) =>
-            tab.view.viewType === "markdown" &&
-            tab.view.resourceId === relativePath,
-        );
-        if (existing) {
-          if (tabStateRef.current.activeTabId !== existing.id) {
-            flushActiveDocument();
-          }
-          setTabState((prev) => selectTabInWorkspace(prev, existing.id));
-          await core.documentStore.open(relativePath);
-          return;
+
+      const targetPaneId = resolveFocusedPaneId(
+        layoutRootRef.current,
+        focusedPaneIdRef.current,
+      );
+      const targetLeaf = findLeaf(layoutRootRef.current, targetPaneId);
+      const existingInPane = targetLeaf?.tabs.find(
+        (tab) => tab.viewType === "markdown" && tab.resourceId === relativePath,
+      );
+
+      if (existingInPane) {
+        if (targetLeaf && targetLeaf.activeTabId !== existingInPane.id) {
+          flushActiveDocumentInPane(targetPaneId);
         }
-      }
-
-      flushActiveDocument();
-      const newTab: WorkspaceTab = {
-        id: `md:${relativePath}:${nextTabSeqRef.current++}`,
-        view: { viewType: "markdown", resourceId: relativePath },
-      };
-
-      setTabState((prev) => openTabInWorkspace(prev, newTab));
-      await core.documentStore.open(relativePath);
-    },
-    [core.documentStore, core.viewRegistry, flushActiveDocument],
-  );
-
-  const handleCloseTab = useCallback(
-    (tabId: string) => {
-      const currentTabs = tabStateRef.current.tabs;
-      const closing = currentTabs.find((tab) => tab.id === tabId);
-      if (!closing) {
+        const nextRoot = selectTabInPane(
+          layoutRootRef.current,
+          targetPaneId,
+          existingInPane.id,
+        );
+        commitLayout(nextRoot, targetPaneId);
+        await core.documentStore.open(relativePath);
         return;
       }
 
-      const remaining = currentTabs.filter((tab) => tab.id !== tabId);
-      setTabState((prev) => closeTabInWorkspace(prev, tabId));
+      flushActiveDocumentInPane(targetPaneId);
+      const newTab: PaneTab = {
+        id: `md:${relativePath}:${nextTabSeqRef.current++}`,
+        viewType: "markdown",
+        resourceId: relativePath,
+        title: baseNameFromRelativePath(relativePath),
+      };
 
-      if (core.viewRegistry.isFileBacked(closing.view.viewType)) {
-        const stillReferenced = remaining.some(
-          (tab) =>
-            core.viewRegistry.isFileBacked(tab.view.viewType) &&
-            tab.view.resourceId === closing.view.resourceId,
-        );
-        if (!stillReferenced) {
-          void core.documentStore.flushAndClose(closing.view.resourceId);
-        }
-      }
+      const nextRoot = openTabInPane(
+        layoutRootRef.current,
+        targetPaneId,
+        newTab,
+      );
+      commitLayout(nextRoot, targetPaneId);
+      await core.documentStore.open(relativePath);
     },
-    [core.documentStore, core.viewRegistry],
+    [commitLayout, core.documentStore, flushActiveDocumentInPane],
   );
 
   const handleStartCreate = useCallback(
@@ -908,36 +1144,42 @@ export default function App() {
   }, []);
 
   const handleSelectTab = useCallback(
-    (tabId: string) => {
+    (paneId: string, tabId: string) => {
       setSelectedFolderPath(null);
-      if (tabStateRef.current.activeTabId !== tabId) {
-        flushActiveDocument();
+      const leaf = findLeaf(layoutRootRef.current, paneId);
+      if (leaf && leaf.activeTabId !== tabId) {
+        flushActiveDocumentInPane(paneId);
       }
-      setTabState((prev) => selectTabInWorkspace(prev, tabId));
+      const nextRoot = selectTabInPane(layoutRootRef.current, paneId, tabId);
+      commitLayout(nextRoot, paneId);
     },
-    [flushActiveDocument],
+    [commitLayout, flushActiveDocumentInPane],
   );
 
-  const { tabs, activeTabId } = tabState;
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const leaves = listLeaves(layoutRoot);
+  const isMultiPane = leaves.length > 1;
+  const resolvedFocusedPaneId = resolveFocusedPaneId(layoutRoot, focusedPaneId);
+  const focusedLeaf = findLeaf(layoutRoot, resolvedFocusedPaneId) ?? leaves[0];
+  const activeTab =
+    focusedLeaf.tabs.find((tab) => tab.id === focusedLeaf.activeTabId) ?? null;
   const activeFilePath =
-    activeTab && core.viewRegistry.isFileBacked(activeTab.view.viewType)
-      ? activeTab.view.resourceId
+    activeTab && core.viewRegistry.isFileBacked(activeTab.viewType)
+      ? activeTab.resourceId
       : null;
 
   const resolveTabMeta = useCallback(
-    (tab: WorkspaceTab): TabDisplayMeta => {
-      const descriptor = core.viewRegistry.getView(tab.view.viewType);
+    (tab: PaneTab): TabDisplayMeta => {
+      const descriptor = core.viewRegistry.getView(tab.viewType);
       const title = descriptor
-        ? descriptor.title(tab.view.resourceId)
-        : tab.view.resourceId;
-      const isFileBacked = core.viewRegistry.isFileBacked(tab.view.viewType);
-      const doc = isFileBacked ? documents.get(tab.view.resourceId) : undefined;
+        ? descriptor.title(tab.resourceId)
+        : tab.title || tab.resourceId;
+      const isFileBacked = core.viewRegistry.isFileBacked(tab.viewType);
+      const doc = isFileBacked ? documents.get(tab.resourceId) : undefined;
       const hasError = doc !== undefined && doc.saveStatus === "error";
 
       return {
         title,
-        tooltip: isFileBacked ? tab.view.resourceId : title,
+        tooltip: isFileBacked ? tab.resourceId : title,
         hasError,
         icon: descriptor?.icon,
       };
@@ -989,7 +1231,7 @@ export default function App() {
     expandedFolders,
     pendingCreate,
     errorMessage: sidebarError,
-    settingsOpen: activeTab?.view.viewType === "settings",
+    settingsOpen: activeTab?.viewType === "settings",
     onDismissError: () => setSidebarError(null),
     onOpenVault: () => {
       void handleOpenVault();
@@ -1015,8 +1257,8 @@ export default function App() {
   const leftSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("left")[0];
   const rightSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("right")[0];
 
-  const renderMainContent = () => {
-    if (!activeTab) {
+  const renderPaneContent = (tab: PaneTab | null) => {
+    if (!tab) {
       return (
         <WelcomeView
           vault={vault}
@@ -1026,7 +1268,7 @@ export default function App() {
       );
     }
 
-    const descriptor = core.viewRegistry.getView(activeTab.view.viewType);
+    const descriptor = core.viewRegistry.getView(tab.viewType);
     if (!descriptor) {
       return (
         <WelcomeView
@@ -1039,8 +1281,8 @@ export default function App() {
 
     return descriptor.render({
       host: mainViewHost,
-      view: activeTab.view,
-      tabId: activeTab.id,
+      view: { viewType: tab.viewType, resourceId: tab.resourceId },
+      tabId: tab.id,
     });
   };
 
@@ -1132,20 +1374,22 @@ export default function App() {
         onResetZoom={() => handleAdjustZoom("reset")}
       />
 
-      <div
-        className={`app-workspace${appSettings.swapSidebars ? " is-swapped" : ""}`}
-      >
+      <div className="app-workspace">
         {renderPhysicalLeftPanel()}
 
         <main className="main-area">
-          <TabBar
-            tabs={tabs}
-            activeTabId={activeTabId}
-            resolveMeta={resolveTabMeta}
+          <SplitLayout
+            node={layoutRoot}
+            focusedPaneId={resolvedFocusedPaneId}
+            isMultiPane={isMultiPane}
+            resolveTabMeta={resolveTabMeta}
+            renderTabContent={renderPaneContent}
+            onFocusPane={handleFocusPane}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
+            onSplitPane={handleSplitPane}
+            onResizeSplitDivider={handleResizeSplitDivider}
           />
-          {renderMainContent()}
         </main>
 
         {renderPhysicalRightPanel()}

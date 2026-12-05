@@ -204,3 +204,35 @@ export function SettingsIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function SplitHorizontalIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M8 2.5V13.5" stroke="currentColor" strokeWidth="1.35" />
+    </svg>
+  );
+}
+
+export function SplitVerticalIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M2 8H14" stroke="currentColor" strokeWidth="1.35" />
+    </svg>
+  );
+}
+
+export function PinIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6 2.5H10L9.5 6.5L11.5 8.5V9.5H4.5V8.5L6.5 6.5L6 2.5ZM8 9.5V13.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
