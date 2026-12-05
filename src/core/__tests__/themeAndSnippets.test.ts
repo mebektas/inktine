@@ -15,6 +15,7 @@ import {
   rgbToHex,
   sanitizeHexColor,
   sanitizeVaultTheme,
+  watchSystemThemePreference,
 } from "../themeEngine";
 
 describe("RGB themeEngine", () => {
@@ -56,11 +57,50 @@ describe("RGB themeEngine", () => {
 
     const darkBlue = computeRgbThemeColorTokens("dark", "#0078d4");
     expect(darkBlue.accent).toBe("rgb(0, 120, 212)");
+    expect(darkBlue.accentMuted).toBe("rgba(0, 120, 212, 0.18)");
+    expect(darkBlue.accentHover).not.toBe(darkBlue.accent);
     expect(darkBlue.textOnAccent).toBe("#ffffff");
 
     // Bright yellow automatically gets dark foreground text for readability.
     const brightYellow = computeRgbThemeColorTokens("dark", "#ffdc3c");
     expect(brightYellow.textOnAccent).toBe("#111315");
+  });
+
+  it("listens to prefers-color-scheme: dark changes and cleans up listener", () => {
+    const listeners: ((event: MediaQueryListEvent) => void)[] = [];
+    const addEventListener = vi.fn(
+      (_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        listeners.push(cb);
+      },
+    );
+    const removeEventListener = vi.fn();
+    const matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener,
+      removeEventListener,
+    });
+
+    vi.stubGlobal("window", { matchMedia });
+    try {
+      const seen: boolean[] = [];
+      const stop = watchSystemThemePreference((prefersDark) => {
+        seen.push(prefersDark);
+      });
+
+      expect(matchMedia).toHaveBeenCalledWith("(prefers-color-scheme: dark)");
+      expect(addEventListener).toHaveBeenCalledTimes(1);
+
+      for (const listener of listeners) {
+        listener({ matches: false } as MediaQueryListEvent);
+        listener({ matches: true } as MediaQueryListEvent);
+      }
+      expect(seen).toEqual([false, true]);
+
+      stop();
+      expect(removeEventListener).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("coalesces rapid slider theme writes in strict order", async () => {
@@ -85,9 +125,11 @@ describe("RGB themeEngine", () => {
     persister.schedule(t1);
     persister.schedule(t2);
     persister.schedule(t3);
+    expect(persister.hasQueued()).toBe(true);
 
     releaseFirst();
     await persister.flush();
+    expect(persister.hasQueued()).toBe(false);
 
     expect(saved).toEqual([t1, t3]);
     expect(onError).not.toHaveBeenCalled();
@@ -127,5 +169,72 @@ describe("SnippetManager & active snippet selection", () => {
     manager.emergencyDisable();
     manager.clear();
     expect(manager.isEmergencyDisabled()).toBe(false);
+  });
+
+  it("removes all injected <style> nodes from document.head on clear and emergencyDisable", () => {
+    interface FakeStyleNode {
+      attrs: Record<string, string>;
+      textContent: string;
+      remove: () => void;
+    }
+
+    const headNodes: FakeStyleNode[] = [];
+    const fakeDocument = {
+      createElement: () => {
+        const node: FakeStyleNode = {
+          attrs: {},
+          textContent: "",
+          remove() {
+            const idx = headNodes.indexOf(node);
+            if (idx !== -1) headNodes.splice(idx, 1);
+          },
+        };
+        return {
+          setAttribute(key: string, value: string) {
+            node.attrs[key] = value;
+          },
+          set textContent(value: string) {
+            node.textContent = value;
+          },
+          get textContent() {
+            return node.textContent;
+          },
+          __node: node,
+        };
+      },
+      head: {
+        appendChild(el: { __node: FakeStyleNode }) {
+          headNodes.push(el.__node);
+        },
+        querySelectorAll() {
+          return [...headNodes];
+        },
+      },
+    };
+
+    vi.stubGlobal("document", fakeDocument);
+    try {
+      const bus = new EventBus<VaultnEvents>();
+      const manager = new SnippetManager(bus);
+
+      manager.apply(sampleSnippets, []);
+      expect(headNodes.map((n) => n.attrs["data-vaultn-snippet"])).toEqual([
+        "a.css",
+        "b.css",
+      ]);
+
+      manager.clear();
+      expect(headNodes).toHaveLength(0);
+
+      manager.apply(sampleSnippets, ["b.css"]);
+      expect(headNodes.map((n) => n.attrs["data-vaultn-snippet"])).toEqual([
+        "a.css",
+      ]);
+
+      manager.emergencyDisable();
+      expect(headNodes).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -30,6 +30,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
     readVaultSettings: vi.fn().mockResolvedValue({
       defaultNoteExtension: "md",
       sortOrder: "foldersFirst",
+      showHiddenFiles: false,
     }),
     writeVaultSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
     readAppSettings: vi.fn().mockResolvedValue({

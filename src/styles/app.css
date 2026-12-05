@@ -68,7 +68,7 @@ body.is-resizing-col * {
 /* Frameless Window Edge & Corner Resize Handles */
 .window-resize-zone {
   position: fixed;
-  z-index: var(--z-modal);
+  z-index: var(--z-overlay);
   user-select: none;
 }
 
@@ -183,6 +183,8 @@ body.is-resizing-col * {
 }
 
 .titlebar-tool-btn {
+  position: relative;
+  z-index: calc(var(--z-overlay) + 1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -232,6 +234,8 @@ body.is-resizing-col * {
 }
 
 .titlebar-zoom-btn {
+  position: relative;
+  z-index: calc(var(--z-overlay) + 1);
   height: 24px;
   padding: 0 7px;
   border-radius: var(--radius);
@@ -252,6 +256,8 @@ body.is-resizing-col * {
 }
 
 .window-ctrl-btn {
+  position: relative;
+  z-index: calc(var(--z-overlay) + 1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -700,11 +706,13 @@ body.is-resizing-col * {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px var(--space-4);
+  height: 28px;
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-xs);
   color: var(--text-secondary);
   gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .editor-breadcrumb {
@@ -728,8 +736,19 @@ body.is-resizing-col * {
 .editor-save-indicator {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 78px;
   gap: 5px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-save-indicator.is-saved {
+  color: var(--success);
+}
+
+.editor-save-indicator.is-error {
+  color: var(--danger);
 }
 
 .editor-textarea {

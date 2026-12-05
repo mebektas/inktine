@@ -1,10 +1,8 @@
-import { modKeyLabel } from "../lib/platform";
 import type { DocumentState, SaveStatus } from "../types/vault";
 
 interface EditorPaneProps {
   doc: DocumentState;
   onChangeContent: (relativePath: string, nextContent: string) => void;
-  onSaveNow: (relativePath: string) => void;
 }
 
 function formatSaveStatus(status: SaveStatus): string {
@@ -16,17 +14,12 @@ function formatSaveStatus(status: SaveStatus): string {
     case "saving":
       return "Saving...";
     case "error":
-      return "Save Error";
+      return "Error";
   }
 }
 
-export function EditorPane({
-  doc,
-  onChangeContent,
-  onSaveNow,
-}: EditorPaneProps) {
-  const mod = modKeyLabel();
-  const dotClass =
+export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
+  const statusClass =
     doc.saveStatus === "saved"
       ? "is-saved"
       : doc.saveStatus === "error"
@@ -49,28 +42,18 @@ export function EditorPane({
         </span>
 
         <div className="editor-header-status">
-          {doc.errorMessage ? (
+          {doc.errorMessage && (
             <span className="editor-header-error" role="alert">
               {doc.errorMessage}
             </span>
-          ) : (
-            <>
-              {doc.saveStatus === "dirty" && (
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() => onSaveNow(doc.relativePath)}
-                  title={`Save (${mod}+S)`}
-                >
-                  Save
-                </button>
-              )}
-              <span className="editor-save-indicator">
-                <span className={`status-dot ${dotClass}`} />
-                <span>{formatSaveStatus(doc.saveStatus)}</span>
-              </span>
-            </>
           )}
+          <span
+            className={`editor-save-indicator ${statusClass}`}
+            title={doc.errorMessage ?? formatSaveStatus(doc.saveStatus)}
+          >
+            <span className={`status-dot ${statusClass}`} />
+            <span>{formatSaveStatus(doc.saveStatus)}</span>
+          </span>
         </div>
       </div>
 

@@ -29,7 +29,6 @@ interface TitleBarProps {
   onToggleSidebar: () => void;
   onToggleRightPanel: () => void;
   onResetZoom: () => void;
-  onBeforeClose: () => Promise<void>;
 }
 
 export function TitleBar({
@@ -43,7 +42,6 @@ export function TitleBar({
   onToggleSidebar,
   onToggleRightPanel,
   onResetZoom,
-  onBeforeClose,
 }: TitleBarProps) {
   const mod = modKeyLabel();
 
@@ -54,13 +52,7 @@ export function TitleBar({
     : "vaultn";
 
   const handleClose = () => {
-    void (async () => {
-      try {
-        await onBeforeClose();
-      } finally {
-        await closeWindow().catch(() => {});
-      }
-    })();
+    void closeWindow().catch(() => {});
   };
 
   const handleToggleMaximize = () => {

@@ -1,3 +1,4 @@
+import { isMacOS } from "../lib/platform";
 import {
   startWindowResizeDragging,
   type WindowResizeDirection,
@@ -20,10 +21,10 @@ const RESIZE_ZONES: { direction: WindowResizeDirection; className: string }[] = 
 
 /**
  * Ultra-thin outer edge and corner strips that invoke Tauri's native
- * `startResizeDragging` so frameless windows resize cleanly from the outer edge.
+ * `startResizeDragging` on Linux/Windows. Disabled on macOS and when maximized.
  */
 export function WindowResizeFrame({ disabled }: WindowResizeFrameProps) {
-  if (disabled) {
+  if (disabled || isMacOS()) {
     return null;
   }
 

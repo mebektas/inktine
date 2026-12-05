@@ -112,6 +112,7 @@ fn collect_tree(
     prefix_segments: &[String],
     depth: usize,
     sort_order: SortOrder,
+    show_hidden_files: bool,
 ) -> Result<Vec<TreeNode>, String> {
     if depth >= MAX_TREE_DEPTH {
         return Ok(Vec::new());
@@ -141,9 +142,14 @@ fn collect_tree(
             continue;
         };
 
+        // Always hide internal `.vaultn` at vault root and atomic temp files at any depth.
         if (depth == 0 && name.eq_ignore_ascii_case(VAULT_META_DIR))
             || name.starts_with(".vaultn-tmp-")
         {
+            continue;
+        }
+
+        if !show_hidden_files && name.starts_with('.') {
             continue;
         }
 
@@ -153,8 +159,14 @@ fn collect_tree(
 
         if file_type.is_dir() {
             // A single unreadable subdirectory should not fail the entire vault tree.
-            let children = collect_tree(&entry.path(), &segments, depth + 1, sort_order)
-                .unwrap_or_default();
+            let children = collect_tree(
+                &entry.path(),
+                &segments,
+                depth + 1,
+                sort_order,
+                show_hidden_files,
+            )
+            .unwrap_or_default();
             nodes.push(TreeNode {
                 name: name.to_owned(),
                 relative_path,
@@ -390,7 +402,13 @@ pub fn list_css_snippets(state: State<'_, AppState>) -> Result<Vec<CssSnippet>, 
 pub fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>, String> {
     let vault_root = require_vault_root(&state)?;
     let vault_settings = load_vault_settings(&vault_root).unwrap_or_default();
-    collect_tree(&vault_root, &[], 0, vault_settings.sort_order)
+    collect_tree(
+        &vault_root,
+        &[],
+        0,
+        vault_settings.sort_order,
+        vault_settings.show_hidden_files,
+    )
 }
 
 #[tauri::command]
@@ -705,7 +723,7 @@ mod tests {
             let _ = fs::remove_dir_all(&outside);
         }
 
-        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst).unwrap();
+        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, false).unwrap();
         assert!(!tree.iter().any(|n| n.name == ".vaultn"));
         assert!(!tree.iter().any(|n| n.name == "sym.md"));
         assert!(tree.iter().any(|n| n.name == "alpha.md"));
@@ -804,7 +822,7 @@ mod tests {
             locked
         };
 
-        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst).unwrap();
+        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, true).unwrap();
         assert!(!tree.iter().any(|n| n.name == ".vaultn"));
         assert!(tree.iter().any(|n| n.name == "visible.md"));
 
@@ -818,6 +836,31 @@ mod tests {
             assert!(tree.iter().any(|n| n.name == "locked"));
             let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_tree_hides_dotfiles_by_default_and_always_hides_vaultn() {
+        let root = make_temp_dir("tree-hidden-files");
+        fs::create_dir_all(root.join(".vaultn")).unwrap();
+        fs::write(root.join(".vaultn/settings.json"), "{}").unwrap();
+        fs::write(root.join(".vaultn-tmp-123"), "tmp").unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(root.join(".env"), "SECRET=1").unwrap();
+        fs::write(root.join("note.md"), "# Note").unwrap();
+
+        let default_tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, false).unwrap();
+        assert_eq!(default_tree.len(), 1);
+        assert_eq!(default_tree[0].name, "note.md");
+
+        let shown_tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, true).unwrap();
+        assert!(!shown_tree.iter().any(|n| n.name == ".vaultn"));
+        assert!(!shown_tree.iter().any(|n| n.name.starts_with(".vaultn-tmp-")));
+        assert!(shown_tree.iter().any(|n| n.name == ".git"));
+        assert!(shown_tree.iter().any(|n| n.name == ".env"));
+        assert!(shown_tree.iter().any(|n| n.name == "note.md"));
 
         let _ = fs::remove_dir_all(&root);
     }

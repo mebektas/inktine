@@ -56,6 +56,37 @@ export async function closeWindow(): Promise<void> {
   await getCurrentWindow().close();
 }
 
+/**
+ * Intercepts native and programmatic close requests, flushes pending work, and
+ * finalizes with `destroy()` so `onCloseRequested` never re-enters recursively.
+ */
+export async function subscribeWindowCloseRequested(
+  onBeforeClose: () => Promise<void>,
+): Promise<() => void> {
+  if (!hasTauriInternals()) {
+    return () => {};
+  }
+  try {
+    const appWindow = getCurrentWindow();
+    let closing = false;
+    const unlisten = await appWindow.onCloseRequested(async (event) => {
+      event.preventDefault();
+      if (closing) {
+        return;
+      }
+      closing = true;
+      try {
+        await onBeforeClose();
+      } finally {
+        await appWindow.destroy().catch(() => {});
+      }
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
 export type WindowResizeDirection =
   | "East"
   | "North"

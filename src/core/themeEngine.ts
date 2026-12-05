@@ -130,7 +130,7 @@ export function computeRgbThemeColorTokens(
     g: mixChannel(rgb.g, target, 0.14),
     b: mixChannel(rgb.b, target, 0.14),
   };
-  const mutedAlpha = effectiveMode === "light" ? 0.14 : 0.2;
+  const mutedAlpha = 0.18;
   const textOnAccent = relativeLuminance(rgb) > 0.42 ? "#111315" : "#ffffff";
 
   return {
@@ -142,20 +142,24 @@ export function computeRgbThemeColorTokens(
   };
 }
 
-export function getSystemPrefersLight(): boolean {
+export function getSystemPrefersDark(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
+    return true;
   }
-  return window.matchMedia("(prefers-color-scheme: light)").matches;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+export function getSystemPrefersLight(): boolean {
+  return !getSystemPrefersDark();
 }
 
 export function watchSystemThemePreference(
-  onChange: (prefersLight: boolean) => void,
+  onChange: (prefersDark: boolean) => void,
 ): () => void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return () => {};
   }
-  const media = window.matchMedia("(prefers-color-scheme: light)");
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
   const listener = (event: MediaQueryListEvent) => {
     onChange(event.matches);
   };
@@ -200,6 +204,7 @@ export function applyVaultThemeToDocument(
 
 export interface AsyncPersister<T> {
   schedule: (value: T) => void;
+  hasQueued: () => boolean;
   flush: () => Promise<void>;
 }
 
@@ -238,6 +243,9 @@ export function createAsyncPersister<T>(
           this.schedule(queued);
         }
       });
+    },
+    hasQueued(): boolean {
+      return queued !== null;
     },
     async flush(): Promise<void> {
       while (inFlight !== null) {

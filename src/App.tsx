@@ -51,6 +51,7 @@ import {
 import { isMacOS } from "./lib/platform";
 import {
   isWindowMaximized,
+  subscribeWindowCloseRequested,
   subscribeWindowMaximized,
 } from "./lib/windowControls";
 import {
@@ -74,6 +75,7 @@ import type {
 const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   defaultNoteExtension: "md",
   sortOrder: "foldersFirst",
+  showHiddenFiles: false,
 };
 
 function formatError(err: unknown): string {
@@ -155,6 +157,9 @@ export default function App() {
   const [windowMaximized, setWindowMaximized] = useState<boolean>(false);
 
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+
+  const vaultRef = useRef<VaultInfo | null>(vault);
+  vaultRef.current = vault;
 
   const appSettingsRef = useRef<AppSettings>(appSettings);
   appSettingsRef.current = appSettings;
@@ -271,9 +276,7 @@ export default function App() {
   const handleUpdateVaultSettings = useCallback(
     async (next: VaultSettings) => {
       try {
-        const saved = await core.vaultService.writeVaultSettings(next);
-        setVaultSettings(saved);
-        await core.vaultService.refreshTree();
+        await core.vaultService.writeVaultSettings(next);
       } catch (err) {
         setSidebarError(formatError(err));
       }
@@ -294,7 +297,21 @@ export default function App() {
 
   const handleEmergencyDisableSnippets = useCallback(() => {
     core.snippetManager.emergencyDisable();
-  }, [core.snippetManager]);
+    if (!vaultRef.current) {
+      return;
+    }
+    const allSnippetNames = snippetsRef.current.map((s) => s.name);
+    const nextTheme = sanitizeVaultTheme({
+      ...vaultThemeRef.current,
+      disabledSnippets: [
+        ...vaultThemeRef.current.disabledSnippets,
+        ...allSnippetNames,
+      ],
+    });
+    vaultThemeRef.current = nextTheme;
+    setVaultTheme(nextTheme);
+    core.themePersister.schedule(nextTheme);
+  }, [core.snippetManager, core.themePersister]);
 
   const handleReenableSnippets = useCallback(() => {
     core.snippetManager.resetEmergencyDisable();
@@ -370,14 +387,18 @@ export default function App() {
 
   useEffect(() => {
     applyVaultThemeToDocument(vaultThemeRef.current);
-    return watchSystemThemePreference((prefersLight) => {
-      applyVaultThemeToDocument(vaultThemeRef.current, prefersLight);
+    if (vaultTheme.mode !== "system") {
+      return;
+    }
+    return watchSystemThemePreference((prefersDark) => {
+      applyVaultThemeToDocument(vaultThemeRef.current, !prefersDark);
     });
-  }, []);
+  }, [vaultTheme.mode]);
 
   useEffect(() => {
     let active = true;
-    let unlisten: (() => void) | null = null;
+    let unlistenResize: (() => void) | null = null;
+    let unlistenClose: (() => void) | null = null;
 
     void isWindowMaximized().then((value) => {
       if (active) {
@@ -391,7 +412,15 @@ export default function App() {
       }
     }).then((fn) => {
       if (active) {
-        unlisten = fn;
+        unlistenResize = fn;
+      } else {
+        fn();
+      }
+    });
+
+    void subscribeWindowCloseRequested(handleBeforeClose).then((fn) => {
+      if (active) {
+        unlistenClose = fn;
       } else {
         fn();
       }
@@ -399,9 +428,10 @@ export default function App() {
 
     return () => {
       active = false;
-      unlisten?.();
+      unlistenResize?.();
+      unlistenClose?.();
     };
-  }, []);
+  }, [handleBeforeClose]);
 
   useEffect(() => {
     core.documentStore.connect();
@@ -443,6 +473,58 @@ export default function App() {
       }),
       core.eventBus.on("snippets:emergency-disabled", () => {
         setSnippetsEmergencyDisabled(true);
+      }),
+      core.eventBus.on("settings:app-changed", ({ settings }) => {
+        // Ignore stale completions while a newer local update is already queued.
+        if (core.settingsPersister.hasQueued()) {
+          return;
+        }
+        const cur = appSettingsRef.current;
+        if (
+          cur.zoomLevel === settings.zoomLevel &&
+          cur.swapSidebars === settings.swapSidebars &&
+          cur.sidebarOpen === settings.sidebarOpen &&
+          cur.rightPanelOpen === settings.rightPanelOpen &&
+          cur.leftSidebarWidth === settings.leftSidebarWidth &&
+          cur.rightPanelWidth === settings.rightPanelWidth
+        ) {
+          return;
+        }
+        const zoomChanged = cur.zoomLevel !== settings.zoomLevel;
+        appSettingsRef.current = settings;
+        setAppSettings(settings);
+        applyAllPanelWidthCssVars(settings);
+        if (zoomChanged) {
+          void vaultFs.setWindowZoom(settings.zoomLevel).catch(() => {});
+        }
+      }),
+      core.eventBus.on("settings:vault-changed", ({ settings }) => {
+        setVaultSettings(settings);
+        void core.vaultService.refreshTree().catch((err) => {
+          setSidebarError(formatError(err));
+        });
+      }),
+      core.eventBus.on("theme:changed", ({ theme }) => {
+        // Ignore stale completions while a newer slider/theme update is queued.
+        if (core.themePersister.hasQueued()) {
+          return;
+        }
+        const next = sanitizeVaultTheme(theme);
+        const cur = vaultThemeRef.current;
+        if (
+          cur.mode === next.mode &&
+          cur.useCustomAccent === next.useCustomAccent &&
+          cur.accentColor === next.accentColor &&
+          cur.editorFontSize === next.editorFontSize &&
+          cur.disabledSnippets.length === next.disabledSnippets.length &&
+          cur.disabledSnippets.every((name, idx) => name === next.disabledSnippets[idx])
+        ) {
+          return;
+        }
+        vaultThemeRef.current = next;
+        setVaultTheme(next);
+        applyVaultThemeToDocument(next);
+        core.snippetManager.apply(snippetsRef.current, next.disabledSnippets);
       }),
       core.eventBus.on("tree:refreshed", ({ tree: nextTree }) => {
         setTree(nextTree);
@@ -843,9 +925,6 @@ export default function App() {
     onChangeContent: (relativePath, nextContent) => {
       core.documentStore.updateContent(relativePath, nextContent);
     },
-    onSaveNow: (relativePath) => {
-      void core.documentStore.saveNow(relativePath);
-    },
     settingsProps: {
       vault,
       appSettings,
@@ -1026,7 +1105,6 @@ export default function App() {
         onToggleSidebar={handleToggleSidebar}
         onToggleRightPanel={handleToggleRightPanel}
         onResetZoom={() => handleAdjustZoom("reset")}
-        onBeforeClose={handleBeforeClose}
       />
 
       <div

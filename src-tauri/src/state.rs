@@ -209,11 +209,12 @@ pub enum SortOrder {
     Alphabetical,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VaultSettings {
     pub default_note_extension: String,
     pub sort_order: SortOrder,
+    pub show_hidden_files: bool,
 }
 
 impl Default for VaultSettings {
@@ -221,6 +222,7 @@ impl Default for VaultSettings {
         Self {
             default_note_extension: String::from("md"),
             sort_order: SortOrder::FoldersFirst,
+            show_hidden_files: false,
         }
     }
 }

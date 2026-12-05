@@ -16,6 +16,7 @@ export type SortOrder = "foldersFirst" | "alphabetical";
 export interface VaultSettings {
   defaultNoteExtension: string;
   sortOrder: SortOrder;
+  showHiddenFiles: boolean;
 }
 
 /** Global settings (`app_config_dir/settings.json`). The vault path never crosses IPC. */

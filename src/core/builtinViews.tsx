@@ -16,7 +16,6 @@ export interface MainViewHost {
   onOpenVault: () => void;
   onNewNote: () => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
-  onSaveNow: (relativePath: string) => void;
   settingsProps: SettingsViewProps;
 }
 
@@ -79,7 +78,6 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         <EditorPane
           doc={doc}
           onChangeContent={host.onChangeContent}
-          onSaveNow={host.onSaveNow}
         />
       );
     },

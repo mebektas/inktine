@@ -273,10 +273,10 @@ export function SettingsView({
                 <div className="settings-row">
                   <div className="settings-row-info">
                     <label htmlFor="custom-theme-color-switch" className="settings-row-label">
-                      Custom Theme Color
+                      Theme Accent Color
                     </label>
                     <span className="settings-row-hint">
-                      Override the default highlight color for buttons, active tabs, and focus outlines.
+                      Override the default accent color for buttons, active tabs, and focus outlines.
                     </span>
                   </div>
                   <div className="settings-control">
@@ -301,7 +301,7 @@ export function SettingsView({
                   <div className="settings-row settings-row-rgb">
                     <div className="settings-row-info">
                       <label htmlFor="theme-color-picker" className="settings-row-label">
-                        Theme Color (RGB)
+                        Accent Color (RGB)
                       </label>
                       <span className="settings-row-hint">
                         Pick a color or fine-tune Red, Green, and Blue channels (0 to 255).
@@ -425,7 +425,7 @@ export function SettingsView({
                   CSS Snippets
                 </h2>
                 <p className="settings-panel-desc">
-                  Place <code>.css</code> files inside <code>.vaultn/snippets/</code>. Shortcut to emergency-disable all: <kbd className="kbd">{mod}+Shift+Alt+C</kbd>.
+                  Place <code>.css</code> files inside <code>.vaultn/snippets/</code>. Quick disable shortcut: <kbd className="kbd">{mod}+Shift+Alt+C</kbd>.
                 </p>
               </div>
               {vault && (
@@ -440,11 +440,11 @@ export function SettingsView({
                   </button>
                   <button
                     type="button"
-                    className="btn btn-danger"
+                    className="btn"
                     disabled={snippetsEmergencyDisabled || snippets.length === 0}
                     onClick={onEmergencyDisableSnippets}
                   >
-                    Emergency Disable All
+                    Disable All
                   </button>
                 </div>
               )}
@@ -453,7 +453,7 @@ export function SettingsView({
             {snippetsEmergencyDisabled && (
               <div className="settings-banner settings-banner-warning" role="alert">
                 <span>
-                  All CSS snippets are currently suspended by Emergency Disable.
+                  All CSS snippets are currently disabled.
                 </span>
                 <button
                   type="button"
@@ -712,6 +712,30 @@ export function SettingsView({
                     <option value="foldersFirst">Folders First</option>
                     <option value="alphabetical">Alphabetical</option>
                   </select>
+                </div>
+
+                <div className="settings-row">
+                  <div className="settings-row-info">
+                    <label htmlFor="show-hidden-files-switch" className="settings-row-label">
+                      Show Hidden Files
+                    </label>
+                    <span className="settings-row-hint">
+                      Show dotfiles and hidden folders in Explorer. The internal <code>.vaultn</code> directory always stays hidden.
+                    </span>
+                  </div>
+                  <button
+                    id="show-hidden-files-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked={vaultSettings.showHiddenFiles}
+                    className="settings-switch"
+                    onClick={() => {
+                      void onUpdateVaultSettings({
+                        ...vaultSettings,
+                        showHiddenFiles: !vaultSettings.showHiddenFiles,
+                      });
+                    }}
+                  />
                 </div>
               </div>
             )}
