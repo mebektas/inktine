@@ -5,6 +5,7 @@ import type {
   KeybindingsMap,
   TreeNode,
   VaultInfo,
+  VaultLayout,
   VaultSettings,
   VaultTheme,
 } from "../types/vault";
@@ -85,6 +86,14 @@ export const vaultFs = {
 
   writeVaultTheme(theme: VaultTheme): Promise<VaultTheme> {
     return invoke<VaultTheme>("write_vault_theme", { theme });
+  },
+
+  readVaultLayout(): Promise<VaultLayout> {
+    return invoke<VaultLayout>("read_vault_layout");
+  },
+
+  writeVaultLayout(layout: VaultLayout): Promise<VaultLayout> {
+    return invoke<VaultLayout>("write_vault_layout", { layout });
   },
 
   listCssSnippets(): Promise<CssSnippet[]> {

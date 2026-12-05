@@ -1,5 +1,5 @@
 import { EditorPane } from "../components/EditorPane";
-import type { PendingCreate } from "../components/FileTree";
+import type { OpenFileOptions, PendingCreate } from "../components/FileTree";
 import { FileIcon, FolderIcon, SettingsIcon, VaultIcon } from "../components/Icons";
 import { RightPanel } from "../components/RightPanel";
 import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
@@ -37,7 +37,7 @@ export interface SidebarViewHost {
   onCancelCreate: () => void;
   onToggleFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
-  onOpenFile: (filePath: string) => void;
+  onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
   onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
   onDeleteEntry: (relativePath: string) => Promise<void>;
 }

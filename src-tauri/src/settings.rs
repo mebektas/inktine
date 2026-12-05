@@ -8,12 +8,15 @@ use crate::security::{
     atomic_write_file, read_bounded_utf8, resolve_vault_meta_file, MAX_SETTINGS_BYTES,
     VAULT_META_DIR,
 };
-use crate::state::{sanitize_keybindings, AppSettings, KeybindingsMap, VaultSettings, VaultTheme};
+use crate::state::{
+    sanitize_keybindings, AppSettings, KeybindingsMap, VaultLayout, VaultSettings, VaultTheme,
+};
 
 const APP_SETTINGS_FILE: &str = "settings.json";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 const VAULT_SETTINGS_FILE: &str = "settings.json";
 const VAULT_THEME_FILE: &str = "theme.json";
+const VAULT_LAYOUT_FILE: &str = "layout.json";
 
 fn app_config_file(app: &AppHandle, file_name: &str) -> Result<PathBuf, String> {
     let config_dir = app
@@ -135,6 +138,27 @@ pub fn save_vault_theme(vault_root: &Path, theme: &VaultTheme) -> Result<VaultTh
     Ok(sanitized)
 }
 
+/// Load `.vaultn/layout.json`. Missing or malformed JSON safely falls back to the default layout,
+/// while symlinked `.vaultn` or `layout.json` entries are still rejected.
+pub fn load_vault_layout(vault_root: &Path) -> Result<VaultLayout, String> {
+    let path = resolve_vault_meta_file(vault_root, VAULT_LAYOUT_FILE)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
+            let parsed = serde_json::from_str::<VaultLayout>(&raw).unwrap_or_default();
+            Ok(parsed.sanitized())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(VaultLayout::default()),
+        Err(err) => Err(format!("Failed to inspect {VAULT_LAYOUT_FILE}: {err}")),
+    }
+}
+
+pub fn save_vault_layout(vault_root: &Path, layout: &VaultLayout) -> Result<VaultLayout, String> {
+    let sanitized = layout.clone().sanitized();
+    write_vault_json(vault_root, VAULT_LAYOUT_FILE, &sanitized)?;
+    Ok(sanitized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +274,72 @@ mod tests {
         assert_eq!(load_app_settings_from(&path).unwrap(), AppSettings::default());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vault_layout_round_trips_and_recovers_from_malformed_json() {
+        use crate::state::{PersistedLayoutNode, PersistedPaneTab, SplitDirection};
+
+        let root = make_temp_dir("layout");
+        assert_eq!(load_vault_layout(&root).unwrap(), VaultLayout::default());
+
+        let layout = VaultLayout {
+            version: 1,
+            focused_pane_id: String::from("pane-2"),
+            root: PersistedLayoutNode::Split {
+                id: String::from("split-1"),
+                direction: SplitDirection::Horizontal,
+                sizes: vec![1.0, 2.0],
+                children: vec![
+                    PersistedLayoutNode::Leaf {
+                        id: String::from("pane-1"),
+                        tabs: vec![PersistedPaneTab {
+                            id: String::from("t1"),
+                            view_type: String::from("markdown"),
+                            resource_id: String::from("a.md"),
+                            title: String::from("a.md"),
+                            pinned: true,
+                        }],
+                        active_tab_id: Some(String::from("t1")),
+                    },
+                    PersistedLayoutNode::Leaf {
+                        id: String::from("pane-2"),
+                        tabs: vec![PersistedPaneTab {
+                            id: String::from("t2"),
+                            view_type: String::from("markdown"),
+                            resource_id: String::from("b.md"),
+                            title: String::from("b.md"),
+                            pinned: false,
+                        }],
+                        active_tab_id: Some(String::from("t2")),
+                    },
+                ],
+            },
+        };
+
+        let saved = save_vault_layout(&root, &layout).unwrap();
+        let loaded = load_vault_layout(&root).unwrap();
+        assert_eq!(loaded, saved);
+        assert!(root.join(VAULT_META_DIR).join(VAULT_LAYOUT_FILE).is_file());
+
+        fs::write(root.join(VAULT_META_DIR).join(VAULT_LAYOUT_FILE), "{ broken").unwrap();
+        assert_eq!(load_vault_layout(&root).unwrap(), VaultLayout::default());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_layout_refuses_symlinked_meta_dir() {
+        let root = make_temp_dir("layout-symlink");
+        let outside = make_temp_dir("layout-outside");
+        std::os::unix::fs::symlink(&outside, root.join(VAULT_META_DIR)).unwrap();
+
+        assert!(save_vault_layout(&root, &VaultLayout::default()).is_err());
+        assert!(load_vault_layout(&root).is_err());
+        assert!(!outside.join(VAULT_LAYOUT_FILE).exists());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

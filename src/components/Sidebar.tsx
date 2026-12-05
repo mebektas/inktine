@@ -1,6 +1,10 @@
 import { modKeyLabel } from "../lib/platform";
 import type { TreeNode, VaultInfo } from "../types/vault";
-import { FileTree, type PendingCreate } from "./FileTree";
+import {
+  FileTree,
+  type OpenFileOptions,
+  type PendingCreate,
+} from "./FileTree";
 import {
   CloseIcon,
   NewFileIcon,
@@ -28,7 +32,7 @@ interface SidebarProps {
   onCancelCreate: () => void;
   onToggleFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
-  onOpenFile: (filePath: string) => void;
+  onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
   onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
   onDeleteEntry: (relativePath: string) => Promise<void>;
 }

@@ -30,6 +30,8 @@ pub fn run() {
             commands::write_keybindings,
             commands::read_vault_theme,
             commands::write_vault_theme,
+            commands::read_vault_layout,
+            commands::write_vault_layout,
             commands::list_css_snippets,
         ])
         .run(tauri::generate_context!())

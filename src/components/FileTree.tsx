@@ -15,6 +15,10 @@ export interface PendingCreate {
   parentPath: string | null;
 }
 
+export interface OpenFileOptions {
+  openInNewTab?: boolean;
+}
+
 interface FileTreeProps {
   nodes: TreeNode[];
   activeFilePath: string | null;
@@ -23,7 +27,7 @@ interface FileTreeProps {
   pendingCreate: PendingCreate | null;
   onToggleFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
-  onOpenFile: (filePath: string) => void;
+  onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
   onSubmitCreate: (name: string) => void;
   onCancelCreate: () => void;
   onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
@@ -149,7 +153,7 @@ interface TreeBranchProps {
   confirmDeletePath: string | null;
   onToggleFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
-  onOpenFile: (filePath: string) => void;
+  onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
   onSubmitCreate: (name: string) => void;
   onCancelCreate: () => void;
   onStartRename: (relativePath: string) => void;
@@ -227,12 +231,20 @@ function TreeBranch({
                 aria-expanded={isFolder ? isExpanded : undefined}
                 aria-selected={isActiveFile || isSelectedFolder}
                 tabIndex={0}
-                onClick={() => {
+                onClick={(e) => {
                   if (isFolder) {
                     onSelectFolder(node.relativePath);
                     onToggleFolder(node.relativePath);
                   } else {
-                    onOpenFile(node.relativePath);
+                    onOpenFile(node.relativePath, {
+                      openInNewTab: e.ctrlKey || e.metaKey,
+                    });
+                  }
+                }}
+                onMouseDown={(e) => {
+                  if (!isFolder && e.button === 1) {
+                    e.preventDefault();
+                    onOpenFile(node.relativePath, { openInNewTab: true });
                   }
                 }}
                 onKeyDown={(e) => {
@@ -242,7 +254,9 @@ function TreeBranch({
                       onSelectFolder(node.relativePath);
                       onToggleFolder(node.relativePath);
                     } else {
-                      onOpenFile(node.relativePath);
+                      onOpenFile(node.relativePath, {
+                        openInNewTab: e.ctrlKey || e.metaKey,
+                      });
                     }
                   } else if (e.key === "F2") {
                     e.preventDefault();
@@ -269,6 +283,7 @@ function TreeBranch({
                 <span
                   className="tree-row-actions"
                   onClick={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"

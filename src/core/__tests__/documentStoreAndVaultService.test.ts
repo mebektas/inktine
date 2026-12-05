@@ -53,6 +53,12 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       disabledSnippets: [],
     }),
     writeVaultTheme: vi.fn().mockImplementation((t) => Promise.resolve(t)),
+    readVaultLayout: vi.fn().mockResolvedValue({
+      version: 1,
+      root: { kind: "leaf", id: "pane-1", tabs: [], activeTabId: null },
+      focusedPaneId: "pane-1",
+    }),
+    writeVaultLayout: vi.fn().mockImplementation((l) => Promise.resolve(l)),
     listCssSnippets: vi.fn().mockResolvedValue([]),
     ...overrides,
   };

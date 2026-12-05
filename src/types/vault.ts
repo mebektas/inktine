@@ -63,3 +63,35 @@ export interface DocumentState {
 }
 
 export type BuiltinViewType = "welcome" | "markdown" | "settings";
+
+export type PersistedSplitDirection = "horizontal" | "vertical";
+
+export interface PersistedPaneTab {
+  id: string;
+  viewType: string;
+  resourceId: string;
+  title: string;
+  pinned?: boolean;
+}
+
+export type PersistedLayoutNode =
+  | {
+      kind: "leaf";
+      id: string;
+      tabs: PersistedPaneTab[];
+      activeTabId: string | null;
+    }
+  | {
+      kind: "split";
+      id: string;
+      direction: PersistedSplitDirection;
+      sizes: number[];
+      children: PersistedLayoutNode[];
+    };
+
+/** Per-vault split layout stored in `.vaultn/layout.json`. */
+export interface VaultLayout {
+  version: number;
+  root: PersistedLayoutNode;
+  focusedPaneId: string;
+}

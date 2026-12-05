@@ -3,6 +3,12 @@ import {
   isSameOrDescendantPath,
   remapRenamedPath,
 } from "../lib/relativePath";
+import type {
+  PersistedLayoutNode,
+  PersistedPaneTab,
+  TreeNode,
+  VaultLayout,
+} from "../types/vault";
 
 export type SplitDirection = "horizontal" | "vertical";
 
@@ -40,6 +46,11 @@ export type LayoutFileEvent =
 export interface OpenTabOptions {
   /** View types restricted to a single instance across the entire layout tree. */
   singletonViewTypes?: readonly string[];
+  /**
+   * - `"new-tab"` (default): appends a new tab to the pane.
+   * - `"replace"`: replaces the pane's active unpinned non-singleton tab in place.
+   */
+  mode?: "new-tab" | "replace";
 }
 
 export const MIN_PANE_RATIO = 0.12;
@@ -632,6 +643,30 @@ export function openTabInPane(
       };
     }
 
+    if (options.mode === "replace" && leaf.activeTabId !== null) {
+      const activeIdx = leaf.tabs.findIndex(
+        (item) => item.id === leaf.activeTabId,
+      );
+      const activeTab = activeIdx !== -1 ? leaf.tabs[activeIdx] : null;
+      if (
+        activeTab &&
+        !activeTab.pinned &&
+        !singletonTypes.includes(activeTab.viewType)
+      ) {
+        const replaced = leaf.tabs.map((item, idx) =>
+          idx === activeIdx ? tab : item,
+        );
+        const nextTabs = normalizeTabOrder(replaced);
+        const nextHistory = reconcileHistory(leaf.history, nextTabs, tab.id);
+        return {
+          ...leaf,
+          tabs: nextTabs,
+          activeTabId: tab.id,
+          ...nextHistory,
+        };
+      }
+    }
+
     const baseTabs =
       tab.viewType !== "welcome"
         ? leaf.tabs.filter((item) => item.viewType !== "welcome" || item.pinned)
@@ -1025,5 +1060,235 @@ export function syncTreeWithFileEvents(
     activeTabId: null,
     history: [],
     historyIndex: -1,
+  };
+}
+
+export function canGoBackInPane(leaf: LayoutLeaf): boolean {
+  return leaf.historyIndex > 0 && leaf.history.length > 1;
+}
+
+export function canGoForwardInPane(leaf: LayoutLeaf): boolean {
+  return leaf.historyIndex >= 0 && leaf.historyIndex < leaf.history.length - 1;
+}
+
+export function navigatePaneHistory(
+  root: LayoutNode,
+  paneId: string,
+  delta: -1 | 1,
+): LayoutNode {
+  return updateLeafById(root, paneId, (leaf) => {
+    const nextIndex = leaf.historyIndex + delta;
+    if (nextIndex < 0 || nextIndex >= leaf.history.length) {
+      return leaf;
+    }
+    const targetTabId = leaf.history[nextIndex];
+    if (!leaf.tabs.some((tab) => tab.id === targetTabId)) {
+      return leaf;
+    }
+    return {
+      ...leaf,
+      activeTabId: targetTabId,
+      historyIndex: nextIndex,
+    };
+  });
+}
+
+export function collectTreeFilePaths(nodes: readonly TreeNode[]): Set<string> {
+  const paths = new Set<string>();
+  const walk = (items: readonly TreeNode[]) => {
+    for (const item of items) {
+      if (item.kind === "file") {
+        paths.add(item.relativePath);
+      } else if (item.children) {
+        walk(item.children);
+      }
+    }
+  };
+  walk(nodes);
+  return paths;
+}
+
+function serializeLayoutNode(node: LayoutNode): PersistedLayoutNode {
+  if (node.kind === "leaf") {
+    const tabs: PersistedPaneTab[] = node.tabs.map((tab) => ({
+      id: tab.id,
+      viewType: tab.viewType,
+      resourceId: tab.resourceId,
+      title: tab.title,
+      ...(tab.pinned ? { pinned: true } : {}),
+    }));
+    return {
+      kind: "leaf",
+      id: node.id,
+      tabs,
+      activeTabId: node.activeTabId,
+    };
+  }
+  return {
+    kind: "split",
+    id: node.id,
+    direction: node.direction,
+    sizes: normalizeSizes(node.sizes),
+    children: node.children.map(serializeLayoutNode),
+  };
+}
+
+export function serializeLayout(
+  root: LayoutNode,
+  focusedPaneId: string,
+): VaultLayout {
+  return {
+    version: 1,
+    root: serializeLayoutNode(root),
+    focusedPaneId: resolveFocusedPaneId(root, focusedPaneId),
+  };
+}
+
+export function findMaxTabSequence(root: LayoutNode): number {
+  let maxSeq = 0;
+  for (const leaf of listLeaves(root)) {
+    for (const tab of leaf.tabs) {
+      const lastColon = tab.id.lastIndexOf(":");
+      if (lastColon !== -1) {
+        const parsed = Number.parseInt(tab.id.slice(lastColon + 1), 10);
+        if (Number.isFinite(parsed) && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+  }
+  return maxSeq;
+}
+
+export function restoreLayout(
+  saved: VaultLayout,
+  existingFilePaths: ReadonlySet<string>,
+  isFileBacked: (viewType: string) => boolean = defaultIsFileBacked,
+  singletonViewTypes: readonly string[] = DEFAULT_SINGLETON_VIEW_TYPES,
+): { root: LayoutNode; focusedPaneId: string } {
+  const seenSingletons = new Set<string>();
+  const seenNodeIds = new Set<string>();
+  const collapsedLeafIds = new Set<string>();
+  let paneSeq = 0;
+  let splitSeq = 0;
+
+  const allocUniqueNodeId = (raw: string, prefix: "pane" | "split"): string => {
+    const trimmed = raw.trim();
+    if (trimmed && !seenNodeIds.has(trimmed)) {
+      seenNodeIds.add(trimmed);
+      return trimmed;
+    }
+    while (true) {
+      if (prefix === "pane") {
+        paneSeq += 1;
+        const candidate = `pane-${paneSeq}`;
+        if (!seenNodeIds.has(candidate)) {
+          seenNodeIds.add(candidate);
+          return candidate;
+        }
+      } else {
+        splitSeq += 1;
+        const candidate = `split-${splitSeq}`;
+        if (!seenNodeIds.has(candidate)) {
+          seenNodeIds.add(candidate);
+          return candidate;
+        }
+      }
+    }
+  };
+
+  const hydrate = (node: PersistedLayoutNode): LayoutNode => {
+    if (node.kind === "leaf") {
+      const cleanId = allocUniqueNodeId(node.id, "pane");
+      const keptTabs: PaneTab[] = [];
+      for (const raw of node.tabs) {
+        if (isFileBacked(raw.viewType) && !existingFilePaths.has(raw.resourceId)) {
+          continue;
+        }
+        if (singletonViewTypes.includes(raw.viewType)) {
+          if (seenSingletons.has(raw.viewType)) {
+            continue;
+          }
+          seenSingletons.add(raw.viewType);
+        }
+        const dup = keptTabs.some(
+          (existing) =>
+            existing.id === raw.id ||
+            (existing.viewType === raw.viewType &&
+              existing.resourceId === raw.resourceId),
+        );
+        if (dup) {
+          continue;
+        }
+        keptTabs.push({
+          id: raw.id,
+          viewType: raw.viewType,
+          resourceId: raw.resourceId,
+          title: isFileBacked(raw.viewType)
+            ? baseNameFromRelativePath(raw.resourceId)
+            : raw.title,
+          ...(raw.pinned ? { pinned: true } : {}),
+        });
+      }
+
+      const normalizedTabs = normalizeTabOrder(keptTabs);
+      if (normalizedTabs.length === 0) {
+        collapsedLeafIds.add(cleanId);
+        return {
+          kind: "leaf",
+          id: cleanId,
+          tabs: [],
+          activeTabId: null,
+          history: [],
+          historyIndex: -1,
+        };
+      }
+
+      const activeTabId =
+        node.activeTabId &&
+        normalizedTabs.some((tab) => tab.id === node.activeTabId)
+          ? node.activeTabId
+          : normalizedTabs[0].id;
+
+      return {
+        kind: "leaf",
+        id: cleanId,
+        tabs: normalizedTabs,
+        activeTabId,
+        history: [activeTabId],
+        historyIndex: 0,
+      };
+    }
+
+    const hydratedChildren = node.children.map(hydrate);
+    if (hydratedChildren.length === 0) {
+      const fallbackId = allocUniqueNodeId("", "pane");
+      collapsedLeafIds.add(fallbackId);
+      return {
+        kind: "leaf",
+        id: fallbackId,
+        tabs: [],
+        activeTabId: null,
+        history: [],
+        historyIndex: -1,
+      };
+    }
+    return flattenAndNormalizeSplit(
+      allocUniqueNodeId(node.id, "split"),
+      node.direction,
+      hydratedChildren,
+      node.sizes,
+    );
+  };
+
+  let root = hydrate(saved.root);
+  if (root.kind === "split" && collapsedLeafIds.size > 0) {
+    const pruned = pruneCollapsedLeaves(root, collapsedLeafIds);
+    root = pruned ?? createInitialLayout();
+  }
+
+  return {
+    root,
+    focusedPaneId: resolveFocusedPaneId(root, saved.focusedPaneId),
   };
 }

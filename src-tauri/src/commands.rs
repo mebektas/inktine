@@ -11,12 +11,12 @@ use crate::security::{
     resolve_existing_path, resolve_new_path, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
-    load_app_settings, load_keybindings, load_vault_settings, load_vault_theme, save_app_settings,
-    save_keybindings, save_vault_settings, save_vault_theme,
+    load_app_settings, load_keybindings, load_vault_layout, load_vault_settings, load_vault_theme,
+    save_app_settings, save_keybindings, save_vault_layout, save_vault_settings, save_vault_theme,
 };
 use crate::state::{
     sanitize_zoom, AppSettings, AppState, CssSnippet, KeybindingsMap, NodeKind, SortOrder,
-    TreeNode, VaultInfo, VaultSettings, VaultTheme,
+    TreeNode, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
 };
 
 fn vault_name_from_path(path: &Path) -> String {
@@ -390,6 +390,21 @@ pub fn write_vault_theme(
 ) -> Result<VaultTheme, String> {
     let vault_root = require_vault_root(&state)?;
     save_vault_theme(&vault_root, &theme)
+}
+
+#[tauri::command]
+pub fn read_vault_layout(state: State<'_, AppState>) -> Result<VaultLayout, String> {
+    let vault_root = require_vault_root(&state)?;
+    load_vault_layout(&vault_root)
+}
+
+#[tauri::command]
+pub fn write_vault_layout(
+    state: State<'_, AppState>,
+    layout: VaultLayout,
+) -> Result<VaultLayout, String> {
+    let vault_root = require_vault_root(&state)?;
+    save_vault_layout(&vault_root, &layout)
 }
 
 #[tauri::command]

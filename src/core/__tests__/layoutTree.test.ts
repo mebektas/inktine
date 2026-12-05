@@ -1,20 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
   MIN_PANE_RATIO,
+  canGoBackInPane,
+  canGoForwardInPane,
   closeAllTabs,
   closeOtherTabs,
   closePane,
   closeTabInPane,
   closeTabsToRight,
+  collectTreeFilePaths,
   createInitialLayout,
   findLeaf,
+  findMaxTabSequence,
   findNextLeafId,
   findSplit,
   isResourceReferencedInTree,
   moveTab,
+  navigatePaneHistory,
   openTabInPane,
   resizeSplitDivider,
   resolveFocusedPaneId,
+  restoreLayout,
+  selectTabInPane,
+  serializeLayout,
   splitPane,
   syncTreeWithFileEvents,
   togglePinTab,
@@ -368,5 +376,161 @@ describe("layoutTree (Obsidian N-ary Layout Tree)", () => {
     expect(leaf?.activeTabId).toBe("t1");
     expect(leaf?.history).toEqual(["t1"]);
     expect(leaf?.historyIndex).toBe(0);
+  });
+
+  it("navigates pane history back and forward cleanly", () => {
+    let tree: LayoutNode = createInitialLayout([mdTab("t1", "a.md")]);
+    tree = openTabInPane(tree, "pane-1", mdTab("t2", "b.md"));
+    tree = openTabInPane(tree, "pane-1", mdTab("t3", "c.md"));
+
+    expect(canGoBackInPane(findLeaf(tree, "pane-1")!)).toBe(true);
+    expect(canGoForwardInPane(findLeaf(tree, "pane-1")!)).toBe(false);
+
+    tree = navigatePaneHistory(tree, "pane-1", -1);
+    expect(findLeaf(tree, "pane-1")?.activeTabId).toBe("t2");
+    expect(canGoForwardInPane(findLeaf(tree, "pane-1")!)).toBe(true);
+
+    tree = navigatePaneHistory(tree, "pane-1", -1);
+    expect(findLeaf(tree, "pane-1")?.activeTabId).toBe("t1");
+    expect(canGoBackInPane(findLeaf(tree, "pane-1")!)).toBe(false);
+
+    tree = navigatePaneHistory(tree, "pane-1", 1);
+    expect(findLeaf(tree, "pane-1")?.activeTabId).toBe("t2");
+
+    // Selecting a new tab truncates forward history.
+    tree = selectTabInPane(tree, "pane-1", "t1");
+    expect(canGoForwardInPane(findLeaf(tree, "pane-1")!)).toBe(false);
+  });
+
+  it("serializes and restores N-ary layout while pruning missing files and collapsing emptied panes", () => {
+    let tree: LayoutNode = createInitialLayout([
+      mdTab("t1", "keep.md", true),
+      mdTab("t2", "deleted.md"),
+    ]);
+    tree = splitPane(tree, "pane-1", "horizontal", mdTab("t3", "gone.md"));
+    tree = splitPane(tree, "pane-2", "horizontal", mdTab("t4", "notes/live.md"));
+
+    const persisted = serializeLayout(tree, "pane-3");
+    const existing = collectTreeFilePaths([
+      { name: "keep.md", relativePath: "keep.md", kind: "file" },
+      {
+        name: "notes",
+        relativePath: "notes",
+        kind: "folder",
+        children: [
+          { name: "live.md", relativePath: "notes/live.md", kind: "file" },
+        ],
+      },
+    ]);
+
+    const restored = restoreLayout(persisted, existing);
+    expect(restored.focusedPaneId).toBe("pane-3");
+    expect(restored.root.kind).toBe("split");
+    if (restored.root.kind === "split") {
+      expect(restored.root.children.map((c) => c.id)).toEqual(["pane-1", "pane-3"]);
+      expect(restored.root.sizes[0]).toBeCloseTo(0.5, 6);
+      expect(restored.root.sizes[1]).toBeCloseTo(0.5, 6);
+    }
+    expect(findLeaf(restored.root, "pane-1")?.tabs.map((t) => t.resourceId)).toEqual([
+      "keep.md",
+    ]);
+    expect(findLeaf(restored.root, "pane-1")?.tabs[0].pinned).toBe(true);
+    expect(findLeaf(restored.root, "pane-3")?.tabs.map((t) => t.resourceId)).toEqual([
+      "notes/live.md",
+    ]);
+  });
+
+  it("replaces active unpinned tab in replace mode while preserving pinned and singleton tabs", () => {
+    // From empty Welcome screen -> opens first tab normally (both replace and new-tab modes).
+    const empty = createInitialLayout();
+    const first = openTabInPane(empty, "pane-1", mdTab("t1", "a.md"), {
+      mode: "replace",
+    });
+    expect(findLeaf(first, "pane-1")?.tabs.map((t) => t.resourceId)).toEqual([
+      "a.md",
+    ]);
+
+    // Left-clicking another note replaces the active unpinned tab in place.
+    const replaced = openTabInPane(first, "pane-1", mdTab("t2", "b.md"), {
+      mode: "replace",
+    });
+    expect(findLeaf(replaced, "pane-1")?.tabs.map((t) => t.resourceId)).toEqual([
+      "b.md",
+    ]);
+    expect(findLeaf(replaced, "pane-1")?.activeTabId).toBe("t2");
+
+    // Middle-click (new-tab mode) adds a second tab alongside the active one.
+    const withNewTab = openTabInPane(replaced, "pane-1", mdTab("t3", "c.md"), {
+      mode: "new-tab",
+    });
+    expect(findLeaf(withNewTab, "pane-1")?.tabs.map((t) => t.resourceId)).toEqual([
+      "b.md",
+      "c.md",
+    ]);
+
+    // Pinning the active tab protects it from being overwritten in replace mode.
+    const pinned = togglePinTab(withNewTab, "pane-1", "t3");
+    const afterPinnedClick = openTabInPane(pinned, "pane-1", mdTab("t4", "d.md"), {
+      mode: "replace",
+    });
+    expect(
+      findLeaf(afterPinnedClick, "pane-1")?.tabs.map((t) => t.resourceId),
+    ).toEqual(["c.md", "b.md", "d.md"]);
+
+    // Singleton Settings tab is also never overwritten in replace mode.
+    const withSettings = openTabInPane(afterPinnedClick, "pane-1", {
+      id: "settings",
+      viewType: "settings",
+      resourceId: "settings",
+      title: "Settings",
+    });
+    const afterSettingsClick = openTabInPane(
+      withSettings,
+      "pane-1",
+      mdTab("t5", "e.md"),
+      { mode: "replace" },
+    );
+    expect(
+      findLeaf(afterSettingsClick, "pane-1")?.tabs.some(
+        (t) => t.viewType === "settings",
+      ),
+    ).toBe(true);
+    expect(findLeaf(afterSettingsClick, "pane-1")?.activeTabId).toBe("t5");
+  });
+
+  it("extracts max restored tab sequence and deduplicates colliding node IDs on restore", () => {
+    const restored = restoreLayout(
+      {
+        version: 1,
+        focusedPaneId: "pane-1",
+        root: {
+          kind: "split",
+          id: "split-1",
+          direction: "horizontal",
+          sizes: [0.5, 0.5],
+          children: [
+            {
+              kind: "leaf",
+              id: "pane-1",
+              tabs: [mdTab("md:a.md:12", "a.md")],
+              activeTabId: "md:a.md:12",
+            },
+            {
+              kind: "leaf",
+              id: "pane-1",
+              tabs: [mdTab("md:b.md:4", "b.md")],
+              activeTabId: "md:b.md:4",
+            },
+          ],
+        },
+      },
+      new Set(["a.md", "b.md"]),
+    );
+
+    expect(findMaxTabSequence(restored.root)).toBe(12);
+    expect(restored.root.kind).toBe("split");
+    if (restored.root.kind === "split") {
+      expect(restored.root.children[0].id).not.toBe(restored.root.children[1].id);
+    }
   });
 });

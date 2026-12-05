@@ -4,6 +4,7 @@ import type {
   CssSnippet,
   TreeNode,
   VaultInfo,
+  VaultLayout,
   VaultSettings,
   VaultTheme,
 } from "../types/vault";
@@ -106,6 +107,14 @@ export class VaultService {
     const saved = await this.fs.writeVaultTheme(theme);
     this.eventBus.emit("theme:changed", { theme: saved });
     return saved;
+  }
+
+  readVaultLayout(): Promise<VaultLayout> {
+    return this.fs.readVaultLayout();
+  }
+
+  writeVaultLayout(layout: VaultLayout): Promise<VaultLayout> {
+    return this.fs.writeVaultLayout(layout);
   }
 
   listCssSnippets(): Promise<CssSnippet[]> {

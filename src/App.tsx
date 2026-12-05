@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PendingCreate } from "./components/FileTree";
+import type { OpenFileOptions, PendingCreate } from "./components/FileTree";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SplitLayout } from "./components/SplitLayout";
 import type { TabDisplayMeta } from "./components/TabBar";
+import {
+  TabContextMenu,
+  type TabContextMenuState,
+} from "./components/TabContextMenu";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowResizeFrame } from "./components/WindowResizeFrame";
@@ -26,20 +30,30 @@ import {
   type SettingsPersister,
 } from "./core/layoutSettings";
 import {
+  closeAllTabs,
+  closeOtherTabs,
   closePane,
   closeTabInPane,
+  closeTabsToRight,
+  collectTreeFilePaths,
   createInitialLayout,
   findLeaf,
+  findMaxTabSequence,
   findNextLeafId,
   findTabByViewType,
   isResourceReferencedInTree,
   listLeaves,
+  moveTab,
+  navigatePaneHistory,
   openTabInPane,
   resizeSplitDivider,
   resolveFocusedPaneId,
+  restoreLayout,
   selectTabInPane,
+  serializeLayout,
   splitPane,
   syncTreeWithFileEvents,
+  togglePinTab,
   type LayoutNode,
   type PaneTab,
   type SplitDirection,
@@ -82,6 +96,7 @@ import type {
   KeybindingsMap,
   TreeNode,
   VaultInfo,
+  VaultLayout,
   VaultSettings,
   VaultTheme,
 } from "./types/vault";
@@ -108,6 +123,7 @@ interface CoreRuntime {
   snippetManager: SnippetManager;
   settingsPersister: SettingsPersister;
   themePersister: AsyncPersister<VaultTheme>;
+  layoutPersister: AsyncPersister<VaultLayout>;
 }
 
 function createCoreRuntime(): CoreRuntime {
@@ -130,6 +146,12 @@ function createCoreRuntime(): CoreRuntime {
       console.error("[theme] failed to persist VaultTheme", err);
     },
   );
+  const layoutPersister = createAsyncPersister<VaultLayout>(
+    (next) => vaultService.writeVaultLayout(next),
+    (err) => {
+      console.error("[layout] failed to persist VaultLayout", err);
+    },
+  );
 
   registerBuiltinViews(viewRegistry);
   registerBuiltinSidebarViews(sidebarRegistry);
@@ -144,6 +166,7 @@ function createCoreRuntime(): CoreRuntime {
     snippetManager,
     settingsPersister,
     themePersister,
+    layoutPersister,
   };
 }
 
@@ -157,6 +180,8 @@ export default function App() {
     createInitialLayout(),
   );
   const [focusedPaneId, setFocusedPaneId] = useState<string>("pane-1");
+  const [tabContextMenu, setTabContextMenu] =
+    useState<TabContextMenuState | null>(null);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
@@ -194,11 +219,16 @@ export default function App() {
   layoutRootRef.current = layoutRoot;
   const focusedPaneIdRef = useRef<string>(focusedPaneId);
   focusedPaneIdRef.current = focusedPaneId;
+  const layoutLoadedRef = useRef<boolean>(false);
   const nextTabSeqRef = useRef(1);
   const nextCreateIdRef = useRef(1);
 
   const commitLayout = useCallback(
-    (nextRoot: LayoutNode, preferredFocusId?: string | null) => {
+    (
+      nextRoot: LayoutNode,
+      preferredFocusId?: string | null,
+      options?: { persist?: boolean },
+    ) => {
       const nextFocus = resolveFocusedPaneId(
         nextRoot,
         preferredFocusId !== undefined
@@ -209,8 +239,15 @@ export default function App() {
       focusedPaneIdRef.current = nextFocus;
       setLayoutRoot(nextRoot);
       setFocusedPaneId(nextFocus);
+      if (
+        options?.persist !== false &&
+        vaultRef.current &&
+        layoutLoadedRef.current
+      ) {
+        core.layoutPersister.schedule(serializeLayout(nextRoot, nextFocus));
+      }
     },
-    [],
+    [core.layoutPersister],
   );
 
   const updateAppSettings = useCallback(
@@ -433,29 +470,84 @@ export default function App() {
       core.documentStore.flushAll(),
       core.settingsPersister.flush(),
       core.themePersister.flush(),
+      core.layoutPersister.flush(),
     ]);
-  }, [core.documentStore, core.settingsPersister, core.themePersister]);
+  }, [
+    core.documentStore,
+    core.layoutPersister,
+    core.settingsPersister,
+    core.themePersister,
+  ]);
 
-  const refreshVaultData = useCallback(async () => {
-    const loadSeq = ++vaultLoadSeqRef.current;
-    const [, loadedSettings, loadedTheme, loadedSnippets] = await Promise.all([
-      core.vaultService.refreshTree(),
-      core.vaultService.readVaultSettings().catch(() => null),
-      core.vaultService.readVaultTheme().catch(() => null),
-      core.vaultService.listCssSnippets().catch(() => [] as CssSnippet[]),
-    ]);
-    if (vaultLoadSeqRef.current !== loadSeq) {
-      return;
-    }
-    setVaultSettings(loadedSettings ?? DEFAULT_VAULT_SETTINGS);
-    const theme = sanitizeVaultTheme(loadedTheme ?? DEFAULT_VAULT_THEME);
-    vaultThemeRef.current = theme;
-    setVaultTheme(theme);
-    applyVaultThemeToDocument(theme);
-    snippetsRef.current = loadedSnippets;
-    setSnippets(loadedSnippets);
-    core.snippetManager.apply(loadedSnippets, theme.disabledSnippets);
-  }, [core.snippetManager, core.vaultService]);
+  const refreshVaultData = useCallback(
+    async (restoreSavedLayout = false) => {
+      const loadSeq = ++vaultLoadSeqRef.current;
+      const [
+        loadedTree,
+        loadedSettings,
+        loadedTheme,
+        loadedSnippets,
+        loadedLayout,
+      ] = await Promise.all([
+        core.vaultService.refreshTree(),
+        core.vaultService.readVaultSettings().catch(() => null),
+        core.vaultService.readVaultTheme().catch(() => null),
+        core.vaultService.listCssSnippets().catch(() => [] as CssSnippet[]),
+        restoreSavedLayout
+          ? core.vaultService.readVaultLayout().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (vaultLoadSeqRef.current !== loadSeq) {
+        return;
+      }
+      setVaultSettings(loadedSettings ?? DEFAULT_VAULT_SETTINGS);
+      const theme = sanitizeVaultTheme(loadedTheme ?? DEFAULT_VAULT_THEME);
+      vaultThemeRef.current = theme;
+      setVaultTheme(theme);
+      applyVaultThemeToDocument(theme);
+      snippetsRef.current = loadedSnippets;
+      setSnippets(loadedSnippets);
+      core.snippetManager.apply(loadedSnippets, theme.disabledSnippets);
+
+      if (restoreSavedLayout) {
+        const isFileBacked = (viewType: string) =>
+          core.viewRegistry.isFileBacked(viewType);
+        if (loadedLayout) {
+          const existingFiles = collectTreeFilePaths(loadedTree);
+          const restored = restoreLayout(
+            loadedLayout,
+            existingFiles,
+            isFileBacked,
+          );
+          nextTabSeqRef.current = Math.max(
+            nextTabSeqRef.current,
+            findMaxTabSequence(restored.root) + 1,
+          );
+          commitLayout(restored.root, restored.focusedPaneId, {
+            persist: false,
+          });
+          const activeFilesToLoad = new Set<string>();
+          for (const leaf of listLeaves(restored.root)) {
+            const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
+            if (active && isFileBacked(active.viewType)) {
+              activeFilesToLoad.add(active.resourceId);
+            }
+          }
+          for (const path of activeFilesToLoad) {
+            void core.documentStore.open(path);
+          }
+        }
+        layoutLoadedRef.current = true;
+      }
+    },
+    [
+      commitLayout,
+      core.documentStore,
+      core.snippetManager,
+      core.vaultService,
+      core.viewRegistry,
+    ],
+  );
 
   useEffect(() => {
     applyVaultThemeToDocument(vaultThemeRef.current);
@@ -519,20 +611,25 @@ export default function App() {
     const unsubs = [
       core.eventBus.on("vault:opened", ({ vault: nextVault }) => {
         vaultLoadSeqRef.current += 1;
+        layoutLoadedRef.current = false;
+        setTabContextMenu(null);
         setSidebarError(null);
         setPendingCreate(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setSnippetsEmergencyDisabled(false);
         core.snippetManager.clear();
+        vaultRef.current = nextVault;
         setVault(nextVault);
-        commitLayout(createInitialLayout(), "pane-1");
-        void refreshVaultData().catch((err) => {
+        commitLayout(createInitialLayout(), "pane-1", { persist: false });
+        void refreshVaultData(true).catch((err) => {
           setSidebarError(formatError(err));
         });
       }),
       core.eventBus.on("vault:closed", () => {
         vaultLoadSeqRef.current += 1;
+        layoutLoadedRef.current = false;
+        setTabContextMenu(null);
         setSidebarError(null);
         setPendingCreate(null);
         setSelectedFolderPath(null);
@@ -545,9 +642,10 @@ export default function App() {
         setSnippets([]);
         setSnippetsEmergencyDisabled(false);
         core.snippetManager.clear();
+        vaultRef.current = null;
         setVault(null);
         setTree([]);
-        commitLayout(createInitialLayout(), "pane-1");
+        commitLayout(createInitialLayout(), "pane-1", { persist: false });
       }),
       core.eventBus.on("snippets:emergency-disabled", () => {
         setSnippetsEmergencyDisabled(true);
@@ -608,6 +706,7 @@ export default function App() {
         setTree(nextTree);
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
+        setTabContextMenu(null);
         commitLayout(
           syncTreeWithFileEvents(
             layoutRootRef.current,
@@ -623,6 +722,7 @@ export default function App() {
         );
       }),
       core.eventBus.on("file:deleted", ({ relativePath }) => {
+        setTabContextMenu(null);
         commitLayout(
           syncTreeWithFileEvents(
             layoutRootRef.current,
@@ -682,6 +782,27 @@ export default function App() {
     };
   }, [core]);
 
+  const closeUnreferencedDocuments = useCallback(
+    (prevRoot: LayoutNode, nextRoot: LayoutNode) => {
+      const isFileBacked = (viewType: string) =>
+        core.viewRegistry.isFileBacked(viewType);
+      const prevResources = new Set<string>();
+      for (const leaf of listLeaves(prevRoot)) {
+        for (const tab of leaf.tabs) {
+          if (isFileBacked(tab.viewType)) {
+            prevResources.add(tab.resourceId);
+          }
+        }
+      }
+      for (const resourceId of prevResources) {
+        if (!isResourceReferencedInTree(nextRoot, resourceId, isFileBacked)) {
+          void core.documentStore.flushAndClose(resourceId);
+        }
+      }
+    },
+    [core.documentStore, core.viewRegistry],
+  );
+
   const handleFocusPane = useCallback(
     (paneId: string) => {
       if (paneId === focusedPaneIdRef.current) {
@@ -693,29 +814,30 @@ export default function App() {
       flushActiveDocumentInPane(focusedPaneIdRef.current);
       focusedPaneIdRef.current = paneId;
       setFocusedPaneId(paneId);
+      if (vaultRef.current && layoutLoadedRef.current) {
+        core.layoutPersister.schedule(
+          serializeLayout(layoutRootRef.current, paneId),
+        );
+      }
     },
-    [flushActiveDocumentInPane],
+    [core.layoutPersister, flushActiveDocumentInPane],
   );
 
-  const handleSplitPane = useCallback(
-    (paneId: string, direction: SplitDirection) => {
+  const splitPaneWithTab = useCallback(
+    (paneId: string, sourceTab: PaneTab | null, direction: SplitDirection) => {
       const targetId = resolveFocusedPaneId(layoutRootRef.current, paneId);
-      const sourceLeaf = findLeaf(layoutRootRef.current, targetId);
-      if (!sourceLeaf) {
+      if (!findLeaf(layoutRootRef.current, targetId)) {
         return;
       }
       flushActiveDocumentInPane(targetId);
 
-      const activeTab =
-        sourceLeaf.tabs.find((tab) => tab.id === sourceLeaf.activeTabId) ??
-        null;
       const initialTab: PaneTab =
-        activeTab && core.viewRegistry.isFileBacked(activeTab.viewType)
+        sourceTab && core.viewRegistry.isFileBacked(sourceTab.viewType)
           ? {
-              id: `md:${activeTab.resourceId}:${nextTabSeqRef.current++}`,
-              viewType: activeTab.viewType,
-              resourceId: activeTab.resourceId,
-              title: activeTab.title,
+              id: `md:${sourceTab.resourceId}:${nextTabSeqRef.current++}`,
+              viewType: sourceTab.viewType,
+              resourceId: sourceTab.resourceId,
+              title: sourceTab.title,
             }
           : {
               id: `welcome:${nextTabSeqRef.current++}`,
@@ -737,60 +859,177 @@ export default function App() {
         (leaf) => !beforeIds.has(leaf.id),
       );
       commitLayout(nextRoot, newLeaf?.id ?? targetId);
+      if (core.viewRegistry.isFileBacked(initialTab.viewType)) {
+        void core.documentStore.open(initialTab.resourceId);
+      }
     },
-    [commitLayout, core.viewRegistry, flushActiveDocumentInPane],
+    [
+      commitLayout,
+      core.documentStore,
+      core.viewRegistry,
+      flushActiveDocumentInPane,
+    ],
+  );
+
+  const handleSplitPane = useCallback(
+    (paneId: string, direction: SplitDirection) => {
+      const targetId = resolveFocusedPaneId(layoutRootRef.current, paneId);
+      const sourceLeaf = findLeaf(layoutRootRef.current, targetId);
+      if (!sourceLeaf) {
+        return;
+      }
+      const activeTab =
+        sourceLeaf.tabs.find((tab) => tab.id === sourceLeaf.activeTabId) ??
+        null;
+      splitPaneWithTab(targetId, activeTab, direction);
+    },
+    [splitPaneWithTab],
   );
 
   const handleCloseTab = useCallback(
     (paneId: string, tabId: string) => {
-      const leaf = findLeaf(layoutRootRef.current, paneId);
+      const prevRoot = layoutRootRef.current;
+      const leaf = findLeaf(prevRoot, paneId);
       const closing = leaf?.tabs.find((tab) => tab.id === tabId);
       if (!closing) {
         return;
       }
-
-      const nextRoot = closeTabInPane(layoutRootRef.current, paneId, tabId);
+      const nextRoot = closeTabInPane(prevRoot, paneId, tabId);
       commitLayout(nextRoot);
-
-      const isFileBacked = (viewType: string) =>
-        core.viewRegistry.isFileBacked(viewType);
-      if (
-        isFileBacked(closing.viewType) &&
-        !isResourceReferencedInTree(nextRoot, closing.resourceId, isFileBacked)
-      ) {
-        void core.documentStore.flushAndClose(closing.resourceId);
-      }
+      closeUnreferencedDocuments(prevRoot, nextRoot);
     },
-    [commitLayout, core.documentStore, core.viewRegistry],
+    [closeUnreferencedDocuments, commitLayout],
   );
 
   const handleClosePane = useCallback(
     (paneId: string) => {
+      const prevRoot = layoutRootRef.current;
+      if (!findLeaf(prevRoot, paneId)) {
+        return;
+      }
+      const nextRoot = closePane(prevRoot, paneId);
+      commitLayout(nextRoot);
+      closeUnreferencedDocuments(prevRoot, nextRoot);
+    },
+    [closeUnreferencedDocuments, commitLayout],
+  );
+
+  const handleTogglePinTab = useCallback(
+    (paneId: string, tabId: string) => {
+      const nextRoot = togglePinTab(layoutRootRef.current, paneId, tabId);
+      commitLayout(nextRoot, paneId);
+    },
+    [commitLayout],
+  );
+
+  const handleCloseOtherTabs = useCallback(
+    (paneId: string, keepTabId: string) => {
+      const prevRoot = layoutRootRef.current;
+      const nextRoot = closeOtherTabs(prevRoot, paneId, keepTabId);
+      commitLayout(nextRoot, paneId);
+      closeUnreferencedDocuments(prevRoot, nextRoot);
+    },
+    [closeUnreferencedDocuments, commitLayout],
+  );
+
+  const handleCloseTabsToRight = useCallback(
+    (paneId: string, tabId: string) => {
+      const prevRoot = layoutRootRef.current;
+      const nextRoot = closeTabsToRight(prevRoot, paneId, tabId);
+      commitLayout(nextRoot, paneId);
+      closeUnreferencedDocuments(prevRoot, nextRoot);
+    },
+    [closeUnreferencedDocuments, commitLayout],
+  );
+
+  const handleCloseAllTabs = useCallback(
+    (paneId: string) => {
+      const prevRoot = layoutRootRef.current;
+      const nextRoot = closeAllTabs(prevRoot, paneId);
+      commitLayout(nextRoot);
+      closeUnreferencedDocuments(prevRoot, nextRoot);
+    },
+    [closeUnreferencedDocuments, commitLayout],
+  );
+
+  const handleMoveTab = useCallback(
+    (
+      fromPaneId: string,
+      tabId: string,
+      toPaneId: string,
+      targetIndex?: number,
+    ) => {
+      flushActiveDocumentInPane(fromPaneId);
+      const nextRoot = moveTab(
+        layoutRootRef.current,
+        fromPaneId,
+        tabId,
+        toPaneId,
+        targetIndex,
+      );
+      commitLayout(nextRoot, toPaneId);
+    },
+    [commitLayout, flushActiveDocumentInPane],
+  );
+
+  const handleNavigateHistory = useCallback(
+    (paneId: string, delta: -1 | 1) => {
+      const targetId = resolveFocusedPaneId(layoutRootRef.current, paneId);
+      flushActiveDocumentInPane(targetId);
+      const nextRoot = navigatePaneHistory(
+        layoutRootRef.current,
+        targetId,
+        delta,
+      );
+      if (nextRoot === layoutRootRef.current) {
+        return;
+      }
+      commitLayout(nextRoot, targetId);
+      const updatedLeaf = findLeaf(nextRoot, targetId);
+      const active = updatedLeaf?.tabs.find(
+        (tab) => tab.id === updatedLeaf.activeTabId,
+      );
+      if (active && core.viewRegistry.isFileBacked(active.viewType)) {
+        void core.documentStore.open(active.resourceId);
+      }
+    },
+    [
+      commitLayout,
+      core.documentStore,
+      core.viewRegistry,
+      flushActiveDocumentInPane,
+    ],
+  );
+
+  const handleOpenTabContextMenu = useCallback(
+    (paneId: string, tab: PaneTab, x: number, y: number) => {
       const leaf = findLeaf(layoutRootRef.current, paneId);
       if (!leaf) {
         return;
       }
-
-      const isFileBacked = (viewType: string) =>
-        core.viewRegistry.isFileBacked(viewType);
-      const candidateResources = [
-        ...new Set(
-          leaf.tabs
-            .filter((tab) => isFileBacked(tab.viewType))
-            .map((tab) => tab.resourceId),
-        ),
-      ];
-
-      const nextRoot = closePane(layoutRootRef.current, paneId);
-      commitLayout(nextRoot);
-
-      for (const resourceId of candidateResources) {
-        if (!isResourceReferencedInTree(nextRoot, resourceId, isFileBacked)) {
-          void core.documentStore.flushAndClose(resourceId);
-        }
+      const tabIdx = leaf.tabs.findIndex((item) => item.id === tab.id);
+      if (tabIdx === -1) {
+        return;
       }
+      const hasOtherClosableTabs = leaf.tabs.some(
+        (item) => item.id !== tab.id && !item.pinned,
+      );
+      const hasRightClosableTabs = leaf.tabs.some(
+        (item, idx) => idx > tabIdx && !item.pinned,
+      );
+      const hasAnyClosableTabs = leaf.tabs.some((item) => !item.pinned);
+
+      setTabContextMenu({
+        paneId,
+        tab,
+        x,
+        y,
+        hasOtherClosableTabs,
+        hasRightClosableTabs,
+        hasAnyClosableTabs,
+      });
     },
-    [commitLayout, core.documentStore, core.viewRegistry],
+    [],
   );
 
   const handleResizeSplitDivider = useCallback(
@@ -855,7 +1094,10 @@ export default function App() {
             return;
           }
           if (leaf.activeTabId) {
-            handleCloseTab(leaf.id, leaf.activeTabId);
+            const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
+            if (active && !active.pinned) {
+              handleCloseTab(leaf.id, leaf.activeTabId);
+            }
           } else if (layoutRootRef.current.kind === "split") {
             handleClosePane(leaf.id);
           }
@@ -873,6 +1115,20 @@ export default function App() {
           );
           handleFocusPane(nextId);
         },
+      }),
+      core.commandRegistry.register({
+        id: "pane.navigateBack",
+        title: "Navigate Back in Pane",
+        category: "View",
+        defaultShortcut: "Mod+Alt+ArrowLeft",
+        execute: () => handleNavigateHistory(focusedPaneIdRef.current, -1),
+      }),
+      core.commandRegistry.register({
+        id: "pane.navigateForward",
+        title: "Navigate Forward in Pane",
+        category: "View",
+        defaultShortcut: "Mod+Alt+ArrowRight",
+        execute: () => handleNavigateHistory(focusedPaneIdRef.current, 1),
       }),
       core.commandRegistry.register({
         id: "view.toggleSidebar",
@@ -961,6 +1217,7 @@ export default function App() {
     handleCloseTab,
     handleEmergencyDisableSnippets,
     handleFocusPane,
+    handleNavigateHistory,
     handleOpenSettings,
     handleSplitPane,
     handleSwapSidebars,
@@ -974,12 +1231,18 @@ export default function App() {
       await Promise.all([
         core.documentStore.flushAll(),
         core.themePersister.flush(),
+        core.layoutPersister.flush(),
       ]);
       await core.vaultService.pickAndOpenVault();
     } catch (err) {
       setSidebarError(formatError(err));
     }
-  }, [core.documentStore, core.themePersister, core.vaultService]);
+  }, [
+    core.documentStore,
+    core.layoutPersister,
+    core.themePersister,
+    core.vaultService,
+  ]);
 
   const handleRefreshTree = useCallback(async () => {
     if (!vault) return;
@@ -992,15 +1255,16 @@ export default function App() {
   }, [refreshVaultData, vault]);
 
   const handleOpenFile = useCallback(
-    async (relativePath: string) => {
+    async (relativePath: string, options?: OpenFileOptions) => {
       setSidebarError(null);
       setSelectedFolderPath(null);
 
+      const prevRoot = layoutRootRef.current;
       const targetPaneId = resolveFocusedPaneId(
-        layoutRootRef.current,
+        prevRoot,
         focusedPaneIdRef.current,
       );
-      const targetLeaf = findLeaf(layoutRootRef.current, targetPaneId);
+      const targetLeaf = findLeaf(prevRoot, targetPaneId);
       const existingInPane = targetLeaf?.tabs.find(
         (tab) => tab.viewType === "markdown" && tab.resourceId === relativePath,
       );
@@ -1010,7 +1274,7 @@ export default function App() {
           flushActiveDocumentInPane(targetPaneId);
         }
         const nextRoot = selectTabInPane(
-          layoutRootRef.current,
+          prevRoot,
           targetPaneId,
           existingInPane.id,
         );
@@ -1027,15 +1291,19 @@ export default function App() {
         title: baseNameFromRelativePath(relativePath),
       };
 
-      const nextRoot = openTabInPane(
-        layoutRootRef.current,
-        targetPaneId,
-        newTab,
-      );
+      const nextRoot = openTabInPane(prevRoot, targetPaneId, newTab, {
+        mode: options?.openInNewTab ? "new-tab" : "replace",
+      });
       commitLayout(nextRoot, targetPaneId);
+      closeUnreferencedDocuments(prevRoot, nextRoot);
       await core.documentStore.open(relativePath);
     },
-    [commitLayout, core.documentStore, flushActiveDocumentInPane],
+    [
+      closeUnreferencedDocuments,
+      commitLayout,
+      core.documentStore,
+      flushActiveDocumentInPane,
+    ],
   );
 
   const handleStartCreate = useCallback(
@@ -1152,8 +1420,17 @@ export default function App() {
       }
       const nextRoot = selectTabInPane(layoutRootRef.current, paneId, tabId);
       commitLayout(nextRoot, paneId);
+      const targetTab = leaf?.tabs.find((tab) => tab.id === tabId);
+      if (targetTab && core.viewRegistry.isFileBacked(targetTab.viewType)) {
+        void core.documentStore.open(targetTab.resourceId);
+      }
     },
-    [commitLayout, flushActiveDocumentInPane],
+    [
+      commitLayout,
+      core.documentStore,
+      core.viewRegistry,
+      flushActiveDocumentInPane,
+    ],
   );
 
   const leaves = listLeaves(layoutRoot);
@@ -1247,8 +1524,8 @@ export default function App() {
     onCancelCreate: () => setPendingCreate(null),
     onToggleFolder: handleToggleFolder,
     onSelectFolder: setSelectedFolderPath,
-    onOpenFile: (path) => {
-      void handleOpenFile(path);
+    onOpenFile: (path, options) => {
+      void handleOpenFile(path, options);
     },
     onRenameEntry: handleRenameEntry,
     onDeleteEntry: handleDeleteEntry,
@@ -1387,13 +1664,28 @@ export default function App() {
             onFocusPane={handleFocusPane}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
+            onTogglePinTab={handleTogglePinTab}
+            onMoveTab={handleMoveTab}
+            onNavigateHistory={handleNavigateHistory}
             onSplitPane={handleSplitPane}
+            onOpenTabContextMenu={handleOpenTabContextMenu}
             onResizeSplitDivider={handleResizeSplitDivider}
           />
         </main>
 
         {renderPhysicalRightPanel()}
       </div>
+
+      <TabContextMenu
+        menu={tabContextMenu}
+        onCloseMenu={() => setTabContextMenu(null)}
+        onTogglePin={handleTogglePinTab}
+        onSplitWithTab={splitPaneWithTab}
+        onCloseTab={handleCloseTab}
+        onCloseOtherTabs={handleCloseOtherTabs}
+        onCloseTabsToRight={handleCloseTabsToRight}
+        onCloseAllTabs={handleCloseAllTabs}
+      />
     </div>
   );
 }

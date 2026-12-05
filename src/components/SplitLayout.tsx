@@ -30,7 +30,16 @@ export interface SplitLayoutProps {
   onFocusPane: (paneId: string) => void;
   onSelectTab: (paneId: string, tabId: string) => void;
   onCloseTab: (paneId: string, tabId: string) => void;
+  onTogglePinTab: (paneId: string, tabId: string) => void;
+  onMoveTab: (
+    fromPaneId: string,
+    tabId: string,
+    toPaneId: string,
+    targetIndex?: number,
+  ) => void;
+  onNavigateHistory: (paneId: string, delta: -1 | 1) => void;
   onSplitPane: (paneId: string, direction: SplitDirection) => void;
+  onOpenTabContextMenu: (paneId: string, tab: PaneTab, x: number, y: number) => void;
   onResizeSplitDivider: (
     splitId: string,
     dividerIndex: number,
@@ -58,7 +67,11 @@ function SplitBranch({
   onFocusPane,
   onSelectTab,
   onCloseTab,
+  onTogglePinTab,
+  onMoveTab,
+  onNavigateHistory,
   onSplitPane,
+  onOpenTabContextMenu,
   onResizeSplitDivider,
 }: SplitBranchProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -88,7 +101,7 @@ function SplitBranch({
     for (let i = 0; i < split.children.length; i += 1) {
       applyPaneWeightVar(branchRefs.current[i] ?? null, sizes[i]);
     }
-  }, [split.sizes, split.children.length]);
+  }, [split.sizes, split.children]);
 
   useEffect(() => {
     return () => {
@@ -230,7 +243,11 @@ function SplitBranch({
     onFocusPane,
     onSelectTab,
     onCloseTab,
+    onTogglePinTab,
+    onMoveTab,
+    onNavigateHistory,
     onSplitPane,
+    onOpenTabContextMenu,
     onResizeSplitDivider,
   };
 
@@ -251,6 +268,9 @@ function SplitBranch({
             <div
               ref={(el) => {
                 branchRefs.current[idx] = el;
+                if (el && !dragStateRef.current) {
+                  applyPaneWeightVar(el, normalizedSizes[idx]);
+                }
               }}
               className="split-branch"
             >
@@ -302,7 +322,11 @@ export function SplitLayout(props: SplitLayoutProps) {
         onFocusPane={props.onFocusPane}
         onSelectTab={props.onSelectTab}
         onCloseTab={props.onCloseTab}
+        onTogglePinTab={props.onTogglePinTab}
+        onMoveTab={props.onMoveTab}
+        onNavigateHistory={props.onNavigateHistory}
         onSplitPane={props.onSplitPane}
+        onOpenTabContextMenu={props.onOpenTabContextMenu}
       />
     );
   }
@@ -317,7 +341,11 @@ export function SplitLayout(props: SplitLayoutProps) {
       onFocusPane={props.onFocusPane}
       onSelectTab={props.onSelectTab}
       onCloseTab={props.onCloseTab}
+      onTogglePinTab={props.onTogglePinTab}
+      onMoveTab={props.onMoveTab}
+      onNavigateHistory={props.onNavigateHistory}
       onSplitPane={props.onSplitPane}
+      onOpenTabContextMenu={props.onOpenTabContextMenu}
       onResizeSplitDivider={props.onResizeSplitDivider}
     />
   );
