@@ -3,16 +3,75 @@ mod security;
 mod settings;
 mod state;
 
-use state::AppState;
+use state::{AppState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use tauri::{LogicalSize, Manager, Size, WindowEvent};
+
+fn restore_main_window_state(app: &tauri::App) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(saved) = settings::load_app_settings(app.handle()) else {
+        return;
+    };
+
+    if let (Some(mut width), Some(mut height)) = (saved.window_width, saved.window_height) {
+        if let Ok(Some(monitor)) = window.current_monitor() {
+            let scale = monitor.scale_factor();
+            let factor = if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            };
+            let mon_w = (f64::from(monitor.size().width) / factor).floor() as u32;
+            let mon_h = (f64::from(monitor.size().height) / factor).floor() as u32;
+            if mon_w >= MIN_WINDOW_WIDTH {
+                width = width.min(mon_w);
+            }
+            if mon_h >= MIN_WINDOW_HEIGHT {
+                height = height.min(mon_h);
+            }
+        }
+        let app_state = app.state::<AppState>();
+        app_state.record_normal_window_size(width, height);
+        let _ = window.set_size(Size::Logical(LogicalSize::new(
+            f64::from(width),
+            f64::from(height),
+        )));
+    } else if let Some((w, h)) = commands::logical_window_size(&window) {
+        let app_state = app.state::<AppState>();
+        app_state.record_normal_window_size(w, h);
+    }
+
+    if saved.window_maximized {
+        let _ = window.maximize();
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .setup(|app| {
+            restore_main_window_state(app);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Resized(_) = event
+                && let Some(webview) = window.app_handle().get_webview_window(window.label())
+                && !webview.is_maximized().unwrap_or(false)
+                && !webview.is_minimized().unwrap_or(false)
+                && let Some((w, h)) = commands::logical_window_size(&webview)
+            {
+                let app_state = window.app_handle().state::<AppState>();
+                app_state.record_normal_window_size(w, h);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
             commands::pick_and_open_vault,
+            commands::open_recent_vault,
+            commands::remove_recent_vault,
             commands::close_vault,
             commands::list_vault_tree,
             commands::read_note,
@@ -20,12 +79,18 @@ pub fn run() {
             commands::create_note,
             commands::create_folder,
             commands::rename_entry,
-            commands::delete_entry,
+            commands::move_entry,
+            commands::trash_entry,
+            commands::delete_entry_permanently,
+            commands::duplicate_note,
+            commands::merge_notes,
+            commands::reveal_in_file_manager,
             commands::read_vault_settings,
             commands::write_vault_settings,
             commands::read_app_settings,
             commands::write_app_settings,
             commands::set_window_zoom,
+            commands::save_window_state,
             commands::read_keybindings,
             commands::write_keybindings,
             commands::read_vault_theme,

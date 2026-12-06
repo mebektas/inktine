@@ -18,6 +18,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   rightPanelOpen: false,
   leftSidebarWidth: DEFAULT_PANEL_WIDTH,
   rightPanelWidth: DEFAULT_PANEL_WIDTH,
+  recentVaults: [],
 };
 
 export function clampPanelWidth(width: number): number {

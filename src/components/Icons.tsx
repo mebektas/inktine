@@ -73,20 +73,6 @@ export function NewFolderIcon({ className }: IconProps) {
   );
 }
 
-export function RefreshIcon({ className }: IconProps) {
-  return (
-    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M13 8A5 5 0 1 1 11.5 4.5M13 2.5V5.5H10"
-        stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 export function EditIcon({ className }: IconProps) {
   return (
     <svg className={className} width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -258,6 +244,77 @@ export function ArrowRightIcon({ className }: IconProps) {
         d="M6 3.5L10.5 8L6 12.5"
         stroke="currentColor"
         strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function SortIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3 4.5H10M3 8H8.5M3 11.5H6.5M11.5 3.5V12.5M9.5 10.5L11.5 12.5L13.5 10.5"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function CollapseAllIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.5 3.5L8 7L11.5 3.5M4.5 12.5L8 9L11.5 12.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ExpandAllIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.5 6.5L8 3L11.5 6.5M4.5 9.5L8 13L11.5 9.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function RevealFileIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="4.2" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+      <path
+        d="M8 2V3.8M8 12.2V14M2 8H3.8M12.2 8H14"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function CheckIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 8.5L6.5 11.5L12.5 4.5"
+        stroke="currentColor"
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />

@@ -10,6 +10,7 @@ import {
   TabBar,
   clearActiveDraggedTab,
   getActiveDraggedTab,
+  isVaultnTabDrag,
   type TabDisplayMeta,
 } from "./TabBar";
 
@@ -54,6 +55,9 @@ export function PaneView({
     leaf.tabs.find((tab) => tab.id === leaf.activeTabId) ?? null;
 
   const handleBodyDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!isVaultnTabDrag(event.dataTransfer)) {
+      return;
+    }
     const dragged = getActiveDraggedTab();
     if (!dragged || dragged.paneId === leaf.id) {
       return;

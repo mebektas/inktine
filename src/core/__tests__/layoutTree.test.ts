@@ -46,7 +46,7 @@ function sum(values: readonly number[]): number {
   return values.reduce((acc, value) => acc + value, 0);
 }
 
-describe("layoutTree (Obsidian N-ary Layout Tree)", () => {
+describe("layoutTree (N-ary Layout Tree)", () => {
   it("flattens repeated same-direction splits into a single N-ary split with equal sizes", () => {
     const initial = createInitialLayout([mdTab("t1", "a.md")]);
     const twoCols = splitPane(initial, "pane-1", "horizontal", mdTab("t2", "b.md"));

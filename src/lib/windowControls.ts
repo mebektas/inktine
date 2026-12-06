@@ -97,13 +97,6 @@ export type WindowResizeDirection =
   | "SouthWest"
   | "West";
 
-export async function startWindowDragging(): Promise<void> {
-  if (!hasTauriInternals()) {
-    return;
-  }
-  await getCurrentWindow().startDragging();
-}
-
 export async function startWindowResizeDragging(
   direction: WindowResizeDirection,
 ): Promise<void> {

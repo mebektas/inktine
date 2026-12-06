@@ -30,6 +30,13 @@ export function getActiveDraggedTab(): DraggedTabPayload | null {
   return activeDraggedTab;
 }
 
+export function isVaultnTabDrag(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) {
+    return false;
+  }
+  return Array.from(dataTransfer.types).includes(TAB_DRAG_MIME);
+}
+
 export function clearActiveDraggedTab(): void {
   activeDraggedTab = null;
 }
@@ -141,6 +148,19 @@ export function TabBar({
     }
   }, [activeTabId, tabs.length]);
 
+  useEffect(() => {
+    const onWindowClearDrag = () => {
+      clearActiveDraggedTab();
+      setDraggingTabId(null);
+      setDropHint(null);
+      setBarDropActive(false);
+    };
+    window.addEventListener("blur", onWindowClearDrag);
+    return () => {
+      window.removeEventListener("blur", onWindowClearDrag);
+    };
+  }, []);
+
   if (!isMultiPane && tabs.length === 0) {
     return null;
   }
@@ -148,7 +168,7 @@ export function TabBar({
   const mod = isMacOS() ? "Cmd" : "Ctrl";
 
   const handleBarDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!activeDraggedTab && !event.dataTransfer.types.includes(TAB_DRAG_MIME)) {
+    if (!isVaultnTabDrag(event.dataTransfer)) {
       return;
     }
     event.preventDefault();
@@ -268,10 +288,10 @@ export function TabBar({
                   setBarDropActive(false);
                 }}
                 onDragOver={(e) => {
-                  const payload = activeDraggedTab;
-                  if (!payload && !e.dataTransfer.types.includes(TAB_DRAG_MIME)) {
+                  if (!isVaultnTabDrag(e.dataTransfer)) {
                     return;
                   }
+                  const payload = activeDraggedTab;
                   e.preventDefault();
                   e.stopPropagation();
                   e.dataTransfer.dropEffect = "move";

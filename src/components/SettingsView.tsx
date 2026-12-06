@@ -5,6 +5,8 @@ import {
   type CommandDescriptor,
   type ShortcutConflict,
 } from "../core/commandRegistry";
+import { validateExcludedFolderInput } from "../core/explorerUtils";
+import { CloseIcon } from "./Icons";
 import {
   DEFAULT_ZOOM,
   MAX_ZOOM,
@@ -99,6 +101,8 @@ export function SettingsView({
   const [draftShortcut, setDraftShortcut] = useState("");
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [reloadingSnippets, setReloadingSnippets] = useState(false);
+  const [excludedInput, setExcludedInput] = useState("");
+  const [excludedError, setExcludedError] = useState<string | null>(null);
 
   const mod = modKeyLabel();
   const isMac = isMacOS();
@@ -158,6 +162,34 @@ export function SettingsView({
     setShortcutError(null);
     setEditingCommandId(null);
     void onUpdateKeybinding(commandId, trimmed);
+  };
+
+  const handleAddExcludedFolder = () => {
+    const result = validateExcludedFolderInput(excludedInput);
+    if (result.error || !result.value) {
+      setExcludedError(result.error ?? "Invalid folder path.");
+      return;
+    }
+    if (vaultSettings.excludedFolders.includes(result.value)) {
+      setExcludedError(`"${result.value}" is already excluded.`);
+      return;
+    }
+    setExcludedError(null);
+    setExcludedInput("");
+    void onUpdateVaultSettings({
+      ...vaultSettings,
+      excludedFolders: [...vaultSettings.excludedFolders, result.value],
+    });
+  };
+
+  const handleRemoveExcludedFolder = (folder: string) => {
+    setExcludedError(null);
+    void onUpdateVaultSettings({
+      ...vaultSettings,
+      excludedFolders: vaultSettings.excludedFolders.filter(
+        (item) => item !== folder,
+      ),
+    });
   };
 
   return (
@@ -709,8 +741,10 @@ export function SettingsView({
                       });
                     }}
                   >
-                    <option value="foldersFirst">Folders First</option>
-                    <option value="alphabetical">Alphabetical</option>
+                    <option value="nameAsc">Name (A-Z)</option>
+                    <option value="nameDesc">Name (Z-A)</option>
+                    <option value="modifiedDesc">Modified (Newest)</option>
+                    <option value="modifiedAsc">Modified (Oldest)</option>
                   </select>
                 </div>
 
@@ -736,6 +770,67 @@ export function SettingsView({
                       });
                     }}
                   />
+                </div>
+
+                <div className="settings-row settings-row-stacked">
+                  <div className="settings-row-top">
+                    <div className="settings-row-info">
+                      <label htmlFor="excluded-folders-input" className="settings-row-label">
+                        Excluded Folders
+                      </label>
+                      <span className="settings-row-hint">
+                        Folder names or relative paths hidden from Explorer (for example: <code>node_modules</code> or <code>archive/drafts</code>).
+                      </span>
+                    </div>
+                    <form
+                      className="settings-control"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleAddExcludedFolder();
+                      }}
+                    >
+                      <input
+                        id="excluded-folders-input"
+                        type="text"
+                        className="settings-input settings-input-mono"
+                        value={excludedInput}
+                        placeholder="e.g. node_modules"
+                        onChange={(e) => {
+                          setExcludedInput(e.target.value);
+                          if (excludedError) {
+                            setExcludedError(null);
+                          }
+                        }}
+                      />
+                      <button type="submit" className="btn">
+                        Add
+                      </button>
+                    </form>
+                  </div>
+
+                  {excludedError && (
+                    <div className="settings-inline-error" role="alert">
+                      {excludedError}
+                    </div>
+                  )}
+
+                  {vaultSettings.excludedFolders.length > 0 && (
+                    <div className="settings-tag-list" role="list" aria-label="Excluded folders">
+                      {vaultSettings.excludedFolders.map((folder) => (
+                        <span key={folder} className="settings-tag" role="listitem">
+                          <code className="settings-tag-label">{folder}</code>
+                          <button
+                            type="button"
+                            className="settings-tag-remove"
+                            aria-label={`Remove excluded folder ${folder}`}
+                            onClick={() => handleRemoveExcludedFolder(folder)}
+                          >
+                            <CloseIcon />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

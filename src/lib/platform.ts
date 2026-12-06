@@ -9,9 +9,3 @@ export function isMacOS(): boolean {
 export function modKeyLabel(): string {
   return isMacOS() ? "Cmd" : "Ctrl";
 }
-
-export function isModPressed(event: KeyboardEvent): boolean {
-  return isMacOS()
-    ? event.metaKey && !event.ctrlKey
-    : event.ctrlKey && !event.metaKey;
-}

@@ -1,13 +1,24 @@
 import { modKeyLabel } from "../lib/platform";
-import type { VaultInfo } from "../types/vault";
+import type { RecentVaultInfo, VaultInfo } from "../types/vault";
+import { CloseIcon, VaultIcon } from "./Icons";
 
 interface WelcomeViewProps {
   vault: VaultInfo | null;
+  recentVaults: RecentVaultInfo[];
   onOpenVault: () => void;
+  onOpenRecentVault: (id: string) => void;
+  onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
 }
 
-export function WelcomeView({ vault, onOpenVault, onNewNote }: WelcomeViewProps) {
+export function WelcomeView({
+  vault,
+  recentVaults,
+  onOpenVault,
+  onOpenRecentVault,
+  onRemoveRecentVault,
+  onNewNote,
+}: WelcomeViewProps) {
   const mod = modKeyLabel();
 
   return (
@@ -44,6 +55,40 @@ export function WelcomeView({ vault, onOpenVault, onNewNote }: WelcomeViewProps)
             </button>
           )}
         </div>
+
+        {recentVaults.length > 0 && (
+          <div className="welcome-recent">
+            <div className="welcome-recent-heading">Recent Vaults</div>
+            <div className="welcome-recent-list" role="list">
+              {recentVaults.map((item) => (
+                <div key={item.id} className="welcome-recent-row" role="listitem">
+                  <button
+                    type="button"
+                    className="welcome-recent-btn"
+                    onClick={() => onOpenRecentVault(item.id)}
+                  >
+                    <VaultIcon className="welcome-recent-icon" />
+                    <span className="welcome-recent-name">{item.name}</span>
+                    {item.parentHint && (
+                      <span className="welcome-recent-hint">
+                        {item.parentHint}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn welcome-recent-remove"
+                    aria-label={`Remove ${item.name} from recent vaults`}
+                    title="Remove from recent vaults"
+                    onClick={() => onRemoveRecentVault(item.id)}
+                  >
+                    <CloseIcon />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="welcome-hints">
           <span>

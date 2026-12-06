@@ -20,6 +20,14 @@ export const vaultFs = {
     return invoke<VaultInfo | null>("pick_and_open_vault");
   },
 
+  openRecentVault(id: string): Promise<VaultInfo> {
+    return invoke<VaultInfo>("open_recent_vault", { id });
+  },
+
+  removeRecentVault(id: string): Promise<AppSettings> {
+    return invoke<AppSettings>("remove_recent_vault", { id });
+  },
+
   closeVault(): Promise<void> {
     return invoke<void>("close_vault");
   },
@@ -48,8 +56,28 @@ export const vaultFs = {
     return invoke<string>("rename_entry", { fromRelativePath, toRelativePath });
   },
 
-  deleteEntry(relativePath: string): Promise<void> {
-    return invoke<void>("delete_entry", { relativePath });
+  moveEntry(sourceRelPath: string, targetDirRelPath: string): Promise<string> {
+    return invoke<string>("move_entry", { sourceRelPath, targetDirRelPath });
+  },
+
+  trashEntry(relPath: string): Promise<void> {
+    return invoke<void>("trash_entry", { relPath });
+  },
+
+  deleteEntryPermanently(relPath: string): Promise<void> {
+    return invoke<void>("delete_entry_permanently", { relPath });
+  },
+
+  duplicateNote(relPath: string): Promise<string> {
+    return invoke<string>("duplicate_note", { relPath });
+  },
+
+  mergeNotes(sourceRelPath: string, targetRelPath: string): Promise<void> {
+    return invoke<void>("merge_notes", { sourceRelPath, targetRelPath });
+  },
+
+  revealInFileManager(relPath: string): Promise<void> {
+    return invoke<void>("reveal_in_file_manager", { relPath });
   },
 
   readVaultSettings(): Promise<VaultSettings> {
@@ -70,6 +98,10 @@ export const vaultFs = {
 
   setWindowZoom(zoom: number): Promise<number> {
     return invoke<number>("set_window_zoom", { zoom });
+  },
+
+  saveWindowState(): Promise<void> {
+    return invoke<void>("save_window_state");
   },
 
   readKeybindings(): Promise<KeybindingsMap> {

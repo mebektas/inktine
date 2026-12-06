@@ -36,6 +36,18 @@ export class VaultService {
     return vault;
   }
 
+  async openRecentVault(id: string): Promise<VaultInfo> {
+    const vault = await this.fs.openRecentVault(id);
+    this.eventBus.emit("vault:opened", { vault });
+    return vault;
+  }
+
+  async removeRecentVault(id: string): Promise<AppSettings> {
+    const settings = await this.fs.removeRecentVault(id);
+    this.eventBus.emit("settings:app-changed", { settings });
+    return settings;
+  }
+
   async closeVault(): Promise<void> {
     await this.fs.closeVault();
     this.eventBus.emit("vault:closed", {});
@@ -74,9 +86,33 @@ export class VaultService {
     return canonicalToPath;
   }
 
-  async deleteEntry(relativePath: string): Promise<void> {
-    await this.fs.deleteEntry(relativePath);
-    this.eventBus.emit("file:deleted", { relativePath });
+  async moveEntry(sourceRelPath: string, targetDirRelPath: string): Promise<string> {
+    const newPath = await this.fs.moveEntry(sourceRelPath, targetDirRelPath);
+    this.eventBus.emit("file:moved", { fromPath: sourceRelPath, toPath: newPath });
+    return newPath;
+  }
+
+  async trashEntry(relPath: string): Promise<void> {
+    await this.fs.trashEntry(relPath);
+    this.eventBus.emit("file:deleted", { relativePath: relPath });
+  }
+
+  async deleteEntryPermanently(relPath: string): Promise<void> {
+    await this.fs.deleteEntryPermanently(relPath);
+    this.eventBus.emit("file:deleted", { relativePath: relPath });
+  }
+
+  duplicateNote(relPath: string): Promise<string> {
+    return this.fs.duplicateNote(relPath);
+  }
+
+  async mergeNotes(sourceRelPath: string, targetRelPath: string): Promise<void> {
+    await this.fs.mergeNotes(sourceRelPath, targetRelPath);
+    this.eventBus.emit("file:deleted", { relativePath: sourceRelPath });
+  }
+
+  revealInFileManager(relPath: string): Promise<void> {
+    return this.fs.revealInFileManager(relPath);
   }
 
   readVaultSettings(): Promise<VaultSettings> {

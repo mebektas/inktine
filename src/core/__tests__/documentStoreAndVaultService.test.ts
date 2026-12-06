@@ -8,6 +8,16 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
   return {
     getAppState: vi.fn().mockResolvedValue({ name: "MyVault" }),
     pickAndOpenVault: vi.fn().mockResolvedValue({ name: "PickedVault" }),
+    openRecentVault: vi.fn().mockResolvedValue({ name: "RecentVault" }),
+    removeRecentVault: vi.fn().mockResolvedValue({
+      zoomLevel: 1,
+      swapSidebars: false,
+      sidebarOpen: true,
+      rightPanelOpen: false,
+      leftSidebarWidth: 260,
+      rightPanelWidth: 260,
+      recentVaults: [],
+    }),
     closeVault: vi.fn().mockResolvedValue(undefined),
     listVaultTree: vi.fn().mockResolvedValue([]),
     readNote: vi.fn().mockResolvedValue("initial content"),
@@ -26,11 +36,20 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
     renameEntry: vi.fn().mockImplementation((_from: string, to: string) =>
       Promise.resolve(to),
     ),
-    deleteEntry: vi.fn().mockResolvedValue(undefined),
+    moveEntry: vi.fn().mockImplementation((source: string, targetDir: string) => {
+      const name = source.split("/").pop() ?? source;
+      return Promise.resolve(targetDir ? `${targetDir}/${name}` : name);
+    }),
+    trashEntry: vi.fn().mockResolvedValue(undefined),
+    deleteEntryPermanently: vi.fn().mockResolvedValue(undefined),
+    duplicateNote: vi.fn().mockResolvedValue("new 1.md"),
+    mergeNotes: vi.fn().mockResolvedValue(undefined),
+    revealInFileManager: vi.fn().mockResolvedValue(undefined),
     readVaultSettings: vi.fn().mockResolvedValue({
       defaultNoteExtension: "md",
-      sortOrder: "foldersFirst",
+      sortOrder: "nameAsc",
       showHiddenFiles: false,
+      excludedFolders: [],
     }),
     writeVaultSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
     readAppSettings: vi.fn().mockResolvedValue({
@@ -40,9 +59,11 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       rightPanelOpen: false,
       leftSidebarWidth: 260,
       rightPanelWidth: 260,
+      recentVaults: [],
     }),
     writeAppSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
     setWindowZoom: vi.fn().mockImplementation((z) => Promise.resolve(z)),
+    saveWindowState: vi.fn().mockResolvedValue(undefined),
     readKeybindings: vi.fn().mockResolvedValue({}),
     writeKeybindings: vi.fn().mockImplementation((b) => Promise.resolve(b)),
     readVaultTheme: vi.fn().mockResolvedValue({
@@ -126,7 +147,7 @@ describe("DocumentStore & VaultService", () => {
     await store.open("other.md");
     store.updateContent("docs/a.md", "about to be deleted");
 
-    await service.deleteEntry("docs");
+    await service.trashEntry("docs");
 
     expect(store.get("docs/a.md")).toBeUndefined();
     expect(store.get("other.md")).toBeDefined();
@@ -175,7 +196,7 @@ describe("DocumentStore & VaultService", () => {
     expect(store.get("notes/a.md")).toBeUndefined();
     expect(store.get("notes/b.md")?.content).toBe("initial content");
 
-    await service.deleteEntry("notes/b.md");
+    await service.deleteEntryPermanently("notes/b.md");
     expect(store.get("notes/b.md")).toBeUndefined();
 
     store.dispose();
@@ -359,5 +380,44 @@ describe("DocumentStore & VaultService", () => {
 
     store.dispose();
     vi.useRealTimers();
+  });
+
+  it("emits file:moved on moveEntry, file:deleted on trash/merge, and reloads merged target", async () => {
+    let targetDiskContent = "target before merge";
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs({
+      readNote: vi.fn().mockImplementation((path: string) =>
+        Promise.resolve(path === "archive/target.md" ? targetDiskContent : "source body"),
+      ),
+      mergeNotes: vi.fn().mockImplementation(async () => {
+        targetDiskContent = "target before merge\n\nsource body";
+      }),
+    });
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 100);
+
+    await store.open("inbox/source.md");
+    await store.open("inbox/target.md");
+
+    // Moving folder remaps every open document inside it
+    await service.moveEntry("inbox", "archive");
+    expect(store.get("inbox/target.md")).toBeUndefined();
+    expect(store.get("archive/inbox/target.md")).toBeDefined();
+
+    // Merge closes source and reload updates target content
+    await store.open("archive/target.md");
+    await service.mergeNotes("archive/inbox/source.md", "archive/target.md");
+    expect(store.get("archive/inbox/source.md")).toBeUndefined();
+
+    await store.reload("archive/target.md");
+    expect(store.get("archive/target.md")?.content).toBe(
+      "target before merge\n\nsource body",
+    );
+
+    // Trashing folder removes remaining descendants
+    await service.trashEntry("archive/inbox");
+    expect(store.get("archive/inbox/target.md")).toBeUndefined();
+
+    store.dispose();
   });
 });

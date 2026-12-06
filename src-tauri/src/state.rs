@@ -11,9 +11,15 @@ pub const MAX_ZOOM: f64 = 1.50;
 pub const DEFAULT_PANEL_WIDTH: u32 = 260;
 pub const MIN_PANEL_WIDTH: u32 = 180;
 pub const MAX_PANEL_WIDTH: u32 = 520;
+pub const MIN_WINDOW_WIDTH: u32 = 720;
+pub const MIN_WINDOW_HEIGHT: u32 = 480;
+pub const MAX_WINDOW_DIMENSION: u32 = 16_384;
 pub const MAX_KEYBINDINGS: usize = 128;
 pub const MAX_KEYBINDING_CHARS: usize = 64;
 pub const MAX_DISABLED_SNIPPETS: usize = 64;
+pub const MAX_RECENT_VAULTS: usize = 10;
+pub const MAX_EXCLUDED_FOLDERS: usize = 128;
+pub const MAX_EXCLUDED_FOLDER_CHARS: usize = 256;
 pub const DEFAULT_ACCENT_COLOR: &str = "#0078d4";
 pub const DEFAULT_EDITOR_FONT_SIZE: u16 = 14;
 pub const MIN_EDITOR_FONT_SIZE: u16 = 11;
@@ -30,6 +36,8 @@ pub struct AppState {
     pub vault_root: Mutex<Option<PathBuf>>,
     /// Serializes read-modify-write cycles on files in `app_config_dir`.
     pub settings_io: Mutex<()>,
+    /// Last observed non-maximized logical window size `(width, height)`.
+    pub last_normal_window_size: Mutex<Option<(u32, u32)>>,
 }
 
 impl AppState {
@@ -43,6 +51,19 @@ impl AppState {
         self.settings_io
             .lock()
             .map_err(|_| String::from("Internal settings lock poisoned"))
+    }
+
+    pub fn record_normal_window_size(&self, width: u32, height: u32) {
+        if let Ok(mut guard) = self.last_normal_window_size.lock() {
+            *guard = Some((
+                width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIMENSION),
+                height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIMENSION),
+            ));
+        }
+    }
+
+    pub fn get_normal_window_size(&self) -> Option<(u32, u32)> {
+        self.last_normal_window_size.lock().ok().and_then(|g| *g)
     }
 }
 
@@ -66,7 +87,49 @@ pub struct TreeNode {
     pub relative_path: String,
     pub kind: NodeKind,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<TreeNode>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentVaultInfo {
+    pub id: String,
+    pub name: String,
+    pub parent_hint: String,
+}
+
+/// Deterministic 64-bit FNV-1a token for identifying a recent vault without exposing its path.
+pub fn recent_vault_id(canonical_path: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in canonical_path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub fn recent_vault_info_from_path(raw_path: &str) -> RecentVaultInfo {
+    let path = std::path::Path::new(raw_path);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| String::from("Vault"));
+    let parent_hint = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_default();
+    RecentVaultInfo {
+        id: recent_vault_id(raw_path),
+        name,
+        parent_hint,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,6 +152,19 @@ pub struct AppSettings {
     /// Owned by the Rust trust boundary; never accepted from or exposed to the frontend.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_vault_path: Option<String>,
+    /// Rust-owned list of canonical vault paths (most recent first); never sent to the frontend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_vault_paths: Vec<String>,
+    /// Read-only frontend projection derived from `recent_vault_paths`.
+    #[serde(default)]
+    pub recent_vaults: Vec<RecentVaultInfo>,
+    /// Rust-owned window geometry persisted across restarts; not exposed to the frontend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_maximized: bool,
     pub zoom_level: f64,
     pub swap_sidebars: bool,
     pub sidebar_open: bool,
@@ -101,6 +177,11 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             last_vault_path: None,
+            recent_vault_paths: Vec::new(),
+            recent_vaults: Vec::new(),
+            window_width: None,
+            window_height: None,
+            window_maximized: false,
             zoom_level: DEFAULT_ZOOM,
             swap_sidebars: false,
             sidebar_open: true,
@@ -116,12 +197,61 @@ impl AppSettings {
         self.zoom_level = sanitize_zoom(self.zoom_level);
         self.left_sidebar_width = self.left_sidebar_width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
         self.right_panel_width = self.right_panel_width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
+        self.window_width = self
+            .window_width
+            .map(|w| w.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIMENSION));
+        self.window_height = self
+            .window_height
+            .map(|h| h.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIMENSION));
+
+        let mut seen = HashSet::new();
+        let mut clean_paths = Vec::new();
+        for raw in std::mem::take(&mut self.recent_vault_paths) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                continue;
+            }
+            if seen.insert(trimmed.to_owned()) {
+                clean_paths.push(trimmed.to_owned());
+                if clean_paths.len() >= MAX_RECENT_VAULTS {
+                    break;
+                }
+            }
+        }
+        self.recent_vault_paths = clean_paths;
+        self.recent_vaults.clear();
         self
     }
 
-    /// Strip fields the webview must not see (absolute vault path).
+    pub fn record_recent_vault(&mut self, canonical_path: String) {
+        if canonical_path.trim().is_empty() || canonical_path.chars().any(char::is_control) {
+            return;
+        }
+        self.recent_vault_paths.retain(|item| item != &canonical_path);
+        self.recent_vault_paths.insert(0, canonical_path);
+        self.recent_vault_paths.truncate(MAX_RECENT_VAULTS);
+    }
+
+    pub fn remove_recent_vault_by_id(&mut self, id: &str) -> bool {
+        let before = self.recent_vault_paths.len();
+        self.recent_vault_paths
+            .retain(|path| recent_vault_id(path) != id);
+        self.recent_vault_paths.len() != before
+    }
+
+    /// Strip fields the webview must not see (absolute vault paths and window bounds)
+    /// and populate `recent_vaults`.
     pub fn for_frontend(mut self) -> Self {
+        self.recent_vaults = self
+            .recent_vault_paths
+            .iter()
+            .map(|path| recent_vault_info_from_path(path))
+            .collect();
         self.last_vault_path = None;
+        self.recent_vault_paths.clear();
+        self.window_width = None;
+        self.window_height = None;
+        self.window_maximized = false;
         self
     }
 }
@@ -211,8 +341,37 @@ impl VaultTheme {
 #[serde(rename_all = "camelCase")]
 pub enum SortOrder {
     #[default]
-    FoldersFirst,
-    Alphabetical,
+    #[serde(alias = "foldersFirst", alias = "alphabetical")]
+    NameAsc,
+    NameDesc,
+    ModifiedDesc,
+    ModifiedAsc,
+}
+
+pub fn sanitize_excluded_folder(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_EXCLUDED_FOLDER_CHARS
+        || trimmed.contains('\\')
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+
+    let mut segments = Vec::new();
+    for segment in trimmed.split('/') {
+        let part = segment.trim();
+        if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
+        segments.push(part);
+    }
+
+    if segments.first().is_some_and(|first| first.eq_ignore_ascii_case(".vaultn")) {
+        return None;
+    }
+
+    Some(segments.join("/"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,14 +380,16 @@ pub struct VaultSettings {
     pub default_note_extension: String,
     pub sort_order: SortOrder,
     pub show_hidden_files: bool,
+    pub excluded_folders: Vec<String>,
 }
 
 impl Default for VaultSettings {
     fn default() -> Self {
         Self {
             default_note_extension: String::from("md"),
-            sort_order: SortOrder::FoldersFirst,
+            sort_order: SortOrder::NameAsc,
             show_hidden_files: false,
+            excluded_folders: Vec::new(),
         }
     }
 }
@@ -241,6 +402,20 @@ impl VaultSettings {
             "md" | "markdown" | "txt" => ext,
             _ => String::from("md"),
         };
+
+        let mut seen = HashSet::new();
+        let mut clean_excluded = Vec::new();
+        for raw in std::mem::take(&mut self.excluded_folders) {
+            if let Some(normalized) = sanitize_excluded_folder(&raw)
+                && seen.insert(normalized.clone())
+            {
+                clean_excluded.push(normalized);
+                if clean_excluded.len() >= MAX_EXCLUDED_FOLDERS {
+                    break;
+                }
+            }
+        }
+        self.excluded_folders = clean_excluded;
         self
     }
 }
@@ -749,5 +924,59 @@ mod tests {
         collect_leaf_ids(&clean.root, &mut ids);
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn app_settings_recent_vaults_hide_paths_and_cap_list() {
+        let mut settings = AppSettings::default();
+        for i in 0..(MAX_RECENT_VAULTS + 4) {
+            settings.record_recent_vault(format!("/home/user/projects/vault-{i}"));
+        }
+        assert_eq!(settings.recent_vault_paths.len(), MAX_RECENT_VAULTS);
+        assert_eq!(
+            settings.recent_vault_paths[0],
+            format!("/home/user/projects/vault-{}", MAX_RECENT_VAULTS + 3)
+        );
+
+        let frontend = settings.clone().for_frontend();
+        assert!(frontend.last_vault_path.is_none());
+        assert!(frontend.recent_vault_paths.is_empty());
+        assert_eq!(frontend.recent_vaults.len(), MAX_RECENT_VAULTS);
+        assert_eq!(frontend.recent_vaults[0].parent_hint, "projects");
+
+        let json = serde_json::to_string(&frontend).unwrap();
+        assert!(!json.contains("/home/user"));
+        assert!(!json.contains("recentVaultPaths"));
+
+        let first_id = frontend.recent_vaults[0].id.clone();
+        assert!(settings.remove_recent_vault_by_id(&first_id));
+        assert_eq!(settings.recent_vault_paths.len(), MAX_RECENT_VAULTS - 1);
+    }
+
+    #[test]
+    fn vault_settings_sanitizes_excluded_folders_and_legacy_sort_aliases() {
+        let legacy: VaultSettings =
+            serde_json::from_str(r#"{ "sortOrder": "foldersFirst" }"#).unwrap();
+        assert_eq!(legacy.sort_order, SortOrder::NameAsc);
+
+        let legacy_alpha: VaultSettings =
+            serde_json::from_str(r#"{ "sortOrder": "alphabetical" }"#).unwrap();
+        assert_eq!(legacy_alpha.sort_order, SortOrder::NameAsc);
+
+        let raw = VaultSettings {
+            excluded_folders: vec![
+                String::from("  node_modules/ "),
+                String::from("archive/drafts"),
+                String::from("node_modules"),
+                String::from("../escape"),
+                String::from(".vaultn"),
+                String::from(".VAULTN/sub"),
+                String::from("bad\\path"),
+                String::from(""),
+            ],
+            ..VaultSettings::default()
+        };
+        let clean = raw.sanitized();
+        assert_eq!(clean.excluded_folders, vec!["node_modules", "archive/drafts"]);
     }
 }

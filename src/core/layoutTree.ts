@@ -380,7 +380,7 @@ export function selectTabInPane(
 }
 
 /**
- * Obsidian-style N-ary split:
+ * N-ary equal-distribution split:
  * - If the target leaf's direct parent already splits in `direction`, insert
  *   the new leaf directly beside it and equalize all siblings (`1 / n`).
  * - If the target leaf is root or its direct parent splits perpendicular to

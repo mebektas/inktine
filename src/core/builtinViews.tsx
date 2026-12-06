@@ -1,46 +1,27 @@
 import { EditorPane } from "../components/EditorPane";
-import type { OpenFileOptions, PendingCreate } from "../components/FileTree";
 import { FileIcon, FolderIcon, SettingsIcon, VaultIcon } from "../components/Icons";
 import { RightPanel } from "../components/RightPanel";
 import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
-import { Sidebar } from "../components/Sidebar";
+import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
 import { baseNameFromRelativePath } from "../lib/relativePath";
-import type { DocumentState, TreeNode, VaultInfo } from "../types/vault";
+import type { DocumentState, RecentVaultInfo, VaultInfo } from "../types/vault";
 import type { SidebarRegistry } from "./sidebarRegistry";
 import type { ViewRegistry } from "./viewRegistry";
 
 export interface MainViewHost {
   vault: VaultInfo | null;
+  recentVaults: RecentVaultInfo[];
   getDocument: (relativePath: string) => DocumentState | undefined;
   onOpenVault: () => void;
+  onOpenRecentVault: (id: string) => void;
+  onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
   settingsProps: SettingsViewProps;
 }
 
-export interface SidebarViewHost {
-  vault: VaultInfo | null;
-  tree: TreeNode[];
-  activeFilePath: string | null;
-  selectedFolderPath: string | null;
-  expandedFolders: Record<string, boolean>;
-  pendingCreate: PendingCreate | null;
-  errorMessage: string | null;
-  settingsOpen: boolean;
-  onDismissError: () => void;
-  onOpenVault: () => void;
-  onOpenSettings: () => void;
-  onRefreshTree: () => void;
-  onStartCreate: (kind: "note" | "folder") => void;
-  onSubmitCreate: (name: string) => void;
-  onCancelCreate: () => void;
-  onToggleFolder: (folderPath: string) => void;
-  onSelectFolder: (folderPath: string | null) => void;
-  onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
-  onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
-  onDeleteEntry: (relativePath: string) => Promise<void>;
-}
+export type SidebarViewHost = SidebarProps;
 
 export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void {
   registry.registerView({
@@ -52,7 +33,10 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
     render: ({ host }) => (
       <WelcomeView
         vault={host.vault}
+        recentVaults={host.recentVaults}
         onOpenVault={host.onOpenVault}
+        onOpenRecentVault={host.onOpenRecentVault}
+        onRemoveRecentVault={host.onRemoveRecentVault}
         onNewNote={host.onNewNote}
       />
     ),
@@ -101,30 +85,7 @@ export function registerBuiltinSidebarViews(
     slot: "left",
     order: 0,
     icon: FolderIcon,
-    render: ({ host }) => (
-      <Sidebar
-        vault={host.vault}
-        tree={host.tree}
-        activeFilePath={host.activeFilePath}
-        selectedFolderPath={host.selectedFolderPath}
-        expandedFolders={host.expandedFolders}
-        pendingCreate={host.pendingCreate}
-        errorMessage={host.errorMessage}
-        settingsOpen={host.settingsOpen}
-        onDismissError={host.onDismissError}
-        onOpenVault={host.onOpenVault}
-        onOpenSettings={host.onOpenSettings}
-        onRefreshTree={host.onRefreshTree}
-        onStartCreate={host.onStartCreate}
-        onSubmitCreate={host.onSubmitCreate}
-        onCancelCreate={host.onCancelCreate}
-        onToggleFolder={host.onToggleFolder}
-        onSelectFolder={host.onSelectFolder}
-        onOpenFile={host.onOpenFile}
-        onRenameEntry={host.onRenameEntry}
-        onDeleteEntry={host.onDeleteEntry}
-      />
-    ),
+    render: ({ host }) => <Sidebar {...host} />,
   });
 
   registry.registerSidebarView({

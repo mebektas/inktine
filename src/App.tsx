@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { OpenFileOptions, PendingCreate } from "./components/FileTree";
+import type { OpenFileOptions, RevealTarget } from "./components/FileTree";
+import { MergeNoteModal } from "./components/MergeNoteModal";
+import {
+  PermanentDeleteModal,
+  type PermanentDeleteRequest,
+} from "./components/PermanentDeleteModal";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SplitLayout } from "./components/SplitLayout";
 import type { TabDisplayMeta } from "./components/TabBar";
@@ -19,6 +24,15 @@ import {
 import { CommandRegistry } from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
+import {
+  computeNewFolderName,
+  computeSmartDatedNoteName,
+  computeToggleCollapseExpand,
+  getAncestorFolderPaths,
+  getSiblingNamesInTree,
+  listAllNoteFiles,
+  treeContainsFolder,
+} from "./core/explorerUtils";
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_PANEL_WIDTH,
@@ -83,7 +97,6 @@ import {
 } from "./lib/windowControls";
 import {
   baseNameFromRelativePath,
-  ensureNoteExtension,
   isSameOrDescendantPath,
   joinRelativePath,
   remapRenamedPath,
@@ -94,6 +107,8 @@ import type {
   AppSettings,
   CssSnippet,
   KeybindingsMap,
+  RecentVaultInfo,
+  SortOrder,
   TreeNode,
   VaultInfo,
   VaultLayout,
@@ -103,9 +118,29 @@ import type {
 
 const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   defaultNoteExtension: "md",
-  sortOrder: "foldersFirst",
+  sortOrder: "nameAsc",
   showHiddenFiles: false,
+  excludedFolders: [],
 };
+
+function areRecentVaultsEqual(
+  a: readonly RecentVaultInfo[],
+  b: readonly RecentVaultInfo[],
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].name !== b[i].name ||
+      a[i].parentHint !== b[i].parentHint
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function formatError(err: unknown): string {
   if (typeof err === "string") return err;
@@ -184,7 +219,11 @@ export default function App() {
     useState<TabContextMenuState | null>(null);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [revealTarget, setRevealTarget] = useState<RevealTarget | null>(null);
+  const [mergeSourcePath, setMergeSourcePath] = useState<string | null>(null);
+  const [permanentDeleteRequest, setPermanentDeleteRequest] =
+    useState<PermanentDeleteRequest | null>(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [vaultSettings, setVaultSettings] = useState<VaultSettings>(
     DEFAULT_VAULT_SETTINGS,
@@ -200,6 +239,12 @@ export default function App() {
 
   const vaultRef = useRef<VaultInfo | null>(vault);
   vaultRef.current = vault;
+
+  const treeRef = useRef<TreeNode[]>(tree);
+  treeRef.current = tree;
+
+  const vaultSettingsRef = useRef<VaultSettings>(vaultSettings);
+  vaultSettingsRef.current = vaultSettings;
 
   const appSettingsRef = useRef<AppSettings>(appSettings);
   appSettingsRef.current = appSettings;
@@ -221,7 +266,26 @@ export default function App() {
   focusedPaneIdRef.current = focusedPaneId;
   const layoutLoadedRef = useRef<boolean>(false);
   const nextTabSeqRef = useRef(1);
-  const nextCreateIdRef = useRef(1);
+  const revealSeqRef = useRef(1);
+
+  const ensureActiveTabsLoaded = useCallback(
+    (root: LayoutNode) => {
+      for (const leaf of listLeaves(root)) {
+        if (!leaf.activeTabId) {
+          continue;
+        }
+        const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
+        if (
+          active &&
+          core.viewRegistry.isFileBacked(active.viewType) &&
+          !core.documentStore.get(active.resourceId)
+        ) {
+          void core.documentStore.open(active.resourceId);
+        }
+      }
+    },
+    [core.documentStore, core.viewRegistry],
+  );
 
   const commitLayout = useCallback(
     (
@@ -239,6 +303,9 @@ export default function App() {
       focusedPaneIdRef.current = nextFocus;
       setLayoutRoot(nextRoot);
       setFocusedPaneId(nextFocus);
+      if (vaultRef.current) {
+        ensureActiveTabsLoaded(nextRoot);
+      }
       if (
         options?.persist !== false &&
         vaultRef.current &&
@@ -247,7 +314,7 @@ export default function App() {
         core.layoutPersister.schedule(serializeLayout(nextRoot, nextFocus));
       }
     },
-    [core.layoutPersister],
+    [core.layoutPersister, ensureActiveTabsLoaded],
   );
 
   const updateAppSettings = useCallback(
@@ -471,6 +538,7 @@ export default function App() {
       core.settingsPersister.flush(),
       core.themePersister.flush(),
       core.layoutPersister.flush(),
+      vaultFs.saveWindowState().catch(() => {}),
     ]);
   }, [
     core.documentStore,
@@ -593,11 +661,16 @@ export default function App() {
     const onWindowBlur = () => {
       void core.documentStore.flushAll();
     };
+    const onGlobalContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+    };
     window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("contextmenu", onGlobalContextMenu);
 
     return () => {
       active = false;
       window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("contextmenu", onGlobalContextMenu);
       unlistenResize?.();
       unlistenClose?.();
     };
@@ -614,7 +687,10 @@ export default function App() {
         layoutLoadedRef.current = false;
         setTabContextMenu(null);
         setSidebarError(null);
-        setPendingCreate(null);
+        setRenamingPath(null);
+        setRevealTarget(null);
+        setMergeSourcePath(null);
+        setPermanentDeleteRequest(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setSnippetsEmergencyDisabled(false);
@@ -625,13 +701,27 @@ export default function App() {
         void refreshVaultData(true).catch((err) => {
           setSidebarError(formatError(err));
         });
+        void core.vaultService
+          .readAppSettings()
+          .then((latest) => {
+            const cur = appSettingsRef.current;
+            if (!areRecentVaultsEqual(cur.recentVaults, latest.recentVaults)) {
+              const merged = { ...cur, recentVaults: latest.recentVaults };
+              appSettingsRef.current = merged;
+              setAppSettings(merged);
+            }
+          })
+          .catch(() => {});
       }),
       core.eventBus.on("vault:closed", () => {
         vaultLoadSeqRef.current += 1;
         layoutLoadedRef.current = false;
         setTabContextMenu(null);
         setSidebarError(null);
-        setPendingCreate(null);
+        setRenamingPath(null);
+        setRevealTarget(null);
+        setMergeSourcePath(null);
+        setPermanentDeleteRequest(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setVaultSettings(DEFAULT_VAULT_SETTINGS);
@@ -662,7 +752,8 @@ export default function App() {
           cur.sidebarOpen === settings.sidebarOpen &&
           cur.rightPanelOpen === settings.rightPanelOpen &&
           cur.leftSidebarWidth === settings.leftSidebarWidth &&
-          cur.rightPanelWidth === settings.rightPanelWidth
+          cur.rightPanelWidth === settings.rightPanelWidth &&
+          areRecentVaultsEqual(cur.recentVaults, settings.recentVaults)
         ) {
           return;
         }
@@ -675,6 +766,7 @@ export default function App() {
         }
       }),
       core.eventBus.on("settings:vault-changed", ({ settings }) => {
+        vaultSettingsRef.current = settings;
         setVaultSettings(settings);
         void core.vaultService.refreshTree().catch((err) => {
           setSidebarError(formatError(err));
@@ -703,7 +795,11 @@ export default function App() {
         core.snippetManager.apply(snippetsRef.current, next.disabledSnippets);
       }),
       core.eventBus.on("tree:refreshed", ({ tree: nextTree }) => {
+        treeRef.current = nextTree;
         setTree(nextTree);
+        setSelectedFolderPath((prev) =>
+          prev && !treeContainsFolder(nextTree, prev) ? null : prev,
+        );
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
         setTabContextMenu(null);
@@ -715,6 +811,12 @@ export default function App() {
           ),
         );
         setSelectedFolderPath((prev) =>
+          prev ? remapRenamedPath(prev, fromPath, toPath) : null,
+        );
+        setRenamingPath((prev) =>
+          prev ? remapRenamedPath(prev, fromPath, toPath) : null,
+        );
+        setMergeSourcePath((prev) =>
           prev ? remapRenamedPath(prev, fromPath, toPath) : null,
         );
         setExpandedFolders((prev) =>
@@ -731,6 +833,12 @@ export default function App() {
           ),
         );
         setSelectedFolderPath((prev) =>
+          prev && isSameOrDescendantPath(prev, relativePath) ? null : prev,
+        );
+        setRenamingPath((prev) =>
+          prev && isSameOrDescendantPath(prev, relativePath) ? null : prev,
+        );
+        setMergeSourcePath((prev) =>
           prev && isSameOrDescendantPath(prev, relativePath) ? null : prev,
         );
         setExpandedFolders((prev) => pruneExpandedFolders(prev, relativePath));
@@ -960,6 +1068,9 @@ export default function App() {
       targetIndex?: number,
     ) => {
       flushActiveDocumentInPane(fromPaneId);
+      if (toPaneId !== fromPaneId) {
+        flushActiveDocumentInPane(toPaneId);
+      }
       const nextRoot = moveTab(
         layoutRootRef.current,
         fromPaneId,
@@ -1225,34 +1336,69 @@ export default function App() {
     handleToggleSidebar,
   ]);
 
+  const flushBeforeVaultChange = useCallback(async () => {
+    await Promise.all([
+      core.documentStore.flushAll(),
+      core.themePersister.flush(),
+      core.layoutPersister.flush(),
+    ]);
+  }, [core.documentStore, core.layoutPersister, core.themePersister]);
+
   const handleOpenVault = useCallback(async () => {
     setSidebarError(null);
     try {
-      await Promise.all([
-        core.documentStore.flushAll(),
-        core.themePersister.flush(),
-        core.layoutPersister.flush(),
-      ]);
+      await flushBeforeVaultChange();
       await core.vaultService.pickAndOpenVault();
     } catch (err) {
       setSidebarError(formatError(err));
     }
-  }, [
-    core.documentStore,
-    core.layoutPersister,
-    core.themePersister,
-    core.vaultService,
-  ]);
+  }, [core.vaultService, flushBeforeVaultChange]);
 
-  const handleRefreshTree = useCallback(async () => {
-    if (!vault) return;
+  const handleOpenRecentVault = useCallback(
+    async (id: string) => {
+      setSidebarError(null);
+      try {
+        await flushBeforeVaultChange();
+        await core.vaultService.openRecentVault(id);
+      } catch (err) {
+        setSidebarError(formatError(err));
+        void core.vaultService
+          .readAppSettings()
+          .then((latest) => {
+            const cur = appSettingsRef.current;
+            if (!areRecentVaultsEqual(cur.recentVaults, latest.recentVaults)) {
+              const merged = { ...cur, recentVaults: latest.recentVaults };
+              appSettingsRef.current = merged;
+              setAppSettings(merged);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [core.vaultService, flushBeforeVaultChange],
+  );
+
+  const handleRemoveRecentVault = useCallback(
+    async (id: string) => {
+      setSidebarError(null);
+      try {
+        await core.vaultService.removeRecentVault(id);
+      } catch (err) {
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.vaultService],
+  );
+
+  const handleCloseVault = useCallback(async () => {
     setSidebarError(null);
     try {
-      await refreshVaultData();
+      await flushBeforeVaultChange();
+      await core.vaultService.closeVault();
     } catch (err) {
       setSidebarError(formatError(err));
     }
-  }, [refreshVaultData, vault]);
+  }, [core.vaultService, flushBeforeVaultChange]);
 
   const handleOpenFile = useCallback(
     async (relativePath: string, options?: OpenFileOptions) => {
@@ -1306,77 +1452,151 @@ export default function App() {
     ],
   );
 
-  const handleStartCreate = useCallback(
-    (kind: "note" | "folder") => {
-      if (!vault) return;
+  const handleCreateSmartNote = useCallback(
+    async (parentPath: string | null) => {
+      if (!vaultRef.current) return;
       setSidebarError(null);
       if (!appSettingsRef.current.sidebarOpen) {
         updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
       }
-      if (selectedFolderPath) {
-        setExpandedFolders((prev) => ({
-          ...prev,
-          [selectedFolderPath]: true,
-        }));
+      if (parentPath) {
+        const ancestors = [...getAncestorFolderPaths(parentPath), parentPath];
+        setExpandedFolders((prev) => {
+          const next = { ...prev };
+          for (const dir of ancestors) {
+            next[dir] = true;
+          }
+          return next;
+        });
       }
-      setPendingCreate({
-        id: nextCreateIdRef.current++,
-        kind,
-        parentPath: selectedFolderPath,
-      });
-    },
-    [selectedFolderPath, updateAppSettings, vault],
-  );
-
-  const handleSubmitCreate = useCallback(
-    async (rawName: string) => {
-      if (!pendingCreate) return;
-      const createRequest = pendingCreate;
-      setPendingCreate(null);
-      setSidebarError(null);
-
       try {
-        if (createRequest.kind === "note") {
-          const finalName = ensureNoteExtension(
-            rawName,
-            vaultSettings.defaultNoteExtension,
+        const siblings = [...getSiblingNamesInTree(treeRef.current, parentPath)];
+        let created: TreeNode | null = null;
+        for (let attempt = 0; attempt < 32; attempt += 1) {
+          const fileName = computeSmartDatedNoteName(
+            siblings,
+            vaultSettingsRef.current.defaultNoteExtension,
           );
-          const targetRelPath = joinRelativePath(
-            createRequest.parentPath,
-            finalName,
-          );
-          await core.vaultService.createNote(targetRelPath);
-          await core.vaultService.refreshTree();
-          await handleOpenFile(targetRelPath);
-        } else {
-          const targetRelPath = joinRelativePath(
-            createRequest.parentPath,
-            rawName,
-          );
-          await core.vaultService.createFolder(targetRelPath);
-          setExpandedFolders((prev) => ({
-            ...prev,
-            [targetRelPath]: true,
-          }));
-          setSelectedFolderPath(targetRelPath);
-          await core.vaultService.refreshTree();
+          const targetRelPath = joinRelativePath(parentPath, fileName);
+          try {
+            created = await core.vaultService.createNote(targetRelPath);
+            break;
+          } catch (err) {
+            if (formatError(err) === "Target already exists") {
+              siblings.push(fileName);
+              continue;
+            }
+            throw err;
+          }
         }
+        if (!created) {
+          throw new Error("Could not allocate a unique filename for the new note");
+        }
+        await core.vaultService.refreshTree();
+        await handleOpenFile(created.relativePath);
+        setRenamingPath(created.relativePath);
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [
-      core.vaultService,
-      handleOpenFile,
-      pendingCreate,
-      vaultSettings.defaultNoteExtension,
-    ],
+    [core.vaultService, handleOpenFile, updateAppSettings],
+  );
+
+  const handleCreateNewFolder = useCallback(
+    async (parentPath: string | null) => {
+      if (!vaultRef.current) return;
+      setSidebarError(null);
+      if (!appSettingsRef.current.sidebarOpen) {
+        updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
+      }
+      if (parentPath) {
+        const ancestors = [...getAncestorFolderPaths(parentPath), parentPath];
+        setExpandedFolders((prev) => {
+          const next = { ...prev };
+          for (const dir of ancestors) {
+            next[dir] = true;
+          }
+          return next;
+        });
+      }
+      try {
+        const siblings = [...getSiblingNamesInTree(treeRef.current, parentPath)];
+        let created: TreeNode | null = null;
+        for (let attempt = 0; attempt < 32; attempt += 1) {
+          const folderName = computeNewFolderName(siblings);
+          const targetRelPath = joinRelativePath(parentPath, folderName);
+          try {
+            created = await core.vaultService.createFolder(targetRelPath);
+            break;
+          } catch (err) {
+            if (formatError(err) === "Target already exists") {
+              siblings.push(folderName);
+              continue;
+            }
+            throw err;
+          }
+        }
+        if (!created) {
+          throw new Error("Could not allocate a unique name for the new folder");
+        }
+        setSelectedFolderPath(created.relativePath);
+        await core.vaultService.refreshTree();
+        setRenamingPath(created.relativePath);
+      } catch (err) {
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.vaultService, updateAppSettings],
+  );
+
+  const handleChangeSortOrder = useCallback(
+    (order: SortOrder) => {
+      if (vaultSettingsRef.current.sortOrder === order) {
+        return;
+      }
+      void handleUpdateVaultSettings({
+        ...vaultSettingsRef.current,
+        sortOrder: order,
+      });
+    },
+    [handleUpdateVaultSettings],
+  );
+
+  const handleToggleCollapseExpand = useCallback(() => {
+    setExpandedFolders((prev) =>
+      computeToggleCollapseExpand(treeRef.current, prev),
+    );
+  }, []);
+
+  const handleCollapseAll = useCallback(() => {
+    setExpandedFolders({});
+  }, []);
+
+  const handleSplitFile = useCallback(
+    (filePath: string, direction: SplitDirection) => {
+      const fileTab: PaneTab = {
+        id: `md:${filePath}:${nextTabSeqRef.current++}`,
+        viewType: "markdown",
+        resourceId: filePath,
+        title: baseNameFromRelativePath(filePath),
+      };
+      splitPaneWithTab(focusedPaneIdRef.current, fileTab, direction);
+    },
+    [splitPaneWithTab],
   );
 
   const handleRenameEntry = useCallback(
     async (relativePath: string, newName: string) => {
       setSidebarError(null);
-      const nextRelativePath = replaceBaseName(relativePath, newName);
+      const trimmedName = newName.trim();
+      if (!trimmedName) {
+        return;
+      }
+      if (trimmedName.includes("/") || trimmedName.includes("\\")) {
+        setSidebarError("Name cannot contain '/' or '\\'.");
+        return;
+      }
+      const nextRelativePath = replaceBaseName(relativePath, trimmedName);
       if (nextRelativePath === relativePath) {
         return;
       }
@@ -1391,11 +1611,77 @@ export default function App() {
     [core.vaultService],
   );
 
-  const handleDeleteEntry = useCallback(
+  const handleDuplicateNote = useCallback(
     async (relativePath: string) => {
       setSidebarError(null);
       try {
-        await core.vaultService.deleteEntry(relativePath);
+        await core.documentStore.flush(relativePath);
+        const duplicatedPath = await core.vaultService.duplicateNote(relativePath);
+        await core.vaultService.refreshTree();
+        await handleOpenFile(duplicatedPath, { openInNewTab: true });
+      } catch (err) {
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.documentStore, core.vaultService, handleOpenFile],
+  );
+
+  const handleConfirmMergeNote = useCallback(
+    async (sourcePath: string, targetPath: string) => {
+      setMergeSourcePath(null);
+      setSidebarError(null);
+      try {
+        await Promise.all([
+          core.documentStore.flush(sourcePath),
+          core.documentStore.flush(targetPath),
+        ]);
+        await core.vaultService.mergeNotes(sourcePath, targetPath);
+        await core.documentStore.reload(targetPath);
+        await core.vaultService.refreshTree();
+        await handleOpenFile(targetPath);
+      } catch (err) {
+        setSidebarError(formatError(err));
+        void core.documentStore.reload(targetPath).catch(() => {});
+        void core.vaultService.refreshTree().catch(() => {});
+      }
+    },
+    [core.documentStore, core.vaultService, handleOpenFile],
+  );
+
+  const handleRevealInFileManager = useCallback(
+    async (relativePath: string) => {
+      setSidebarError(null);
+      try {
+        await core.vaultService.revealInFileManager(relativePath);
+      } catch (err) {
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.vaultService],
+  );
+
+  const handleTrashEntry = useCallback(
+    async (relativePath: string) => {
+      setSidebarError(null);
+      try {
+        await core.vaultService.trashEntry(relativePath);
+        await core.vaultService.refreshTree();
+      } catch (err) {
+        setPermanentDeleteRequest({
+          relativePath,
+          errorMessage: formatError(err),
+        });
+      }
+    },
+    [core.vaultService],
+  );
+
+  const handleConfirmPermanentDelete = useCallback(
+    async (relativePath: string) => {
+      setPermanentDeleteRequest(null);
+      setSidebarError(null);
+      try {
+        await core.vaultService.deleteEntryPermanently(relativePath);
         await core.vaultService.refreshTree();
       } catch (err) {
         setSidebarError(formatError(err));
@@ -1444,6 +1730,32 @@ export default function App() {
       ? activeTab.resourceId
       : null;
 
+  const allNoteFiles = useMemo(() => listAllNoteFiles(tree), [tree]);
+
+  const handleRevealActiveFile = useCallback(() => {
+    if (!activeFilePath) {
+      return;
+    }
+    if (!appSettingsRef.current.sidebarOpen) {
+      updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
+    }
+    const ancestors = getAncestorFolderPaths(activeFilePath);
+    if (ancestors.length > 0) {
+      setExpandedFolders((prev) => {
+        const next = { ...prev };
+        for (const dir of ancestors) {
+          next[dir] = true;
+        }
+        return next;
+      });
+    }
+    setSelectedFolderPath(null);
+    setRevealTarget({
+      id: revealSeqRef.current++,
+      path: activeFilePath,
+    });
+  }, [activeFilePath, updateAppSettings]);
+
   const resolveTabMeta = useCallback(
     (tab: PaneTab): TabDisplayMeta => {
       const descriptor = core.viewRegistry.getView(tab.viewType);
@@ -1466,11 +1778,20 @@ export default function App() {
 
   const mainViewHost: MainViewHost = {
     vault,
+    recentVaults: appSettings.recentVaults,
     getDocument: (relativePath) => documents.get(relativePath),
     onOpenVault: () => {
       void handleOpenVault();
     },
-    onNewNote: () => handleStartCreate("note"),
+    onOpenRecentVault: (id) => {
+      void handleOpenRecentVault(id);
+    },
+    onRemoveRecentVault: (id) => {
+      void handleRemoveRecentVault(id);
+    },
+    onNewNote: () => {
+      void handleCreateSmartNote(selectedFolderPath);
+    },
     onChangeContent: (relativePath, nextContent) => {
       core.documentStore.updateContent(relativePath, nextContent);
     },
@@ -1502,33 +1823,54 @@ export default function App() {
 
   const sidebarHost: SidebarViewHost = {
     vault,
+    recentVaults: appSettings.recentVaults,
     tree,
+    sortOrder: vaultSettings.sortOrder,
     activeFilePath,
     selectedFolderPath,
     expandedFolders,
-    pendingCreate,
+    renamingPath,
+    revealTarget,
     errorMessage: sidebarError,
     settingsOpen: activeTab?.viewType === "settings",
     onDismissError: () => setSidebarError(null),
     onOpenVault: () => {
       void handleOpenVault();
     },
+    onOpenRecentVault: (id) => {
+      void handleOpenRecentVault(id);
+    },
+    onCloseVault: () => {
+      void handleCloseVault();
+    },
     onOpenSettings: handleOpenSettings,
-    onRefreshTree: () => {
-      void handleRefreshTree();
+    onCreateSmartNote: (parentPath) => {
+      void handleCreateSmartNote(parentPath);
     },
-    onStartCreate: handleStartCreate,
-    onSubmitCreate: (name) => {
-      void handleSubmitCreate(name);
+    onCreateNewFolder: (parentPath) => {
+      void handleCreateNewFolder(parentPath);
     },
-    onCancelCreate: () => setPendingCreate(null),
+    onChangeSortOrder: handleChangeSortOrder,
+    onToggleCollapseExpand: handleToggleCollapseExpand,
+    onCollapseAll: handleCollapseAll,
+    onRevealActiveFile: handleRevealActiveFile,
     onToggleFolder: handleToggleFolder,
     onSelectFolder: setSelectedFolderPath,
     onOpenFile: (path, options) => {
       void handleOpenFile(path, options);
     },
+    onSplitFile: handleSplitFile,
+    onStartRename: setRenamingPath,
+    onCancelRename: () => setRenamingPath(null),
     onRenameEntry: handleRenameEntry,
-    onDeleteEntry: handleDeleteEntry,
+    onDuplicateNote: (path) => {
+      void handleDuplicateNote(path);
+    },
+    onRequestMergeNote: setMergeSourcePath,
+    onRevealInFileManager: (path) => {
+      void handleRevealInFileManager(path);
+    },
+    onTrashEntry: handleTrashEntry,
   };
 
   const leftSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("left")[0];
@@ -1539,7 +1881,10 @@ export default function App() {
       return (
         <WelcomeView
           vault={vault}
+          recentVaults={appSettings.recentVaults}
           onOpenVault={mainViewHost.onOpenVault}
+          onOpenRecentVault={mainViewHost.onOpenRecentVault}
+          onRemoveRecentVault={mainViewHost.onRemoveRecentVault}
           onNewNote={mainViewHost.onNewNote}
         />
       );
@@ -1550,7 +1895,10 @@ export default function App() {
       return (
         <WelcomeView
           vault={vault}
+          recentVaults={appSettings.recentVaults}
           onOpenVault={mainViewHost.onOpenVault}
+          onOpenRecentVault={mainViewHost.onOpenRecentVault}
+          onRemoveRecentVault={mainViewHost.onRemoveRecentVault}
           onNewNote={mainViewHost.onNewNote}
         />
       );
@@ -1636,7 +1984,12 @@ export default function App() {
   };
 
   return (
-    <div className={`app-shell${windowMaximized ? " is-maximized" : ""}`}>
+    <div
+      className={`app-shell${windowMaximized ? " is-maximized" : ""}`}
+      onContextMenu={(e) => {
+        e.preventDefault();
+      }}
+    >
       <WindowResizeFrame disabled={windowMaximized} />
       <TitleBar
         vault={vault}
@@ -1685,6 +2038,23 @@ export default function App() {
         onCloseOtherTabs={handleCloseOtherTabs}
         onCloseTabsToRight={handleCloseTabsToRight}
         onCloseAllTabs={handleCloseAllTabs}
+      />
+
+      <MergeNoteModal
+        sourcePath={mergeSourcePath}
+        candidates={allNoteFiles}
+        onConfirm={(source, target) => {
+          void handleConfirmMergeNote(source, target);
+        }}
+        onClose={() => setMergeSourcePath(null)}
+      />
+
+      <PermanentDeleteModal
+        request={permanentDeleteRequest}
+        onConfirm={(path) => {
+          void handleConfirmPermanentDelete(path);
+        }}
+        onCancel={() => setPermanentDeleteRequest(null)}
       />
     </div>
   );

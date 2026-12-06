@@ -268,8 +268,8 @@ pub fn resolve_vault_meta_file(vault_root: &Path, filename: &str) -> Result<Path
     Ok(target)
 }
 
-/// Read a regular non-symlink UTF-8 file up to `max_bytes`.
-pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, String> {
+/// Read a regular non-symlink file as raw bytes up to `max_bytes`.
+pub fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let meta = ensure_not_symlink(path)?;
     if !meta.is_file() {
         return Err(String::from("Target is not a regular file"));
@@ -288,6 +288,12 @@ pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, String> 
         return Err(format!("File exceeds maximum allowed size ({max_bytes} bytes)"));
     }
 
+    Ok(buf)
+}
+
+/// Read a regular non-symlink UTF-8 file up to `max_bytes`.
+pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let buf = read_bounded_bytes(path, max_bytes)?;
     String::from_utf8(buf).map_err(|_| String::from("File is not valid UTF-8"))
 }
 

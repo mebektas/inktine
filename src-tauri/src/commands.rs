@@ -1,22 +1,25 @@
 use std::cmp::Ordering;
 use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::security::{
-    atomic_write_file, parse_safe_relative_components, read_bounded_utf8, read_vault_css_snippets,
-    resolve_existing_path, resolve_new_path, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
+    atomic_write_file, parse_safe_relative_components, read_bounded_bytes, read_bounded_utf8,
+    read_vault_css_snippets, resolve_existing_path, resolve_new_path, MAX_NOTE_BYTES,
+    MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
     load_app_settings, load_keybindings, load_vault_layout, load_vault_settings, load_vault_theme,
     save_app_settings, save_keybindings, save_vault_layout, save_vault_settings, save_vault_theme,
 };
 use crate::state::{
-    sanitize_zoom, AppSettings, AppState, CssSnippet, KeybindingsMap, NodeKind, SortOrder,
-    TreeNode, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
+    recent_vault_id, sanitize_zoom, AppSettings, AppState, CssSnippet, KeybindingsMap, NodeKind,
+    SortOrder, TreeNode, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
 };
 
 fn vault_name_from_path(path: &Path) -> String {
@@ -58,6 +61,9 @@ where
     S: FnOnce(&AppSettings) -> Result<AppSettings, String>,
 {
     let mut settings = load()?;
+    if let Some(ref opened) = path {
+        settings.record_recent_vault(opened.clone());
+    }
     settings.last_vault_path = path;
     save(&settings).map(|_| ())
 }
@@ -74,9 +80,51 @@ where
     let current = load()?;
     let next = AppSettings {
         last_vault_path: current.last_vault_path,
+        recent_vault_paths: current.recent_vault_paths,
+        recent_vaults: Vec::new(),
+        window_width: current.window_width,
+        window_height: current.window_height,
+        window_maximized: current.window_maximized,
         ..settings
     };
     Ok(save(&next)?.for_frontend())
+}
+
+fn persist_window_state_with<L, S>(
+    load: L,
+    save: S,
+    normal_size: Option<(u32, u32)>,
+    maximized: Option<bool>,
+) -> Result<(), String>
+where
+    L: FnOnce() -> Result<AppSettings, String>,
+    S: FnOnce(&AppSettings) -> Result<AppSettings, String>,
+{
+    let mut settings = load()?;
+    if let Some((w, h)) = normal_size {
+        settings.window_width = Some(w);
+        settings.window_height = Some(h);
+    }
+    if let Some(is_max) = maximized {
+        settings.window_maximized = is_max;
+    }
+    save(&settings).map(|_| ())
+}
+
+pub fn logical_window_size(window: &WebviewWindow) -> Option<(u32, u32)> {
+    let size = window.inner_size().ok()?;
+    if size.width == 0 || size.height == 0 {
+        return None;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let factor = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let logical_w = (f64::from(size.width) / factor).round().max(1.0) as u32;
+    let logical_h = (f64::from(size.height) / factor).round().max(1.0) as u32;
+    Some((logical_w, logical_h))
 }
 
 /// Update only `last_vault_path`, preserving every other global setting on disk.
@@ -94,17 +142,55 @@ fn persist_last_vault_path(
     )
 }
 
+fn cmp_node_name_asc(a: &TreeNode, b: &TreeNode) -> Ordering {
+    a.name
+        .to_lowercase()
+        .cmp(&b.name.to_lowercase())
+        .then_with(|| a.name.cmp(&b.name))
+}
+
 fn sort_tree_nodes(nodes: &mut [TreeNode], sort_order: SortOrder) {
-    nodes.sort_by(|a, b| match sort_order {
-        SortOrder::FoldersFirst => match (a.kind, b.kind) {
+    nodes.sort_by(|a, b| {
+        let kind_ord = match (a.kind, b.kind) {
             (NodeKind::Folder, NodeKind::File) => Ordering::Less,
             (NodeKind::File, NodeKind::Folder) => Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)),
-        },
-        SortOrder::Alphabetical => {
-            a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name))
+            _ => Ordering::Equal,
+        };
+        if kind_ord != Ordering::Equal {
+            return kind_ord;
+        }
+        match sort_order {
+            SortOrder::NameAsc => cmp_node_name_asc(a, b),
+            SortOrder::NameDesc => cmp_node_name_asc(b, a),
+            SortOrder::ModifiedDesc => b
+                .modified_ms
+                .unwrap_or(0)
+                .cmp(&a.modified_ms.unwrap_or(0))
+                .then_with(|| cmp_node_name_asc(a, b)),
+            SortOrder::ModifiedAsc => a
+                .modified_ms
+                .unwrap_or(0)
+                .cmp(&b.modified_ms.unwrap_or(0))
+                .then_with(|| cmp_node_name_asc(a, b)),
         }
     });
+}
+
+fn metadata_modified_ms(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
+}
+
+fn is_folder_excluded(name: &str, relative_path: &str, excluded_folders: &[String]) -> bool {
+    excluded_folders.iter().any(|pattern| {
+        if pattern.contains('/') {
+            relative_path == pattern
+        } else {
+            name == pattern || relative_path == pattern
+        }
+    })
 }
 
 fn collect_tree(
@@ -113,6 +199,7 @@ fn collect_tree(
     depth: usize,
     sort_order: SortOrder,
     show_hidden_files: bool,
+    excluded_folders: &[String],
 ) -> Result<Vec<TreeNode>, String> {
     if depth >= MAX_TREE_DEPTH {
         return Ok(Vec::new());
@@ -156,8 +243,12 @@ fn collect_tree(
         let mut segments = prefix_segments.to_vec();
         segments.push(name.to_owned());
         let relative_path = format_rel_path(&segments);
+        let modified_ms = entry.metadata().ok().and_then(|m| metadata_modified_ms(&m));
 
         if file_type.is_dir() {
+            if is_folder_excluded(name, &relative_path, excluded_folders) {
+                continue;
+            }
             // A single unreadable subdirectory should not fail the entire vault tree.
             let children = collect_tree(
                 &entry.path(),
@@ -165,12 +256,14 @@ fn collect_tree(
                 depth + 1,
                 sort_order,
                 show_hidden_files,
+                excluded_folders,
             )
             .unwrap_or_default();
             nodes.push(TreeNode {
                 name: name.to_owned(),
                 relative_path,
                 kind: NodeKind::Folder,
+                modified_ms,
                 children: Some(children),
             });
         } else if file_type.is_file() {
@@ -178,6 +271,7 @@ fn collect_tree(
                 name: name.to_owned(),
                 relative_path,
                 kind: NodeKind::File,
+                modified_ms,
                 children: None,
             });
         }
@@ -276,6 +370,11 @@ pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
         return Ok(None);
     };
 
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    if settings.recent_vault_paths.first().map(String::as_str) != Some(canonical_str.as_str()) {
+        let _ = persist_last_vault_path(&app, &state, Some(canonical_str));
+    }
+
     let info = VaultInfo {
         name: vault_name_from_path(&canonical),
     };
@@ -332,6 +431,66 @@ pub fn close_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), Str
 }
 
 #[tauri::command]
+pub fn open_recent_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<VaultInfo, String> {
+    let matched_path = {
+        let _io = state.lock_settings_io()?;
+        let settings = load_app_settings(&app)?;
+        settings
+            .recent_vault_paths
+            .into_iter()
+            .find(|path| recent_vault_id(path) == id)
+            .ok_or_else(|| String::from("Recent vault entry not found"))?
+    };
+
+    let canonical = match canonicalize_vault_dir(Path::new(&matched_path)) {
+        Ok(dir) => dir,
+        Err(_) => {
+            if let Ok(_io) = state.lock_settings_io()
+                && let Ok(mut settings) = load_app_settings(&app)
+                && settings.remove_recent_vault_by_id(&id)
+            {
+                let _ = save_app_settings(&app, &settings);
+            }
+            return Err(String::from("Recent vault folder no longer exists"));
+        }
+    };
+
+    let info = VaultInfo {
+        name: vault_name_from_path(&canonical),
+    };
+    persist_last_vault_path(
+        &app,
+        &state,
+        Some(canonical.to_string_lossy().into_owned()),
+    )?;
+
+    {
+        let mut guard = state.lock_vault_root()?;
+        *guard = Some(canonical);
+    }
+
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn remove_recent_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AppSettings, String> {
+    let _io = state.lock_settings_io()?;
+    let mut settings = load_app_settings(&app)?;
+    if settings.remove_recent_vault_by_id(&id) {
+        return Ok(save_app_settings(&app, &settings)?.for_frontend());
+    }
+    Ok(settings.for_frontend())
+}
+
+#[tauri::command]
 pub fn read_app_settings(app: AppHandle) -> Result<AppSettings, String> {
     Ok(load_app_settings(&app).unwrap_or_default().for_frontend())
 }
@@ -360,6 +519,34 @@ pub fn set_window_zoom(window: WebviewWindow, zoom: f64) -> Result<f64, String> 
         .set_zoom(clamped)
         .map_err(|e| format!("Failed to set zoom: {e}"))?;
     Ok(clamped)
+}
+
+#[tauri::command]
+pub fn save_window_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    let normal_size = if !maximized && !minimized {
+        if let Some((w, h)) = logical_window_size(&window) {
+            state.record_normal_window_size(w, h);
+            Some((w, h))
+        } else {
+            state.get_normal_window_size()
+        }
+    } else {
+        state.get_normal_window_size()
+    };
+
+    let _io = state.lock_settings_io()?;
+    persist_window_state_with(
+        || load_app_settings(&app),
+        |next| save_app_settings(&app, next),
+        normal_size,
+        (!minimized).then_some(maximized),
+    )
 }
 
 #[tauri::command]
@@ -423,6 +610,7 @@ pub fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>, Stri
         0,
         vault_settings.sort_order,
         vault_settings.show_hidden_files,
+        &vault_settings.excluded_folders,
     )
 }
 
@@ -475,10 +663,15 @@ pub fn create_note(state: State<'_, AppState>, relative_path: String) -> Result<
         .cloned()
         .ok_or_else(|| String::from("Invalid note name"))?;
 
+    let modified_ms = fs::symlink_metadata(&target)
+        .ok()
+        .and_then(|m| metadata_modified_ms(&m));
+
     Ok(TreeNode {
         name,
         relative_path: format_rel_path(&segments),
         kind: NodeKind::File,
+        modified_ms,
         children: None,
     })
 }
@@ -504,11 +697,15 @@ pub fn create_folder(state: State<'_, AppState>, relative_path: String) -> Resul
         .last()
         .cloned()
         .ok_or_else(|| String::from("Invalid folder name"))?;
+    let modified_ms = fs::symlink_metadata(&target)
+        .ok()
+        .and_then(|m| metadata_modified_ms(&m));
 
     Ok(TreeNode {
         name,
         relative_path: format_rel_path(&segments),
         kind: NodeKind::Folder,
+        modified_ms,
         children: Some(Vec::new()),
     })
 }
@@ -658,15 +855,86 @@ pub fn rename_entry(
     rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)
 }
 
+fn move_entry_in_vault(
+    vault_root: &Path,
+    source_rel_path: &str,
+    target_dir_rel_path: &str,
+) -> Result<String, String> {
+    let source_segments = parse_safe_relative_components(source_rel_path)?;
+    let src = resolve_existing_path(vault_root, source_rel_path)?;
+    let source_name = source_segments
+        .last()
+        .cloned()
+        .ok_or_else(|| String::from("Invalid source path"))?;
+
+    let target_trimmed = target_dir_rel_path.trim();
+    let (dst_parent, target_segments) = if target_trimmed.is_empty() {
+        (vault_root.to_path_buf(), Vec::new())
+    } else {
+        let segs = parse_safe_relative_components(target_trimmed)?;
+        let dir = resolve_existing_path(vault_root, target_trimmed)?;
+        let meta = fs::symlink_metadata(&dir)
+            .map_err(|e| format!("Failed to inspect target directory: {e}"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(String::from("Target path is not a valid directory"));
+        }
+        (dir, segs)
+    };
+
+    if target_segments.len() >= source_segments.len()
+        && target_segments[..source_segments.len()] == source_segments[..]
+    {
+        return Err(String::from("Cannot move a directory into itself"));
+    }
+
+    let mut to_segments = target_segments;
+    to_segments.push(source_name);
+    let to_rel_path = format_rel_path(&to_segments);
+    // Validate constructed destination path as well (e.g., moving a nested `.vaultn` to vault root).
+    let _ = parse_safe_relative_components(&to_rel_path)?;
+
+    let dst = dst_parent.join(
+        to_segments
+            .last()
+            .ok_or_else(|| String::from("Invalid destination path"))?,
+    );
+    if !dst.starts_with(vault_root) || dst == vault_root {
+        return Err(String::from("Target escapes vault boundary"));
+    }
+    if dst == src {
+        return Err(String::from("Entry is already in the target folder"));
+    }
+    if dst.starts_with(&src) {
+        return Err(String::from("Cannot move a directory into itself"));
+    }
+
+    match fs::symlink_metadata(&dst) {
+        Ok(_) => return Err(String::from("Target already exists")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("Failed to inspect destination: {err}")),
+    }
+
+    fs::rename(&src, &dst).map_err(|e| format!("Failed to move entry: {e}"))?;
+    Ok(to_rel_path)
+}
+
 #[tauri::command]
-pub fn delete_entry(state: State<'_, AppState>, relative_path: String) -> Result<(), String> {
-    let trimmed = relative_path.trim();
+pub fn move_entry(
+    state: State<'_, AppState>,
+    source_rel_path: String,
+    target_dir_rel_path: String,
+) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    move_entry_in_vault(&vault_root, &source_rel_path, &target_dir_rel_path)
+}
+
+fn delete_entry_permanently_in_vault(vault_root: &Path, rel_path: &str) -> Result<(), String> {
+    let trimmed = rel_path.trim();
     if trimmed.is_empty() || trimmed == "." {
         return Err(String::from("Cannot delete vault root"));
     }
 
-    let vault_root = require_vault_root(&state)?;
-    let target = resolve_existing_path(&vault_root, &relative_path)?;
+    let target = resolve_existing_path(vault_root, rel_path)?;
     if target == vault_root {
         return Err(String::from("Cannot delete vault root"));
     }
@@ -684,6 +952,248 @@ pub fn delete_entry(state: State<'_, AppState>, relative_path: String) -> Result
     } else {
         Err(String::from("Unsupported filesystem entry"))
     }
+}
+
+fn trash_entry_in_vault_with<F>(
+    vault_root: &Path,
+    rel_path: &str,
+    trash_fn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return Err(String::from("Cannot delete vault root"));
+    }
+
+    let target = resolve_existing_path(vault_root, rel_path)?;
+    if target == vault_root {
+        return Err(String::from("Cannot delete vault root"));
+    }
+
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|e| format!("Failed to inspect target: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(String::from("Cannot move symbolic links to trash"));
+    }
+
+    if meta.is_dir() {
+        validate_dir_for_removal(&target, 0)?;
+    } else if !meta.is_file() {
+        return Err(String::from("Unsupported filesystem entry"));
+    }
+
+    trash_fn(&target)
+}
+
+fn os_trash_delete(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|err| format!("Could not move item to system trash: {err}"))
+}
+
+#[tauri::command]
+pub fn trash_entry(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
+    let vault_root = require_vault_root(&state)?;
+    trash_entry_in_vault_with(&vault_root, &rel_path, os_trash_delete)
+}
+
+#[tauri::command]
+pub fn delete_entry_permanently(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
+    let vault_root = require_vault_root(&state)?;
+    delete_entry_permanently_in_vault(&vault_root, &rel_path)
+}
+
+fn split_file_stem_ext(file_name: &str) -> (&str, &str) {
+    match file_name.rfind('.') {
+        Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
+        _ => (file_name, ""),
+    }
+}
+
+fn duplicate_note_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, String> {
+    let segments = parse_safe_relative_components(rel_path)?;
+    let src = resolve_existing_path(vault_root, rel_path)?;
+    let src_meta = fs::symlink_metadata(&src)
+        .map_err(|e| format!("Failed to inspect source note: {e}"))?;
+    if src_meta.file_type().is_symlink() {
+        return Err(String::from("Symbolic links are not allowed inside the vault"));
+    }
+    if !src_meta.is_file() {
+        return Err(String::from("Only files can be duplicated"));
+    }
+
+    let content = read_bounded_bytes(&src, MAX_NOTE_BYTES)?;
+    let (file_name, parent_segments) = segments
+        .split_last()
+        .ok_or_else(|| String::from("Invalid source path"))?;
+    let (stem, ext) = split_file_stem_ext(file_name);
+
+    for suffix in 1..=10_000u32 {
+        let candidate_name = format!("{stem} {suffix}{ext}");
+        let mut candidate_segments = parent_segments.to_vec();
+        candidate_segments.push(candidate_name);
+        let candidate_rel = format_rel_path(&candidate_segments);
+
+        let candidate_abs = match resolve_new_path(vault_root, &candidate_rel) {
+            Ok(path) => path,
+            Err(err) if err == "Target already exists" => continue,
+            Err(err) => return Err(err),
+        };
+
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate_abs)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("Failed to create duplicate note: {err}")),
+        };
+
+        let write_result = (|| -> Result<(), String> {
+            file.write_all(&content)
+                .map_err(|e| format!("Failed to write duplicate note: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("Failed to sync duplicate note: {e}"))?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&candidate_abs);
+            return Err(err);
+        }
+
+        return Ok(candidate_rel);
+    }
+
+    Err(String::from("Could not allocate a unique name for the duplicated note"))
+}
+
+#[tauri::command]
+pub fn duplicate_note(state: State<'_, AppState>, rel_path: String) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    duplicate_note_in_vault(&vault_root, &rel_path)
+}
+
+fn merge_notes_in_vault_with<F>(
+    vault_root: &Path,
+    source_rel_path: &str,
+    target_rel_path: &str,
+    trash_fn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let src = resolve_existing_path(vault_root, source_rel_path)?;
+    let dst = resolve_existing_path(vault_root, target_rel_path)?;
+    if src == dst {
+        return Err(String::from("Cannot merge a note into itself"));
+    }
+
+    let src_meta = fs::symlink_metadata(&src)
+        .map_err(|e| format!("Failed to inspect source note: {e}"))?;
+    let dst_meta = fs::symlink_metadata(&dst)
+        .map_err(|e| format!("Failed to inspect target note: {e}"))?;
+    if src_meta.file_type().is_symlink() || dst_meta.file_type().is_symlink() {
+        return Err(String::from("Symbolic links are not allowed inside the vault"));
+    }
+    if !src_meta.is_file() || !dst_meta.is_file() {
+        return Err(String::from("Only regular files can be merged"));
+    }
+
+    let source_content = read_bounded_utf8(&src, MAX_NOTE_BYTES)?;
+    let target_content = read_bounded_utf8(&dst, MAX_NOTE_BYTES)?;
+
+    let merged = if target_content.is_empty() {
+        source_content
+    } else if source_content.is_empty() {
+        target_content
+    } else {
+        format!("{target_content}\n\n{source_content}")
+    };
+
+    if merged.len() as u64 > MAX_NOTE_BYTES {
+        return Err(format!(
+            "Merged note exceeds maximum allowed size ({MAX_NOTE_BYTES} bytes)"
+        ));
+    }
+
+    atomic_write_file(&dst, merged.as_bytes())?;
+    trash_fn(&src).map_err(|err| {
+        format!("Merged content was saved to target, but source note could not be moved to trash: {err}")
+    })
+}
+
+#[tauri::command]
+pub fn merge_notes(
+    state: State<'_, AppState>,
+    source_rel_path: String,
+    target_rel_path: String,
+) -> Result<(), String> {
+    let vault_root = require_vault_root(&state)?;
+    merge_notes_in_vault_with(&vault_root, &source_rel_path, &target_rel_path, os_trash_delete)
+}
+
+fn resolve_reveal_target(vault_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    if rel_path.trim().is_empty() {
+        return Ok(vault_root.to_path_buf());
+    }
+    resolve_existing_path(vault_root, rel_path)
+}
+
+fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(target)
+        .map_err(|e| format!("Failed to inspect path for reveal: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(String::from("Symbolic links cannot be revealed"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        if meta.is_file() {
+            cmd.arg("-R");
+        }
+        cmd.arg(target)
+            .spawn()
+            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("explorer");
+        if meta.is_file() {
+            cmd.arg("/select,").arg(target);
+        } else {
+            cmd.arg(target);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to open File Explorer: {e}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let open_dir = if meta.is_dir() {
+            target
+        } else {
+            target
+                .parent()
+                .ok_or_else(|| String::from("Target has no parent directory"))?
+        };
+        Command::new("xdg-open")
+            .arg(open_dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_in_file_manager(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
+    let vault_root = require_vault_root(&state)?;
+    let target = resolve_reveal_target(&vault_root, &rel_path)?;
+    open_path_in_file_manager(&target)
 }
 
 #[tauri::command]
@@ -738,7 +1248,7 @@ mod tests {
             let _ = fs::remove_dir_all(&outside);
         }
 
-        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, false).unwrap();
+        let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, &[]).unwrap();
         assert!(!tree.iter().any(|n| n.name == ".vaultn"));
         assert!(!tree.iter().any(|n| n.name == "sym.md"));
         assert!(tree.iter().any(|n| n.name == "alpha.md"));
@@ -837,7 +1347,7 @@ mod tests {
             locked
         };
 
-        let tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, true).unwrap();
+        let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, &[]).unwrap();
         assert!(!tree.iter().any(|n| n.name == ".vaultn"));
         assert!(tree.iter().any(|n| n.name == "visible.md"));
 
@@ -866,11 +1376,11 @@ mod tests {
         fs::write(root.join(".env"), "SECRET=1").unwrap();
         fs::write(root.join("note.md"), "# Note").unwrap();
 
-        let default_tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, false).unwrap();
+        let default_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, &[]).unwrap();
         assert_eq!(default_tree.len(), 1);
         assert_eq!(default_tree[0].name, "note.md");
 
-        let shown_tree = collect_tree(&root, &[], 0, SortOrder::FoldersFirst, true).unwrap();
+        let shown_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, &[]).unwrap();
         assert!(!shown_tree.iter().any(|n| n.name == ".vaultn"));
         assert!(!shown_tree.iter().any(|n| n.name.starts_with(".vaultn-tmp-")));
         assert!(shown_tree.iter().any(|n| n.name == ".git"));
@@ -979,6 +1489,244 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read(&settings_path).unwrap().len(), oversized.len());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_tree_respects_excluded_folders_and_sort_orders() {
+        let root = make_temp_dir("tree-excluded-sort");
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join("archive/drafts")).unwrap();
+        fs::create_dir_all(root.join("archive/keep")).unwrap();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("alpha.md"), "a").unwrap();
+        fs::write(root.join("zeta.md"), "z").unwrap();
+
+        let excluded = vec![
+            String::from("node_modules"),
+            String::from("archive/drafts"),
+        ];
+        let asc = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, &excluded).unwrap();
+        assert!(!asc.iter().any(|n| n.name == "node_modules"));
+        let archive = asc.iter().find(|n| n.name == "archive").unwrap();
+        let archive_children = archive.children.as_ref().unwrap();
+        assert!(!archive_children.iter().any(|n| n.name == "drafts"));
+        assert!(archive_children.iter().any(|n| n.name == "keep"));
+
+        let names_asc: Vec<&str> = asc.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names_asc, vec!["archive", "notes", "alpha.md", "zeta.md"]);
+
+        let desc = collect_tree(&root, &[], 0, SortOrder::NameDesc, false, &excluded).unwrap();
+        let names_desc: Vec<&str> = desc.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names_desc, vec!["notes", "archive", "zeta.md", "alpha.md"]);
+
+        // Test modified ordering directly with controlled timestamps.
+        let mut synthetic = vec![
+            TreeNode {
+                name: String::from("old.md"),
+                relative_path: String::from("old.md"),
+                kind: NodeKind::File,
+                modified_ms: Some(1_000),
+                children: None,
+            },
+            TreeNode {
+                name: String::from("new.md"),
+                relative_path: String::from("new.md"),
+                kind: NodeKind::File,
+                modified_ms: Some(5_000),
+                children: None,
+            },
+            TreeNode {
+                name: String::from("dir"),
+                relative_path: String::from("dir"),
+                kind: NodeKind::Folder,
+                modified_ms: Some(2_000),
+                children: Some(Vec::new()),
+            },
+        ];
+        sort_tree_nodes(&mut synthetic, SortOrder::ModifiedDesc);
+        assert_eq!(
+            synthetic.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            vec!["dir", "new.md", "old.md"]
+        );
+        sort_tree_nodes(&mut synthetic, SortOrder::ModifiedAsc);
+        assert_eq!(
+            synthetic.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            vec!["dir", "old.md", "new.md"]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_entry_moves_files_and_folders_and_blocks_unsafe_moves() {
+        let root = make_temp_dir("move-entry");
+        fs::create_dir_all(root.join("inbox")).unwrap();
+        fs::create_dir_all(root.join("archive/sub")).unwrap();
+        fs::write(root.join("inbox/todo.md"), "items").unwrap();
+        fs::write(root.join("archive/taken.md"), "existing").unwrap();
+        fs::write(root.join("taken.md"), "root copy").unwrap();
+
+        let moved = move_entry_in_vault(&root, "inbox/todo.md", "archive").unwrap();
+        assert_eq!(moved, "archive/todo.md");
+        assert!(root.join("archive/todo.md").is_file());
+        assert!(!root.join("inbox/todo.md").exists());
+
+        // Move back to vault root with empty target_dir_rel_path
+        let to_root = move_entry_in_vault(&root, "archive/todo.md", "").unwrap();
+        assert_eq!(to_root, "todo.md");
+        assert!(root.join("todo.md").is_file());
+
+        // Collision rejected
+        assert_eq!(
+            move_entry_in_vault(&root, "taken.md", "archive").unwrap_err(),
+            "Target already exists"
+        );
+
+        // Self/descendant move rejected
+        assert!(move_entry_in_vault(&root, "archive", "archive/sub")
+            .unwrap_err()
+            .contains("into itself"));
+        assert!(move_entry_in_vault(&root, "archive", "archive")
+            .unwrap_err()
+            .contains("into itself"));
+
+        // .vaultn and traversal rejected
+        assert!(move_entry_in_vault(&root, ".vaultn/settings.json", "inbox").is_err());
+        assert!(move_entry_in_vault(&root, "todo.md", ".vaultn").is_err());
+        assert!(move_entry_in_vault(&root, "todo.md", "../outside").is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_note_increments_suffix_and_blocks_dirs_and_vaultn() {
+        let root = make_temp_dir("dup-note");
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/Ad.md"), "# Original").unwrap();
+
+        let first = duplicate_note_in_vault(&root, "notes/Ad.md").unwrap();
+        assert_eq!(first, "notes/Ad 1.md");
+        assert_eq!(fs::read_to_string(root.join("notes/Ad 1.md")).unwrap(), "# Original");
+
+        let second = duplicate_note_in_vault(&root, "notes/Ad.md").unwrap();
+        assert_eq!(second, "notes/Ad 2.md");
+        assert_eq!(fs::read_to_string(root.join("notes/Ad 2.md")).unwrap(), "# Original");
+
+        assert!(duplicate_note_in_vault(&root, "notes").is_err());
+        assert!(duplicate_note_in_vault(&root, ".vaultn/settings.json").is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_notes_appends_atomically_and_trashes_source() {
+        let root = make_temp_dir("merge-notes");
+        fs::write(root.join("source.md"), "Second part").unwrap();
+        fs::write(root.join("target.md"), "First part").unwrap();
+        fs::create_dir_all(root.join("folder")).unwrap();
+
+        let mut trashed: Option<PathBuf> = None;
+        merge_notes_in_vault_with(&root, "source.md", "target.md", |p| {
+            trashed = Some(p.to_path_buf());
+            fs::remove_file(p).map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("target.md")).unwrap(),
+            "First part\n\nSecond part"
+        );
+        assert_eq!(trashed.as_deref(), Some(root.join("source.md").as_path()));
+        assert!(!root.join("source.md").exists());
+
+        // Self-merge and directory merge rejected
+        assert!(merge_notes_in_vault_with(&root, "target.md", "target.md", |_| Ok(())).is_err());
+        assert!(merge_notes_in_vault_with(&root, "folder", "target.md", |_| Ok(())).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trash_and_reveal_enforce_vault_boundaries_and_symlinks() {
+        let root = make_temp_dir("trash-reveal");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/note.md"), "hello").unwrap();
+
+        assert_eq!(resolve_reveal_target(&root, "").unwrap(), root);
+        assert_eq!(
+            resolve_reveal_target(&root, "sub/note.md").unwrap(),
+            root.join("sub/note.md")
+        );
+        assert!(resolve_reveal_target(&root, ".vaultn").is_err());
+        assert!(resolve_reveal_target(&root, "../outside").is_err());
+
+        // Trash error propagates cleanly for UI fallback prompt
+        let trash_err = trash_entry_in_vault_with(&root, "sub/note.md", |_| {
+            Err(String::from("Simulated XDG trash failure"))
+        })
+        .unwrap_err();
+        assert!(trash_err.contains("Simulated XDG trash failure"));
+        assert!(root.join("sub/note.md").exists());
+
+        // Explicit permanent delete removes the file
+        delete_entry_permanently_in_vault(&root, "sub/note.md").unwrap();
+        assert!(!root.join("sub/note.md").exists());
+
+        #[cfg(unix)]
+        {
+            let outside = make_temp_dir("trash-outside");
+            fs::write(outside.join("secret.md"), "nope").unwrap();
+            std::os::unix::fs::symlink(outside.join("secret.md"), root.join("sub/link.md"))
+                .unwrap();
+
+            assert!(trash_entry_in_vault_with(&root, "sub", |_| Ok(())).is_err());
+            assert!(resolve_reveal_target(&root, "sub/link.md").is_err());
+            let _ = fs::remove_dir_all(&outside);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn window_state_persists_and_survives_frontend_settings_writes() {
+        use crate::settings::{load_app_settings_from, save_app_settings_to};
+
+        let root = make_temp_dir("window-state");
+        let settings_path = root.join("settings.json");
+
+        persist_window_state_with(
+            || load_app_settings_from(&settings_path),
+            |next| save_app_settings_to(&settings_path, next),
+            Some((1440, 900)),
+            Some(true),
+        )
+        .unwrap();
+
+        let saved = load_app_settings_from(&settings_path).unwrap();
+        assert_eq!(saved.window_width, Some(1440));
+        assert_eq!(saved.window_height, Some(900));
+        assert!(saved.window_maximized);
+
+        // Frontend settings writes must not wipe window geometry or maximized state.
+        let frontend = merge_app_settings_with(
+            || load_app_settings_from(&settings_path),
+            |next| save_app_settings_to(&settings_path, next),
+            AppSettings {
+                zoom_level: 1.1,
+                ..AppSettings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(frontend.window_width, None);
+        assert!(!frontend.window_maximized);
+
+        let after_merge = load_app_settings_from(&settings_path).unwrap();
+        assert_eq!(after_merge.window_width, Some(1440));
+        assert_eq!(after_merge.window_height, Some(900));
+        assert!(after_merge.window_maximized);
+        assert_eq!(after_merge.zoom_level, 1.1);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -110,6 +110,26 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
       }
     }
 
+    await this.loadFromDisk(relativePath, existing);
+  }
+
+  /**
+   * Re-read an already-open document from disk (e.g. after `mergeNotes` updates it).
+   * Does nothing if the document is not currently open.
+   */
+  async reload(relativePath: string): Promise<void> {
+    const existing = this.getRecordByPath(relativePath);
+    if (!existing) {
+      return;
+    }
+    existing.pendingClose = false;
+    await this.loadFromDisk(relativePath, existing);
+  }
+
+  private async loadFromDisk(
+    relativePath: string,
+    existing: OpenDocumentRecord | undefined,
+  ): Promise<void> {
     const token = this.nextLoadToken++;
     let record: OpenDocumentRecord;
 

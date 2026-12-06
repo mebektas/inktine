@@ -8,18 +8,26 @@ export interface TreeNode {
   name: string;
   relativePath: string;
   kind: NodeKind;
+  modifiedMs?: number;
   children?: TreeNode[];
 }
 
-export type SortOrder = "foldersFirst" | "alphabetical";
+export type SortOrder = "nameAsc" | "nameDesc" | "modifiedDesc" | "modifiedAsc";
 
 export interface VaultSettings {
   defaultNoteExtension: string;
   sortOrder: SortOrder;
   showHiddenFiles: boolean;
+  excludedFolders: string[];
 }
 
-/** Global settings (`app_config_dir/settings.json`). The vault path never crosses IPC. */
+export interface RecentVaultInfo {
+  id: string;
+  name: string;
+  parentHint: string;
+}
+
+/** Global settings (`app_config_dir/settings.json`). Absolute vault paths never cross IPC. */
 export interface AppSettings {
   zoomLevel: number;
   swapSidebars: boolean;
@@ -27,6 +35,7 @@ export interface AppSettings {
   rightPanelOpen: boolean;
   leftSidebarWidth: number;
   rightPanelWidth: number;
+  recentVaults: RecentVaultInfo[];
 }
 
 export type ThemeMode = "dark" | "light" | "system";

@@ -9,14 +9,13 @@ import {
   TrashIcon,
 } from "./Icons";
 
-export interface PendingCreate {
-  id: number;
-  kind: "note" | "folder";
-  parentPath: string | null;
-}
-
 export interface OpenFileOptions {
   openInNewTab?: boolean;
+}
+
+export interface RevealTarget {
+  id: number;
+  path: string;
 }
 
 interface FileTreeProps {
@@ -24,19 +23,22 @@ interface FileTreeProps {
   activeFilePath: string | null;
   selectedFolderPath: string | null;
   expandedFolders: Record<string, boolean>;
-  pendingCreate: PendingCreate | null;
+  renamingPath: string | null;
+  revealTarget: RevealTarget | null;
   onToggleFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
-  onSubmitCreate: (name: string) => void;
-  onCancelCreate: () => void;
-  onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
-  onDeleteEntry: (relativePath: string) => Promise<void>;
+  onStartRename: (relativePath: string) => void;
+  onCancelRename: () => void;
+  onCommitRename: (relativePath: string, newName: string) => Promise<void>;
+  onTrashEntry: (relativePath: string) => Promise<void>;
+  onNodeContextMenu: (node: TreeNode, x: number, y: number) => void;
 }
 
 interface InlineNameFormProps {
   initialValue: string;
   placeholder: string;
+  selectStemOnly: boolean;
   onSubmit: (value: string) => void;
   onCancel: () => void;
 }
@@ -94,6 +96,7 @@ export function createInlineNameHandlers(
 function InlineNameForm({
   initialValue,
   placeholder,
+  selectStemOnly,
   onSubmit,
   onCancel,
 }: InlineNameFormProps) {
@@ -107,14 +110,15 @@ function InlineNameForm({
     if (!input) {
       return;
     }
+    input.scrollIntoView({ block: "nearest" });
     input.focus();
-    const dotIndex = initialValue.lastIndexOf(".");
+    const dotIndex = selectStemOnly ? initialValue.lastIndexOf(".") : -1;
     if (dotIndex > 0) {
       input.setSelectionRange(0, dotIndex);
     } else {
       input.select();
     }
-  }, [initialValue]);
+  }, [initialValue, selectStemOnly]);
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -144,64 +148,39 @@ function InlineNameForm({
 
 interface TreeBranchProps {
   nodes: TreeNode[];
-  parentPath: string | null;
   activeFilePath: string | null;
   selectedFolderPath: string | null;
   expandedFolders: Record<string, boolean>;
-  pendingCreate: PendingCreate | null;
   renamingPath: string | null;
-  confirmDeletePath: string | null;
+  highlightedPath: string | null;
   onToggleFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
-  onSubmitCreate: (name: string) => void;
-  onCancelCreate: () => void;
   onStartRename: (relativePath: string) => void;
   onCancelRename: () => void;
   onCommitRename: (relativePath: string, newName: string) => void;
-  onRequestDelete: (relativePath: string) => void;
-  onCancelDelete: () => void;
-  onConfirmDelete: (relativePath: string) => void;
+  onTrashEntry: (relativePath: string) => void;
+  onNodeContextMenu: (node: TreeNode, x: number, y: number) => void;
 }
 
 function TreeBranch({
   nodes,
-  parentPath,
   activeFilePath,
   selectedFolderPath,
   expandedFolders,
-  pendingCreate,
   renamingPath,
-  confirmDeletePath,
+  highlightedPath,
   onToggleFolder,
   onSelectFolder,
   onOpenFile,
-  onSubmitCreate,
-  onCancelCreate,
   onStartRename,
   onCancelRename,
   onCommitRename,
-  onRequestDelete,
-  onCancelDelete,
-  onConfirmDelete,
+  onTrashEntry,
+  onNodeContextMenu,
 }: TreeBranchProps) {
-  const showCreateHere =
-    pendingCreate !== null && pendingCreate.parentPath === parentPath;
-
   return (
     <>
-      {showCreateHere && (
-        <InlineNameForm
-          key={pendingCreate.id}
-          initialValue=""
-          placeholder={
-            pendingCreate.kind === "note" ? "note-name.md" : "folder-name"
-          }
-          onSubmit={onSubmitCreate}
-          onCancel={onCancelCreate}
-        />
-      )}
-
       {nodes.map((node) => {
         const isFolder = node.kind === "folder";
         const isExpanded = isFolder && Boolean(expandedFolders[node.relativePath]);
@@ -211,7 +190,7 @@ function TreeBranch({
           selectedFolderPath === null &&
           activeFilePath === node.relativePath;
         const isRenaming = renamingPath === node.relativePath;
-        const isConfirmingDelete = confirmDeletePath === node.relativePath;
+        const isRevealed = highlightedPath === node.relativePath;
 
         return (
           <div key={node.relativePath}>
@@ -219,14 +198,16 @@ function TreeBranch({
               <InlineNameForm
                 initialValue={node.name}
                 placeholder={node.name}
+                selectStemOnly={!isFolder}
                 onSubmit={(newName) => onCommitRename(node.relativePath, newName)}
                 onCancel={onCancelRename}
               />
             ) : (
               <div
+                data-tree-path={node.relativePath}
                 className={`tree-row${isActiveFile ? " is-active-file" : ""}${
                   isSelectedFolder ? " is-selected" : ""
-                }`}
+                }${isRevealed ? " is-revealed" : ""}`}
                 role="treeitem"
                 aria-expanded={isFolder ? isExpanded : undefined}
                 aria-selected={isActiveFile || isSelectedFolder}
@@ -246,6 +227,11 @@ function TreeBranch({
                     e.preventDefault();
                     onOpenFile(node.relativePath, { openInNewTab: true });
                   }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onNodeContextMenu(node, e.clientX, e.clientY);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -288,7 +274,7 @@ function TreeBranch({
                   <button
                     type="button"
                     className="icon-btn"
-                    title="Rename"
+                    title="Rename (F2)"
                     aria-label={`Rename ${node.name}`}
                     onClick={() => onStartRename(node.relativePath)}
                   >
@@ -297,9 +283,9 @@ function TreeBranch({
                   <button
                     type="button"
                     className="icon-btn icon-btn-danger"
-                    title="Delete"
-                    aria-label={`Delete ${node.name}`}
-                    onClick={() => onRequestDelete(node.relativePath)}
+                    title="Move to Trash"
+                    aria-label={`Move ${node.name} to Trash`}
+                    onClick={() => onTrashEntry(node.relativePath)}
                   >
                     <TrashIcon />
                   </button>
@@ -307,50 +293,23 @@ function TreeBranch({
               </div>
             )}
 
-            {isConfirmingDelete && (
-              <div className="tree-confirm-bar">
-                <span>Delete "{node.name}"?</span>
-                <div className="tree-confirm-actions">
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-danger"
-                    onClick={() => onConfirmDelete(node.relativePath)}
-                  >
-                    Delete
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-xs"
-                    onClick={onCancelDelete}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
             {isFolder && isExpanded && (
               <div className="tree-children" role="group">
                 <TreeBranch
                   nodes={node.children ?? []}
-                  parentPath={node.relativePath}
                   activeFilePath={activeFilePath}
                   selectedFolderPath={selectedFolderPath}
                   expandedFolders={expandedFolders}
-                  pendingCreate={pendingCreate}
                   renamingPath={renamingPath}
-                  confirmDeletePath={confirmDeletePath}
+                  highlightedPath={highlightedPath}
                   onToggleFolder={onToggleFolder}
                   onSelectFolder={onSelectFolder}
                   onOpenFile={onOpenFile}
-                  onSubmitCreate={onSubmitCreate}
-                  onCancelCreate={onCancelCreate}
                   onStartRename={onStartRename}
                   onCancelRename={onCancelRename}
                   onCommitRename={onCommitRename}
-                  onRequestDelete={onRequestDelete}
-                  onCancelDelete={onCancelDelete}
-                  onConfirmDelete={onConfirmDelete}
+                  onTrashEntry={onTrashEntry}
+                  onNodeContextMenu={onNodeContextMenu}
                 />
               </div>
             )}
@@ -362,51 +321,66 @@ function TreeBranch({
 }
 
 export function FileTree(props: FileTreeProps) {
-  const [renamingPath, setRenamingPath] = useState<string | null>(null);
-  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+  const treeRef = useRef<HTMLDivElement | null>(null);
+  const [highlightedPath, setHighlightedPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    const target = props.revealTarget;
+    if (!target) {
+      return;
+    }
+    setHighlightedPath(target.path);
+
+    const frame = requestAnimationFrame(() => {
+      const container = treeRef.current;
+      if (!container) {
+        return;
+      }
+      const rows = container.querySelectorAll<HTMLElement>("[data-tree-path]");
+      for (const row of rows) {
+        if (row.dataset.treePath === target.path) {
+          row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          break;
+        }
+      }
+    });
+
+    const timer = setTimeout(() => {
+      setHighlightedPath((prev) => (prev === target.path ? null : prev));
+    }, 1200);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [props.revealTarget]);
 
   const handleCommitRename = async (relativePath: string, newName: string) => {
-    setRenamingPath(null);
-    await props.onRenameEntry(relativePath, newName);
-  };
-
-  const handleConfirmDelete = async (relativePath: string) => {
-    setConfirmDeletePath(null);
-    await props.onDeleteEntry(relativePath);
+    props.onCancelRename();
+    await props.onCommitRename(relativePath, newName);
   };
 
   return (
-    <div className="tree-root" role="tree" aria-label="Vault files">
+    <div ref={treeRef} className="tree-root" role="tree" aria-label="Vault files">
       <TreeBranch
         nodes={props.nodes}
-        parentPath={null}
         activeFilePath={props.activeFilePath}
         selectedFolderPath={props.selectedFolderPath}
         expandedFolders={props.expandedFolders}
-        pendingCreate={props.pendingCreate}
-        renamingPath={renamingPath}
-        confirmDeletePath={confirmDeletePath}
+        renamingPath={props.renamingPath}
+        highlightedPath={highlightedPath}
         onToggleFolder={props.onToggleFolder}
         onSelectFolder={props.onSelectFolder}
         onOpenFile={props.onOpenFile}
-        onSubmitCreate={props.onSubmitCreate}
-        onCancelCreate={props.onCancelCreate}
-        onStartRename={(path) => {
-          setConfirmDeletePath(null);
-          setRenamingPath(path);
-        }}
-        onCancelRename={() => setRenamingPath(null)}
+        onStartRename={props.onStartRename}
+        onCancelRename={props.onCancelRename}
         onCommitRename={(path, name) => {
           void handleCommitRename(path, name);
         }}
-        onRequestDelete={(path) => {
-          setRenamingPath(null);
-          setConfirmDeletePath(path);
+        onTrashEntry={(path) => {
+          void props.onTrashEntry(path);
         }}
-        onCancelDelete={() => setConfirmDeletePath(null)}
-        onConfirmDelete={(path) => {
-          void handleConfirmDelete(path);
-        }}
+        onNodeContextMenu={props.onNodeContextMenu}
       />
     </div>
   );

@@ -89,7 +89,6 @@ export function TitleBar({
       <div
         className="titlebar-drag-center"
         data-tauri-drag-region
-        onDoubleClick={handleToggleMaximize}
         title={titleLabel}
       >
         <span className="titlebar-context-title" data-tauri-drag-region>

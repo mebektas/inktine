@@ -25,14 +25,6 @@ export function replaceBaseName(relativePath: string, newName: string): string {
   return joinRelativePath(parentRelativePath(relativePath), newName);
 }
 
-export function ensureNoteExtension(name: string, defaultExt = "md"): string {
-  const trimmed = name.trim();
-  if (!trimmed || trimmed.includes(".")) {
-    return trimmed;
-  }
-  return `${trimmed}.${defaultExt}`;
-}
-
 export function isSameOrDescendantPath(targetPath: string, basePath: string): boolean {
   return targetPath === basePath || targetPath.startsWith(`${basePath}/`);
 }
