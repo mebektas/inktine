@@ -4,23 +4,28 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::security::{
-    atomic_write_file, parse_safe_relative_components, read_bounded_bytes, read_bounded_utf8,
-    read_vault_css_snippets, resolve_existing_path, resolve_new_path, MAX_NOTE_BYTES,
-    MAX_TREE_DEPTH, VAULT_META_DIR,
+    atomic_write_file, file_modified_ms, parse_safe_relative_components, read_bounded_bytes,
+    read_bounded_utf8, read_vault_css_snippets, resolve_existing_path, resolve_new_path,
+    sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
-    load_app_settings, load_keybindings, load_vault_layout, load_vault_settings, load_vault_theme,
-    save_app_settings, save_keybindings, save_vault_layout, save_vault_settings, save_vault_theme,
+    load_app_settings, load_keybindings, load_vault_bookmarks, load_vault_layout,
+    load_vault_settings, load_vault_theme, prune_vault_bookmarks, remap_vault_bookmarks,
+    save_app_settings, save_keybindings, save_vault_bookmarks, save_vault_layout,
+    save_vault_settings, save_vault_theme,
 };
 use crate::state::{
     recent_vault_id, sanitize_zoom, AppSettings, AppState, CssSnippet, KeybindingsMap, NodeKind,
-    SortOrder, TreeNode, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
+    NoteFileContent, SortOrder, TreeNode, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings,
+    VaultTheme, WriteNoteResult,
 };
+use crate::watcher::{is_excluded_folder_segment, SelfWriteRegistry, VaultWatcherHandle};
 
 fn vault_name_from_path(path: &Path) -> String {
     path.file_name()
@@ -43,6 +48,21 @@ fn canonicalize_vault_dir(path: &Path) -> Result<PathBuf, String> {
         return Err(String::from("Selected vault path is not a directory"));
     }
     fs::canonicalize(path).map_err(|e| format!("Failed to resolve vault directory: {e}"))
+}
+
+fn start_vault_watcher(app: &AppHandle, state: &AppState, vault_root: &Path) {
+    state.stop_watcher();
+    let excluded = load_vault_settings(vault_root)
+        .unwrap_or_default()
+        .excluded_folders;
+    let handle = VaultWatcherHandle::start(
+        app.clone(),
+        vault_root.to_path_buf(),
+        excluded,
+        Arc::clone(&state.self_writes),
+    )
+    .ok();
+    state.set_watcher(handle);
 }
 
 fn format_rel_path(segments: &[String]) -> String {
@@ -183,16 +203,6 @@ fn metadata_modified_ms(meta: &fs::Metadata) -> Option<u64> {
         .and_then(|dur| u64::try_from(dur.as_millis()).ok())
 }
 
-fn is_folder_excluded(name: &str, relative_path: &str, excluded_folders: &[String]) -> bool {
-    excluded_folders.iter().any(|pattern| {
-        if pattern.contains('/') {
-            relative_path == pattern
-        } else {
-            name == pattern || relative_path == pattern
-        }
-    })
-}
-
 fn collect_tree(
     dir: &Path,
     prefix_segments: &[String],
@@ -246,7 +256,7 @@ fn collect_tree(
         let modified_ms = entry.metadata().ok().and_then(|m| metadata_modified_ms(&m));
 
         if file_type.is_dir() {
-            if is_folder_excluded(name, &relative_path, excluded_folders) {
+            if is_excluded_folder_segment(name, &relative_path, excluded_folders) {
                 continue;
             }
             // A single unreadable subdirectory should not fail the entire vault tree.
@@ -358,6 +368,8 @@ fn remove_dir_safe(dir: &Path, depth: usize) -> Result<(), String> {
 pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Option<VaultInfo>, String> {
     let settings = load_app_settings(&app).unwrap_or_default();
     let Some(last_path) = settings.last_vault_path else {
+        state.stop_watcher();
+        state.self_writes.clear();
         let mut guard = state.lock_vault_root()?;
         *guard = None;
         return Ok(None);
@@ -365,6 +377,8 @@ pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
 
     let candidate = PathBuf::from(&last_path);
     let Ok(canonical) = canonicalize_vault_dir(&candidate) else {
+        state.stop_watcher();
+        state.self_writes.clear();
         let mut guard = state.lock_vault_root()?;
         *guard = None;
         return Ok(None);
@@ -378,6 +392,8 @@ pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
     let info = VaultInfo {
         name: vault_name_from_path(&canonical),
     };
+    state.self_writes.clear();
+    start_vault_watcher(&app, &state, &canonical);
     let mut guard = state.lock_vault_root()?;
     *guard = Some(canonical);
     Ok(Some(info))
@@ -414,6 +430,9 @@ pub async fn pick_and_open_vault(
         Some(canonical.to_string_lossy().into_owned()),
     )?;
 
+    state.self_writes.clear();
+    start_vault_watcher(&app, &state, &canonical);
+
     {
         let mut guard = state.lock_vault_root()?;
         *guard = Some(canonical);
@@ -425,6 +444,8 @@ pub async fn pick_and_open_vault(
 #[tauri::command]
 pub fn close_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     persist_last_vault_path(&app, &state, None)?;
+    state.stop_watcher();
+    state.self_writes.clear();
     let mut guard = state.lock_vault_root()?;
     *guard = None;
     Ok(())
@@ -467,6 +488,9 @@ pub fn open_recent_vault(
         &state,
         Some(canonical.to_string_lossy().into_owned()),
     )?;
+
+    state.self_writes.clear();
+    start_vault_watcher(&app, &state, &canonical);
 
     {
         let mut guard = state.lock_vault_root()?;
@@ -615,10 +639,56 @@ pub fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>, Stri
 }
 
 #[tauri::command]
-pub fn read_note(state: State<'_, AppState>, relative_path: String) -> Result<String, String> {
+pub fn read_note(state: State<'_, AppState>, relative_path: String) -> Result<NoteFileContent, String> {
     let vault_root = require_vault_root(&state)?;
     let target = resolve_existing_path(&vault_root, &relative_path)?;
-    read_bounded_utf8(&target, MAX_NOTE_BYTES)
+    let content = read_bounded_utf8(&target, MAX_NOTE_BYTES)?;
+    let hash = sha256_hex(content.as_bytes());
+    let modified_ms = file_modified_ms(&target);
+    Ok(NoteFileContent {
+        content,
+        hash,
+        modified_ms,
+    })
+}
+
+fn write_note_in_vault(
+    vault_root: &Path,
+    relative_path: &str,
+    content: &str,
+    expected_hash: Option<&str>,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<WriteNoteResult, String> {
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err(format!(
+            "Note content exceeds maximum allowed size ({MAX_NOTE_BYTES} bytes)"
+        ));
+    }
+    let target = resolve_existing_path(vault_root, relative_path)?;
+
+    if let Some(expected) = expected_hash {
+        let current_bytes = read_bounded_bytes(&target, MAX_NOTE_BYTES)?;
+        let current_hash = sha256_hex(&current_bytes);
+        if current_hash != expected {
+            return Ok(WriteNoteResult {
+                hash: current_hash,
+                modified_ms: file_modified_ms(&target),
+                conflict: true,
+            });
+        }
+    }
+
+    let next_hash = sha256_hex(content.as_bytes());
+    if let Some(registry) = self_writes {
+        registry.record(target.clone(), next_hash.clone());
+    }
+    atomic_write_file(&target, content.as_bytes())?;
+
+    Ok(WriteNoteResult {
+        hash: next_hash,
+        modified_ms: file_modified_ms(&target),
+        conflict: false,
+    })
 }
 
 #[tauri::command]
@@ -626,15 +696,66 @@ pub fn write_note(
     state: State<'_, AppState>,
     relative_path: String,
     content: String,
-) -> Result<(), String> {
+    expected_hash: Option<String>,
+) -> Result<WriteNoteResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    write_note_in_vault(
+        &vault_root,
+        &relative_path,
+        &content,
+        expected_hash.as_deref(),
+        Some(&state.self_writes),
+    )
+}
+
+fn recreate_note_in_vault(
+    vault_root: &Path,
+    relative_path: &str,
+    content: &str,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<WriteNoteResult, String> {
     if content.len() as u64 > MAX_NOTE_BYTES {
         return Err(format!(
             "Note content exceeds maximum allowed size ({MAX_NOTE_BYTES} bytes)"
         ));
     }
+    let target = match resolve_existing_path(vault_root, relative_path) {
+        Ok(existing) => existing,
+        Err(_) => {
+            let new_target = resolve_new_path(vault_root, relative_path)?;
+            let parent = new_target
+                .parent()
+                .ok_or_else(|| String::from("Invalid parent directory"))?;
+            let parent_meta = fs::symlink_metadata(parent)
+                .map_err(|e| format!("Parent directory does not exist: {e}"))?;
+            if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+                return Err(String::from("Parent is not a valid directory"));
+            }
+            new_target
+        }
+    };
+
+    let next_hash = sha256_hex(content.as_bytes());
+    if let Some(registry) = self_writes {
+        registry.record(target.clone(), next_hash.clone());
+    }
+    atomic_write_file(&target, content.as_bytes())?;
+
+    Ok(WriteNoteResult {
+        hash: next_hash,
+        modified_ms: file_modified_ms(&target),
+        conflict: false,
+    })
+}
+
+#[tauri::command]
+pub fn recreate_note(
+    state: State<'_, AppState>,
+    relative_path: String,
+    content: String,
+) -> Result<WriteNoteResult, String> {
     let vault_root = require_vault_root(&state)?;
-    let target = resolve_existing_path(&vault_root, &relative_path)?;
-    atomic_write_file(&target, content.as_bytes())
+    recreate_note_in_vault(&vault_root, &relative_path, &content, Some(&state.self_writes))
 }
 
 #[tauri::command]
@@ -652,6 +773,7 @@ pub fn create_note(state: State<'_, AppState>, relative_path: String) -> Result<
         return Err(String::from("Parent is not a valid directory"));
     }
 
+    state.self_writes.record(target.clone(), sha256_hex(b""));
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -852,7 +974,14 @@ pub fn rename_entry(
     to_relative_path: String,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)
+    let renamed = rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)?;
+    let _ = remap_vault_bookmarks(
+        &vault_root,
+        &from_relative_path,
+        &renamed,
+        Some(&state.self_writes),
+    );
+    Ok(renamed)
 }
 
 fn move_entry_in_vault(
@@ -925,7 +1054,14 @@ pub fn move_entry(
     target_dir_rel_path: String,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    move_entry_in_vault(&vault_root, &source_rel_path, &target_dir_rel_path)
+    let moved = move_entry_in_vault(&vault_root, &source_rel_path, &target_dir_rel_path)?;
+    let _ = remap_vault_bookmarks(
+        &vault_root,
+        &source_rel_path,
+        &moved,
+        Some(&state.self_writes),
+    );
+    Ok(moved)
 }
 
 fn delete_entry_permanently_in_vault(vault_root: &Path, rel_path: &str) -> Result<(), String> {
@@ -994,13 +1130,17 @@ fn os_trash_delete(path: &Path) -> Result<(), String> {
 #[tauri::command]
 pub fn trash_entry(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
     let vault_root = require_vault_root(&state)?;
-    trash_entry_in_vault_with(&vault_root, &rel_path, os_trash_delete)
+    trash_entry_in_vault_with(&vault_root, &rel_path, os_trash_delete)?;
+    let _ = prune_vault_bookmarks(&vault_root, &rel_path, Some(&state.self_writes));
+    Ok(())
 }
 
 #[tauri::command]
 pub fn delete_entry_permanently(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
     let vault_root = require_vault_root(&state)?;
-    delete_entry_permanently_in_vault(&vault_root, &rel_path)
+    delete_entry_permanently_in_vault(&vault_root, &rel_path)?;
+    let _ = prune_vault_bookmarks(&vault_root, &rel_path, Some(&state.self_writes));
+    Ok(())
 }
 
 fn split_file_stem_ext(file_name: &str) -> (&str, &str) {
@@ -1010,7 +1150,11 @@ fn split_file_stem_ext(file_name: &str) -> (&str, &str) {
     }
 }
 
-fn duplicate_note_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, String> {
+fn duplicate_note_in_vault(
+    vault_root: &Path,
+    rel_path: &str,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<String, String> {
     let segments = parse_safe_relative_components(rel_path)?;
     let src = resolve_existing_path(vault_root, rel_path)?;
     let src_meta = fs::symlink_metadata(&src)
@@ -1023,6 +1167,7 @@ fn duplicate_note_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, 
     }
 
     let content = read_bounded_bytes(&src, MAX_NOTE_BYTES)?;
+    let content_hash = sha256_hex(&content);
     let (file_name, parent_segments) = segments
         .split_last()
         .ok_or_else(|| String::from("Invalid source path"))?;
@@ -1039,6 +1184,10 @@ fn duplicate_note_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, 
             Err(err) if err == "Target already exists" => continue,
             Err(err) => return Err(err),
         };
+
+        if let Some(registry) = self_writes {
+            registry.record(candidate_abs.clone(), content_hash.clone());
+        }
 
         let mut file = match OpenOptions::new()
             .write(true)
@@ -1072,13 +1221,14 @@ fn duplicate_note_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, 
 #[tauri::command]
 pub fn duplicate_note(state: State<'_, AppState>, rel_path: String) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    duplicate_note_in_vault(&vault_root, &rel_path)
+    duplicate_note_in_vault(&vault_root, &rel_path, Some(&state.self_writes))
 }
 
 fn merge_notes_in_vault_with<F>(
     vault_root: &Path,
     source_rel_path: &str,
     target_rel_path: &str,
+    self_writes: Option<&SelfWriteRegistry>,
     trash_fn: F,
 ) -> Result<(), String>
 where
@@ -1118,6 +1268,9 @@ where
         ));
     }
 
+    if let Some(registry) = self_writes {
+        registry.record(dst.clone(), sha256_hex(merged.as_bytes()));
+    }
     atomic_write_file(&dst, merged.as_bytes())?;
     trash_fn(&src).map_err(|err| {
         format!("Merged content was saved to target, but source note could not be moved to trash: {err}")
@@ -1131,7 +1284,15 @@ pub fn merge_notes(
     target_rel_path: String,
 ) -> Result<(), String> {
     let vault_root = require_vault_root(&state)?;
-    merge_notes_in_vault_with(&vault_root, &source_rel_path, &target_rel_path, os_trash_delete)
+    merge_notes_in_vault_with(
+        &vault_root,
+        &source_rel_path,
+        &target_rel_path,
+        Some(&state.self_writes),
+        os_trash_delete,
+    )?;
+    let _ = prune_vault_bookmarks(&vault_root, &source_rel_path, Some(&state.self_writes));
+    Ok(())
 }
 
 fn resolve_reveal_target(vault_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -1204,11 +1365,34 @@ pub fn read_vault_settings(state: State<'_, AppState>) -> Result<VaultSettings, 
 
 #[tauri::command]
 pub fn write_vault_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: VaultSettings,
 ) -> Result<VaultSettings, String> {
     let vault_root = require_vault_root(&state)?;
-    save_vault_settings(&vault_root, &settings)
+    let prev_excluded = load_vault_settings(&vault_root)
+        .unwrap_or_default()
+        .excluded_folders;
+    let saved = save_vault_settings(&vault_root, &settings)?;
+    if saved.excluded_folders != prev_excluded {
+        start_vault_watcher(&app, &state, &vault_root);
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn load_bookmarks(state: State<'_, AppState>) -> Result<VaultBookmarks, String> {
+    let vault_root = require_vault_root(&state)?;
+    load_vault_bookmarks(&vault_root)
+}
+
+#[tauri::command]
+pub fn save_bookmarks(
+    state: State<'_, AppState>,
+    bookmarks: VaultBookmarks,
+) -> Result<VaultBookmarks, String> {
+    let vault_root = require_vault_root(&state)?;
+    save_vault_bookmarks(&vault_root, &bookmarks, Some(&state.self_writes))
 }
 
 #[cfg(test)]
@@ -1606,16 +1790,16 @@ mod tests {
         fs::create_dir_all(root.join("notes")).unwrap();
         fs::write(root.join("notes/Ad.md"), "# Original").unwrap();
 
-        let first = duplicate_note_in_vault(&root, "notes/Ad.md").unwrap();
+        let first = duplicate_note_in_vault(&root, "notes/Ad.md", None).unwrap();
         assert_eq!(first, "notes/Ad 1.md");
         assert_eq!(fs::read_to_string(root.join("notes/Ad 1.md")).unwrap(), "# Original");
 
-        let second = duplicate_note_in_vault(&root, "notes/Ad.md").unwrap();
+        let second = duplicate_note_in_vault(&root, "notes/Ad.md", None).unwrap();
         assert_eq!(second, "notes/Ad 2.md");
         assert_eq!(fs::read_to_string(root.join("notes/Ad 2.md")).unwrap(), "# Original");
 
-        assert!(duplicate_note_in_vault(&root, "notes").is_err());
-        assert!(duplicate_note_in_vault(&root, ".vaultn/settings.json").is_err());
+        assert!(duplicate_note_in_vault(&root, "notes", None).is_err());
+        assert!(duplicate_note_in_vault(&root, ".vaultn/settings.json", None).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1628,7 +1812,7 @@ mod tests {
         fs::create_dir_all(root.join("folder")).unwrap();
 
         let mut trashed: Option<PathBuf> = None;
-        merge_notes_in_vault_with(&root, "source.md", "target.md", |p| {
+        merge_notes_in_vault_with(&root, "source.md", "target.md", None, |p| {
             trashed = Some(p.to_path_buf());
             fs::remove_file(p).map_err(|e| e.to_string())
         })
@@ -1642,8 +1826,8 @@ mod tests {
         assert!(!root.join("source.md").exists());
 
         // Self-merge and directory merge rejected
-        assert!(merge_notes_in_vault_with(&root, "target.md", "target.md", |_| Ok(())).is_err());
-        assert!(merge_notes_in_vault_with(&root, "folder", "target.md", |_| Ok(())).is_err());
+        assert!(merge_notes_in_vault_with(&root, "target.md", "target.md", None, |_| Ok(())).is_err());
+        assert!(merge_notes_in_vault_with(&root, "folder", "target.md", None, |_| Ok(())).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1727,6 +1911,45 @@ mod tests {
         assert_eq!(after_merge.window_height, Some(900));
         assert!(after_merge.window_maximized);
         assert_eq!(after_merge.zoom_level, 1.1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_note_enforces_cas_expected_hash_and_records_self_write() {
+        let root = make_temp_dir("write-cas");
+        let note_path = root.join("draft.md");
+        fs::write(&note_path, "v1").unwrap();
+        let initial_hash = sha256_hex(b"v1");
+        let registry = SelfWriteRegistry::default();
+
+        // Matching expected_hash succeeds and records self-write suppression entry
+        let ok_res = write_note_in_vault(&root, "draft.md", "v2", Some(&initial_hash), Some(&registry))
+            .unwrap();
+        assert!(!ok_res.conflict);
+        assert_eq!(ok_res.hash, sha256_hex(b"v2"));
+        assert!(registry.is_suppressed(&note_path, &ok_res.hash));
+
+        // External edit changes file on disk; stale expected_hash returns conflict without overwriting
+        fs::write(&note_path, "external edit").unwrap();
+        let conflict_res =
+            write_note_in_vault(&root, "draft.md", "local stale", Some(&ok_res.hash), Some(&registry))
+                .unwrap();
+        assert!(conflict_res.conflict);
+        assert_eq!(conflict_res.hash, sha256_hex(b"external edit"));
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), "external edit");
+
+        // Force write (`expected_hash: None` for Keep Mine) overwrites cleanly
+        let force_res =
+            write_note_in_vault(&root, "draft.md", "keep mine", None, Some(&registry)).unwrap();
+        assert!(!force_res.conflict);
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), "keep mine");
+
+        // Recreate restores externally deleted file
+        fs::remove_file(&note_path).unwrap();
+        let recreated = recreate_note_in_vault(&root, "draft.md", "restored", Some(&registry)).unwrap();
+        assert!(!recreated.conflict);
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), "restored");
 
         let _ = fs::remove_dir_all(&root);
     }

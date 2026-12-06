@@ -2,7 +2,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces (VS Code Modern Dark inspired) */
+  /* Surfaces (Dark theme) */
   --bg-base: #181818;
   --bg-elevated: #1f1f1f;
   --bg-input: #252526;
@@ -31,7 +31,6 @@
   --danger-bg: rgba(241, 76, 76, 0.14);
   --warning: #cca700;
   --warning-bg: rgba(204, 167, 0, 0.14);
-  --success: #89d185;
 
   /* Typography */
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -62,7 +61,6 @@
   --tabbar-height: 35px;
   --tree-indent: 12px;
 
-  --z-base: 1;
   --z-overlay: 20;
   --z-modal: 50;
 }
@@ -70,7 +68,7 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces (VS Code Modern Light inspired, off-white) */
+  /* Surfaces (Light theme, off-white) */
   --bg-base: #f3f3f3;
   --bg-elevated: #fafafa;
   --bg-input: #ffffff;
@@ -99,5 +97,4 @@
   --danger-bg: rgba(207, 34, 46, 0.10);
   --warning: #9a6700;
   --warning-bg: rgba(154, 103, 0, 0.12);
-  --success: #1a7f37;
 }

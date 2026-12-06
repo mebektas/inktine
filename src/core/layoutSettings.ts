@@ -1,4 +1,8 @@
 import type { AppSettings } from "../types/vault";
+import {
+  DEFAULT_LEFT_SIDEBAR_PANELS,
+  DEFAULT_RIGHT_SIDEBAR_PANELS,
+} from "./dragGuard";
 import { createAsyncPersister, type AsyncPersister } from "./themeEngine";
 
 export const DEFAULT_PANEL_WIDTH = 260;
@@ -18,6 +22,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   rightPanelOpen: false,
   leftSidebarWidth: DEFAULT_PANEL_WIDTH,
   rightPanelWidth: DEFAULT_PANEL_WIDTH,
+  leftSidebarPanels: [...DEFAULT_LEFT_SIDEBAR_PANELS],
+  rightSidebarPanels: [...DEFAULT_RIGHT_SIDEBAR_PANELS],
   recentVaults: [],
 };
 

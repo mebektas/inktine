@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { dragGuard } from "../core/dragGuard";
 import {
   DEFAULT_PANEL_WIDTH,
   KEYBOARD_RESIZE_STEP,
@@ -25,6 +26,7 @@ export function ResizeHandle({
 }: ResizeHandleProps) {
   const [dragging, setDragging] = useState(false);
   const dragStateRef = useRef<{
+    ownerId: string;
     pointerId: number;
     startX: number;
     startWidth: number;
@@ -33,6 +35,10 @@ export function ResizeHandle({
 
   useEffect(() => {
     return () => {
+      if (dragStateRef.current) {
+        dragGuard.release(dragStateRef.current.ownerId);
+        dragStateRef.current = null;
+      }
       document.body.classList.remove("is-resizing-col");
     };
   }, []);
@@ -41,9 +47,14 @@ export function ResizeHandle({
     if (event.button !== 0) {
       return;
     }
+    const ownerId = `sidebar-resize:${cssVarName}:${event.pointerId}`;
+    if (!dragGuard.tryAcquire("sidebar-resize", ownerId)) {
+      return;
+    }
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     dragStateRef.current = {
+      ownerId,
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth: currentWidth,
@@ -75,6 +86,7 @@ export function ResizeHandle({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    dragGuard.release(drag.ownerId);
     dragStateRef.current = null;
     setDragging(false);
     document.body.classList.remove("is-resizing-col");

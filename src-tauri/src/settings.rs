@@ -5,18 +5,21 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 use crate::security::{
-    atomic_write_file, read_bounded_utf8, resolve_vault_meta_file, MAX_SETTINGS_BYTES,
+    atomic_write_file, read_bounded_utf8, resolve_vault_meta_file, sha256_hex, MAX_SETTINGS_BYTES,
     VAULT_META_DIR,
 };
 use crate::state::{
-    sanitize_keybindings, AppSettings, KeybindingsMap, VaultLayout, VaultSettings, VaultTheme,
+    sanitize_keybindings, AppSettings, KeybindingsMap, VaultBookmarks, VaultLayout, VaultSettings,
+    VaultTheme,
 };
+use crate::watcher::SelfWriteRegistry;
 
 const APP_SETTINGS_FILE: &str = "settings.json";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 const VAULT_SETTINGS_FILE: &str = "settings.json";
 const VAULT_THEME_FILE: &str = "theme.json";
 const VAULT_LAYOUT_FILE: &str = "layout.json";
+const VAULT_BOOKMARKS_FILE: &str = "bookmarks.json";
 
 fn app_config_file(app: &AppHandle, file_name: &str) -> Result<PathBuf, String> {
     let config_dir = app
@@ -157,6 +160,98 @@ pub fn save_vault_layout(vault_root: &Path, layout: &VaultLayout) -> Result<Vaul
     let sanitized = layout.clone().sanitized();
     write_vault_json(vault_root, VAULT_LAYOUT_FILE, &sanitized)?;
     Ok(sanitized)
+}
+
+/// Load `.vaultn/bookmarks.json`, pruning any stale paths no longer present on disk.
+/// Missing or malformed JSON safely falls back to an empty list; symlinked `.vaultn` or
+/// `bookmarks.json` files are rejected.
+pub fn load_vault_bookmarks(vault_root: &Path) -> Result<VaultBookmarks, String> {
+    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
+    let mut bookmarks = match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
+            serde_json::from_str::<VaultBookmarks>(&raw)
+                .unwrap_or_default()
+                .sanitized()
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => VaultBookmarks::default(),
+        Err(err) => return Err(format!("Failed to inspect {VAULT_BOOKMARKS_FILE}: {err}")),
+    };
+    bookmarks.prune_missing_on_disk(vault_root);
+    Ok(bookmarks)
+}
+
+pub fn save_vault_bookmarks(
+    vault_root: &Path,
+    bookmarks: &VaultBookmarks,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<VaultBookmarks, String> {
+    let sanitized = bookmarks.clone().sanitized();
+    let meta_dir = vault_root.join(VAULT_META_DIR);
+    match fs::symlink_metadata(&meta_dir) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&meta_dir)
+                .map_err(|e| format!("Failed to create .vaultn directory: {e}"))?;
+        }
+        Err(err) => return Err(format!("Failed to inspect .vaultn directory: {err}")),
+    }
+
+    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
+    let json = serde_json::to_vec_pretty(&sanitized)
+        .map_err(|e| format!("Failed to serialize {VAULT_BOOKMARKS_FILE}: {e}"))?;
+    if let Some(registry) = self_writes {
+        registry.record(path.clone(), sha256_hex(&json));
+    }
+    atomic_write_file(&path, &json)?;
+    Ok(sanitized)
+}
+
+pub fn remap_vault_bookmarks(
+    vault_root: &Path,
+    from_path: &str,
+    to_path: &str,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<bool, String> {
+    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
+    if matches!(
+        fs::symlink_metadata(&path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(false);
+    }
+    let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
+    let mut bookmarks = serde_json::from_str::<VaultBookmarks>(&raw)
+        .unwrap_or_default()
+        .sanitized();
+    if !bookmarks.remap_path(from_path, to_path) {
+        return Ok(false);
+    }
+    save_vault_bookmarks(vault_root, &bookmarks, self_writes)?;
+    Ok(true)
+}
+
+pub fn prune_vault_bookmarks(
+    vault_root: &Path,
+    deleted_path: &str,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<bool, String> {
+    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
+    if matches!(
+        fs::symlink_metadata(&path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(false);
+    }
+    let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
+    let mut bookmarks = serde_json::from_str::<VaultBookmarks>(&raw)
+        .unwrap_or_default()
+        .sanitized();
+    if !bookmarks.prune_deleted_prefix(deleted_path) {
+        return Ok(false);
+    }
+    save_vault_bookmarks(vault_root, &bookmarks, self_writes)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -338,6 +433,169 @@ mod tests {
         assert!(save_vault_layout(&root, &VaultLayout::default()).is_err());
         assert!(load_vault_layout(&root).is_err());
         assert!(!outside.join(VAULT_LAYOUT_FILE).exists());
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn vault_bookmarks_round_trip_prune_missing_and_sync_moves() {
+        use crate::state::BookmarkItem;
+
+        let root = make_temp_dir("bookmarks");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/a.md"), "a").unwrap();
+        fs::write(root.join("keep.md"), "k").unwrap();
+
+        let saved = save_vault_bookmarks(
+            &root,
+            &VaultBookmarks {
+                version: 2,
+                items: vec![
+                    BookmarkItem::Group {
+                        id: String::from("grp-work"),
+                        title: String::from("Work"),
+                        items: vec![
+                            BookmarkItem::File {
+                                relative_path: String::from("docs/a.md"),
+                                title: Some(String::from("Spec")),
+                            },
+                            BookmarkItem::File {
+                                relative_path: String::from("missing.md"),
+                                title: None,
+                            },
+                        ],
+                    },
+                    BookmarkItem::Folder {
+                        relative_path: String::from("docs"),
+                        title: None,
+                    },
+                    BookmarkItem::File {
+                        relative_path: String::from("keep.md"),
+                        title: None,
+                    },
+                ],
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved.items.len(), 3);
+
+        // `load_vault_bookmarks` prunes entries missing on disk while preserving groups.
+        let loaded = load_vault_bookmarks(&root).unwrap();
+        assert_eq!(loaded.items.len(), 3);
+        match &loaded.items[0] {
+            BookmarkItem::Group { id, title, items } => {
+                assert_eq!(id, "grp-work");
+                assert_eq!(title, "Work");
+                assert_eq!(items.len(), 1);
+                assert_eq!(
+                    items[0],
+                    BookmarkItem::File {
+                        relative_path: String::from("docs/a.md"),
+                        title: Some(String::from("Spec")),
+                    }
+                );
+            }
+            other => panic!("expected group, got {other:?}"),
+        }
+
+        // Remap folder prefix recursively inside groups and at root.
+        fs::rename(root.join("docs"), root.join("archive")).unwrap();
+        assert!(remap_vault_bookmarks(&root, "docs", "archive", None).unwrap());
+        let remapped = load_vault_bookmarks(&root).unwrap();
+        match &remapped.items[0] {
+            BookmarkItem::Group { items, .. } => {
+                assert_eq!(
+                    items[0],
+                    BookmarkItem::File {
+                        relative_path: String::from("archive/a.md"),
+                        title: Some(String::from("Spec")),
+                    }
+                );
+            }
+            other => panic!("expected group, got {other:?}"),
+        }
+        assert_eq!(
+            remapped.items[1],
+            BookmarkItem::Folder {
+                relative_path: String::from("archive"),
+                title: None,
+            }
+        );
+
+        // Prune deleted folder recursively; empty user group must stay intact.
+        fs::remove_dir_all(root.join("archive")).unwrap();
+        assert!(prune_vault_bookmarks(&root, "archive", None).unwrap());
+        let pruned = load_vault_bookmarks(&root).unwrap();
+        assert_eq!(pruned.items.len(), 2);
+        match &pruned.items[0] {
+            BookmarkItem::Group { id, items, .. } => {
+                assert_eq!(id, "grp-work");
+                assert!(items.is_empty());
+            }
+            other => panic!("expected empty group preserved, got {other:?}"),
+        }
+        assert_eq!(
+            pruned.items[1],
+            BookmarkItem::File {
+                relative_path: String::from("keep.md"),
+                title: None,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vault_bookmarks_loads_v1_flat_format_and_caps_depth() {
+        use crate::state::BookmarkItem;
+
+        let root = make_temp_dir("bookmarks-v1");
+        fs::create_dir_all(root.join(VAULT_META_DIR)).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/hello.md"), "hi").unwrap();
+
+        let v1_json = r#"{
+            "version": 1,
+            "items": [
+                { "relativePath": "docs/hello.md", "kind": "file" },
+                { "relativePath": "docs", "kind": "folder" }
+            ]
+        }"#;
+        fs::write(root.join(VAULT_META_DIR).join(VAULT_BOOKMARKS_FILE), v1_json).unwrap();
+
+        let loaded = load_vault_bookmarks(&root).unwrap();
+        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.items.len(), 2);
+        assert_eq!(
+            loaded.items[0],
+            BookmarkItem::File {
+                relative_path: String::from("docs/hello.md"),
+                title: None,
+            }
+        );
+        assert_eq!(
+            loaded.items[1],
+            BookmarkItem::Folder {
+                relative_path: String::from("docs"),
+                title: None,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_bookmarks_refuses_symlinked_meta_dir() {
+        let root = make_temp_dir("bookmarks-symlink");
+        let outside = make_temp_dir("bookmarks-outside");
+        std::os::unix::fs::symlink(&outside, root.join(VAULT_META_DIR)).unwrap();
+
+        assert!(save_vault_bookmarks(&root, &VaultBookmarks::default(), None).is_err());
+        assert!(load_vault_bookmarks(&root).is_err());
+        assert!(!outside.join(VAULT_BOOKMARKS_FILE).exists());
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);

@@ -2,6 +2,7 @@ mod commands;
 mod security;
 mod settings;
 mod state;
+mod watcher;
 
 use state::{AppState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use tauri::{LogicalSize, Manager, Size, WindowEvent};
@@ -56,16 +57,22 @@ pub fn run() {
             restore_main_window_state(app);
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Resized(_) = event
-                && let Some(webview) = window.app_handle().get_webview_window(window.label())
-                && !webview.is_maximized().unwrap_or(false)
-                && !webview.is_minimized().unwrap_or(false)
-                && let Some((w, h)) = commands::logical_window_size(&webview)
-            {
-                let app_state = window.app_handle().state::<AppState>();
-                app_state.record_normal_window_size(w, h);
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) => {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label())
+                    && !webview.is_maximized().unwrap_or(false)
+                    && !webview.is_minimized().unwrap_or(false)
+                    && let Some((w, h)) = commands::logical_window_size(&webview)
+                {
+                    let app_state = window.app_handle().state::<AppState>();
+                    app_state.record_normal_window_size(w, h);
+                }
             }
+            WindowEvent::Destroyed => {
+                let app_state = window.app_handle().state::<AppState>();
+                app_state.stop_watcher();
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
@@ -76,6 +83,7 @@ pub fn run() {
             commands::list_vault_tree,
             commands::read_note,
             commands::write_note,
+            commands::recreate_note,
             commands::create_note,
             commands::create_folder,
             commands::rename_entry,
@@ -97,6 +105,8 @@ pub fn run() {
             commands::write_vault_theme,
             commands::read_vault_layout,
             commands::write_vault_layout,
+            commands::load_bookmarks,
+            commands::save_bookmarks,
             commands::list_css_snippets,
         ])
         .run(tauri::generate_context!())

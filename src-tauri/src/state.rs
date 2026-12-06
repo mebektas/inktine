@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::security::{is_valid_snippet_file_name, parse_safe_relative_components};
+use crate::watcher::{SelfWriteRegistry, VaultWatcherHandle};
 
 pub const DEFAULT_ZOOM: f64 = 1.0;
 pub const MIN_ZOOM: f64 = 0.75;
@@ -25,11 +27,17 @@ pub const DEFAULT_EDITOR_FONT_SIZE: u16 = 14;
 pub const MIN_EDITOR_FONT_SIZE: u16 = 11;
 pub const MAX_EDITOR_FONT_SIZE: u16 = 28;
 pub const LAYOUT_SCHEMA_VERSION: u32 = 1;
+pub const BOOKMARKS_SCHEMA_VERSION: u32 = 2;
+pub const MAX_BOOKMARKS: usize = 512;
+pub const MAX_BOOKMARK_DEPTH: usize = 6;
+pub const MAX_BOOKMARK_TITLE_CHARS: usize = 120;
+pub const MAX_BOOKMARK_ID_CHARS: usize = 64;
 pub const MAX_LAYOUT_DEPTH: usize = 8;
 pub const MAX_LAYOUT_CHILDREN: usize = 12;
 pub const MAX_TABS_PER_PANE: usize = 64;
 pub const MAX_LAYOUT_ID_CHARS: usize = 64;
 pub const MAX_LAYOUT_TITLE_CHARS: usize = 256;
+pub const KNOWN_SIDEBAR_PANELS: &[&str] = &["explorer", "bookmarks", "inspector"];
 
 #[derive(Default)]
 pub struct AppState {
@@ -38,6 +46,10 @@ pub struct AppState {
     pub settings_io: Mutex<()>,
     /// Last observed non-maximized logical window size `(width, height)`.
     pub last_normal_window_size: Mutex<Option<(u32, u32)>>,
+    /// Recent atomic writes performed by `vaultn` used to suppress self-echo watcher events.
+    pub self_writes: Arc<SelfWriteRegistry>,
+    /// Active background filesystem watcher for the currently open vault.
+    pub watcher: Mutex<Option<VaultWatcherHandle>>,
 }
 
 impl AppState {
@@ -65,6 +77,18 @@ impl AppState {
     pub fn get_normal_window_size(&self) -> Option<(u32, u32)> {
         self.last_normal_window_size.lock().ok().and_then(|g| *g)
     }
+
+    pub fn set_watcher(&self, next: Option<VaultWatcherHandle>) {
+        if let Ok(mut guard) = self.watcher.lock() {
+            // Dropping the old handle cleanly stops its background thread before storing the new one.
+            *guard = None;
+            *guard = next;
+        }
+    }
+
+    pub fn stop_watcher(&self) {
+        self.set_watcher(None);
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,11 +97,356 @@ pub struct VaultInfo {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum NodeKind {
     Folder,
     File,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteFileContent {
+    pub content: String,
+    pub hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteNoteResult {
+    pub hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+    pub conflict: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BookmarkItem {
+    #[serde(rename_all = "camelCase")]
+    File {
+        relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Folder {
+        relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Group {
+        id: String,
+        title: String,
+        #[serde(default)]
+        items: Vec<BookmarkItem>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VaultBookmarks {
+    pub version: u32,
+    pub items: Vec<BookmarkItem>,
+}
+
+impl Default for VaultBookmarks {
+    fn default() -> Self {
+        Self {
+            version: BOOKMARKS_SCHEMA_VERSION,
+            items: Vec::new(),
+        }
+    }
+}
+
+fn remap_relative_prefix(candidate: &str, from_prefix: &str, to_prefix: &str) -> Option<String> {
+    if candidate == from_prefix {
+        return Some(to_prefix.to_owned());
+    }
+    if let Some(rest) = candidate.strip_prefix(from_prefix)
+        && rest.starts_with('/')
+    {
+        return Some(format!("{to_prefix}{rest}"));
+    }
+    None
+}
+
+fn is_same_or_descendant(candidate: &str, base: &str) -> bool {
+    candidate == base
+        || candidate
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn sanitize_optional_bookmark_title(raw: Option<String>) -> Option<String> {
+    let text = raw?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let clean: String = trimmed.chars().take(MAX_BOOKMARK_TITLE_CHARS).collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn sanitize_group_title(raw: &str) -> String {
+    sanitize_optional_bookmark_title(Some(raw.to_owned()))
+        .unwrap_or_else(|| String::from("Folder"))
+}
+
+fn alloc_unique_group_id(
+    raw: &str,
+    seq: &mut usize,
+    seen_ids: &mut HashSet<String>,
+) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_BOOKMARK_ID_CHARS
+        && !trimmed.chars().any(char::is_control)
+        && seen_ids.insert(trimmed.to_owned())
+    {
+        return trimmed.to_owned();
+    }
+    loop {
+        *seq += 1;
+        let fallback = format!("bm-group-{}", *seq);
+        if seen_ids.insert(fallback.clone()) {
+            return fallback;
+        }
+    }
+}
+
+fn sanitize_bookmark_list(
+    items: Vec<BookmarkItem>,
+    depth: usize,
+    total_count: &mut usize,
+    group_seq: &mut usize,
+    seen_paths: &mut HashSet<String>,
+    seen_group_ids: &mut HashSet<String>,
+) -> Vec<BookmarkItem> {
+    let mut clean = Vec::new();
+    for item in items {
+        if *total_count >= MAX_BOOKMARKS {
+            break;
+        }
+        match item {
+            BookmarkItem::File {
+                relative_path,
+                title,
+            } => {
+                let Ok(segments) = parse_safe_relative_components(&relative_path) else {
+                    continue;
+                };
+                let normalized = segments.join("/");
+                if seen_paths.insert(normalized.clone()) {
+                    *total_count += 1;
+                    clean.push(BookmarkItem::File {
+                        relative_path: normalized,
+                        title: sanitize_optional_bookmark_title(title),
+                    });
+                }
+            }
+            BookmarkItem::Folder {
+                relative_path,
+                title,
+            } => {
+                let Ok(segments) = parse_safe_relative_components(&relative_path) else {
+                    continue;
+                };
+                let normalized = segments.join("/");
+                if seen_paths.insert(normalized.clone()) {
+                    *total_count += 1;
+                    clean.push(BookmarkItem::Folder {
+                        relative_path: normalized,
+                        title: sanitize_optional_bookmark_title(title),
+                    });
+                }
+            }
+            BookmarkItem::Group { id, title, items } => {
+                if depth >= MAX_BOOKMARK_DEPTH {
+                    continue;
+                }
+                *total_count += 1;
+                let clean_id = alloc_unique_group_id(&id, group_seq, seen_group_ids);
+                let clean_title = sanitize_group_title(&title);
+                let clean_children = sanitize_bookmark_list(
+                    items,
+                    depth + 1,
+                    total_count,
+                    group_seq,
+                    seen_paths,
+                    seen_group_ids,
+                );
+                clean.push(BookmarkItem::Group {
+                    id: clean_id,
+                    title: clean_title,
+                    items: clean_children,
+                });
+            }
+        }
+    }
+    clean
+}
+
+fn remap_bookmark_list(items: &mut [BookmarkItem], from_path: &str, to_path: &str) -> bool {
+    let mut changed = false;
+    for item in items {
+        match item {
+            BookmarkItem::File { relative_path, .. }
+            | BookmarkItem::Folder { relative_path, .. } => {
+                if let Some(next_path) = remap_relative_prefix(relative_path, from_path, to_path) {
+                    *relative_path = next_path;
+                    changed = true;
+                }
+            }
+            BookmarkItem::Group {
+                items: children, ..
+            } => {
+                if remap_bookmark_list(children, from_path, to_path) {
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn dedup_bookmark_paths(items: &mut Vec<BookmarkItem>, seen: &mut HashSet<String>) {
+    items.retain_mut(|item| match item {
+        BookmarkItem::File { relative_path, .. } | BookmarkItem::Folder { relative_path, .. } => {
+            seen.insert(relative_path.clone())
+        }
+        BookmarkItem::Group {
+            items: children, ..
+        } => {
+            dedup_bookmark_paths(children, seen);
+            true
+        }
+    });
+}
+
+fn prune_deleted_in_list(items: &mut Vec<BookmarkItem>, deleted_path: &str) -> bool {
+    let mut changed = false;
+    items.retain_mut(|item| match item {
+        BookmarkItem::File { relative_path, .. } | BookmarkItem::Folder { relative_path, .. } => {
+            let remove = is_same_or_descendant(relative_path, deleted_path);
+            if remove {
+                changed = true;
+            }
+            !remove
+        }
+        BookmarkItem::Group {
+            items: children, ..
+        } => {
+            if prune_deleted_in_list(children, deleted_path) {
+                changed = true;
+            }
+            true
+        }
+    });
+    changed
+}
+
+fn bookmark_target_exists_on_disk(
+    vault_root: &Path,
+    relative_path: &str,
+    expected_kind: NodeKind,
+) -> bool {
+    let Ok(segments) = parse_safe_relative_components(relative_path) else {
+        return false;
+    };
+    let mut current = vault_root.to_path_buf();
+    for segment in &segments {
+        current.push(segment);
+        let Ok(meta) = fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+    }
+    let Ok(meta) = fs::symlink_metadata(&current) else {
+        return false;
+    };
+    let Ok(canonical) = fs::canonicalize(&current) else {
+        return false;
+    };
+    if !canonical.starts_with(vault_root) || canonical == vault_root {
+        return false;
+    }
+    match expected_kind {
+        NodeKind::File => meta.is_file(),
+        NodeKind::Folder => meta.is_dir(),
+    }
+}
+
+fn prune_missing_in_list(items: &mut Vec<BookmarkItem>, vault_root: &Path) -> bool {
+    let mut changed = false;
+    items.retain_mut(|item| match item {
+        BookmarkItem::File { relative_path, .. } => {
+            let keep = bookmark_target_exists_on_disk(vault_root, relative_path, NodeKind::File);
+            if !keep {
+                changed = true;
+            }
+            keep
+        }
+        BookmarkItem::Folder { relative_path, .. } => {
+            let keep = bookmark_target_exists_on_disk(vault_root, relative_path, NodeKind::Folder);
+            if !keep {
+                changed = true;
+            }
+            keep
+        }
+        BookmarkItem::Group {
+            items: children, ..
+        } => {
+            if prune_missing_in_list(children, vault_root) {
+                changed = true;
+            }
+            true
+        }
+    });
+    changed
+}
+
+impl VaultBookmarks {
+    pub fn sanitized(self) -> Self {
+        let mut total_count = 0usize;
+        let mut group_seq = 0usize;
+        let mut seen_paths = HashSet::new();
+        let mut seen_group_ids = HashSet::new();
+        let clean = sanitize_bookmark_list(
+            self.items,
+            0,
+            &mut total_count,
+            &mut group_seq,
+            &mut seen_paths,
+            &mut seen_group_ids,
+        );
+        Self {
+            version: BOOKMARKS_SCHEMA_VERSION,
+            items: clean,
+        }
+    }
+
+    pub fn remap_path(&mut self, from_path: &str, to_path: &str) -> bool {
+        let changed = remap_bookmark_list(&mut self.items, from_path, to_path);
+        if changed {
+            let mut seen = HashSet::new();
+            dedup_bookmark_paths(&mut self.items, &mut seen);
+        }
+        changed
+    }
+
+    pub fn prune_deleted_prefix(&mut self, deleted_path: &str) -> bool {
+        prune_deleted_in_list(&mut self.items, deleted_path)
+    }
+
+    pub fn prune_missing_on_disk(&mut self, vault_root: &Path) -> bool {
+        prune_missing_in_list(&mut self.items, vault_root)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,6 +540,48 @@ pub struct AppSettings {
     pub right_panel_open: bool,
     pub left_sidebar_width: u32,
     pub right_panel_width: u32,
+    pub left_sidebar_panels: Vec<String>,
+    pub right_sidebar_panels: Vec<String>,
+}
+
+fn default_left_sidebar_panels() -> Vec<String> {
+    vec![String::from("explorer"), String::from("bookmarks")]
+}
+
+fn default_right_sidebar_panels() -> Vec<String> {
+    vec![String::from("inspector")]
+}
+
+fn sanitize_sidebar_panels(
+    left: Vec<String>,
+    right: Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut clean_left = Vec::new();
+    let mut clean_right = Vec::new();
+
+    for id in left {
+        if KNOWN_SIDEBAR_PANELS.contains(&id.as_str()) && seen.insert(id.clone()) {
+            clean_left.push(id);
+        }
+    }
+    for id in right {
+        if KNOWN_SIDEBAR_PANELS.contains(&id.as_str()) && seen.insert(id.clone()) {
+            clean_right.push(id);
+        }
+    }
+
+    for &required in KNOWN_SIDEBAR_PANELS {
+        if !seen.contains(required) {
+            if required == "inspector" {
+                clean_right.push(required.to_owned());
+            } else {
+                clean_left.push(required.to_owned());
+            }
+        }
+    }
+
+    (clean_left, clean_right)
 }
 
 impl Default for AppSettings {
@@ -188,6 +599,8 @@ impl Default for AppSettings {
             right_panel_open: false,
             left_sidebar_width: DEFAULT_PANEL_WIDTH,
             right_panel_width: DEFAULT_PANEL_WIDTH,
+            left_sidebar_panels: default_left_sidebar_panels(),
+            right_sidebar_panels: default_right_sidebar_panels(),
         }
     }
 }
@@ -203,6 +616,13 @@ impl AppSettings {
         self.window_height = self
             .window_height
             .map(|h| h.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIMENSION));
+
+        let (left_panels, right_panels) = sanitize_sidebar_panels(
+            std::mem::take(&mut self.left_sidebar_panels),
+            std::mem::take(&mut self.right_sidebar_panels),
+        );
+        self.left_sidebar_panels = left_panels;
+        self.right_sidebar_panels = right_panels;
 
         let mut seen = HashSet::new();
         let mut clean_paths = Vec::new();
@@ -978,5 +1398,141 @@ mod tests {
         };
         let clean = raw.sanitized();
         assert_eq!(clean.excluded_folders, vec!["node_modules", "archive/drafts"]);
+    }
+
+    #[test]
+    fn app_settings_sanitizes_sidebar_panel_lists_without_duplicates_or_loss() {
+        let raw = AppSettings {
+            left_sidebar_panels: vec![
+                String::from("bookmarks"),
+                String::from("unknown"),
+                String::from("bookmarks"),
+            ],
+            right_sidebar_panels: vec![
+                String::from("bookmarks"),
+                String::from("inspector"),
+            ],
+            ..AppSettings::default()
+        };
+        let clean = raw.sanitized();
+        assert_eq!(clean.left_sidebar_panels, vec!["bookmarks", "explorer"]);
+        assert_eq!(clean.right_sidebar_panels, vec!["inspector"]);
+    }
+
+    #[test]
+    fn vault_bookmarks_sanitize_remap_and_prune() {
+        let mut deeply_nested = BookmarkItem::Group {
+            id: String::from("deep-leaf"),
+            title: String::from("Too Deep"),
+            items: Vec::new(),
+        };
+        for depth in 0..=MAX_BOOKMARK_DEPTH {
+            deeply_nested = BookmarkItem::Group {
+                id: format!("lvl-{depth}"),
+                title: format!("Level {depth}"),
+                items: vec![deeply_nested],
+            };
+        }
+
+        let mut bookmarks = VaultBookmarks {
+            version: 99,
+            items: vec![
+                BookmarkItem::Group {
+                    id: String::from("grp-1"),
+                    title: String::from("Reading"),
+                    items: vec![
+                        BookmarkItem::File {
+                            relative_path: String::from("docs/guide.md"),
+                            title: Some(String::from("  Guide  ")),
+                        },
+                        BookmarkItem::File {
+                            relative_path: String::from("../escape.md"),
+                            title: None,
+                        },
+                        BookmarkItem::File {
+                            relative_path: String::from(".vaultn/settings.json"),
+                            title: None,
+                        },
+                    ],
+                },
+                BookmarkItem::Group {
+                    id: String::from("grp-1"),
+                    title: String::from("   "),
+                    items: vec![BookmarkItem::File {
+                        relative_path: String::from("docs/guide.md"),
+                        title: None,
+                    }],
+                },
+                BookmarkItem::Folder {
+                    relative_path: String::from("docs"),
+                    title: None,
+                },
+                BookmarkItem::File {
+                    relative_path: String::from("other.md"),
+                    title: None,
+                },
+                deeply_nested,
+            ],
+        }
+        .sanitized();
+
+        assert_eq!(bookmarks.version, BOOKMARKS_SCHEMA_VERSION);
+        assert_eq!(bookmarks.items.len(), 5);
+
+        // Duplicate group ID gets a unique fallback ID and empty title defaults to "Folder".
+        match &bookmarks.items[1] {
+            BookmarkItem::Group { id, title, items } => {
+                assert_ne!(id, "grp-1");
+                assert_eq!(title, "Folder");
+                // Duplicate path `docs/guide.md` already seen in first group is stripped.
+                assert!(items.is_empty());
+            }
+            other => panic!("expected second group, got {other:?}"),
+        }
+
+        // Verify depth limit capped `deeply_nested`.
+        fn max_group_depth(item: &BookmarkItem) -> usize {
+            match item {
+                BookmarkItem::Group { items, .. } => {
+                    1 + items.iter().map(max_group_depth).max().unwrap_or(0)
+                }
+                _ => 0,
+            }
+        }
+        assert_eq!(max_group_depth(&bookmarks.items[4]), MAX_BOOKMARK_DEPTH);
+
+        assert!(bookmarks.remap_path("docs", "archive/docs"));
+        match &bookmarks.items[0] {
+            BookmarkItem::Group { items, .. } => {
+                assert_eq!(
+                    items[0],
+                    BookmarkItem::File {
+                        relative_path: String::from("archive/docs/guide.md"),
+                        title: Some(String::from("Guide")),
+                    }
+                );
+            }
+            other => panic!("expected first group, got {other:?}"),
+        }
+        assert_eq!(
+            bookmarks.items[2],
+            BookmarkItem::Folder {
+                relative_path: String::from("archive/docs"),
+                title: None,
+            }
+        );
+
+        assert!(bookmarks.prune_deleted_prefix("archive"));
+        match &bookmarks.items[0] {
+            BookmarkItem::Group { items, .. } => assert!(items.is_empty()),
+            other => panic!("expected empty group preserved, got {other:?}"),
+        }
+        assert_eq!(
+            bookmarks.items[2],
+            BookmarkItem::File {
+                relative_path: String::from("other.md"),
+                title: None,
+            }
+        );
     }
 }

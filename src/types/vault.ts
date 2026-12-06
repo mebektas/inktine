@@ -12,6 +12,46 @@ export interface TreeNode {
   children?: TreeNode[];
 }
 
+export interface NoteFileContent {
+  content: string;
+  hash: string;
+  modifiedMs?: number;
+}
+
+export interface WriteNoteResult {
+  hash: string;
+  modifiedMs?: number;
+  conflict: boolean;
+}
+
+export interface VaultFsChangeBatch {
+  treeChanged: boolean;
+  modifiedFiles: string[];
+  deletedFiles: string[];
+  bookmarksChanged: boolean;
+  snippetsChanged: boolean;
+}
+
+export interface BookmarkLeafItem {
+  kind: NodeKind;
+  relativePath: string;
+  title?: string;
+}
+
+export interface BookmarkGroupItem {
+  kind: "group";
+  id: string;
+  title: string;
+  items: BookmarkItem[];
+}
+
+export type BookmarkItem = BookmarkLeafItem | BookmarkGroupItem;
+
+export interface VaultBookmarks {
+  version: number;
+  items: BookmarkItem[];
+}
+
 export type SortOrder = "nameAsc" | "nameDesc" | "modifiedDesc" | "modifiedAsc";
 
 export interface VaultSettings {
@@ -35,6 +75,8 @@ export interface AppSettings {
   rightPanelOpen: boolean;
   leftSidebarWidth: number;
   rightPanelWidth: number;
+  leftSidebarPanels: string[];
+  rightSidebarPanels: string[];
   recentVaults: RecentVaultInfo[];
 }
 
@@ -60,18 +102,21 @@ export type KeybindingsMap = Record<string, string>;
 
 export type SaveStatus = "saved" | "dirty" | "saving" | "error";
 
+export type ExternalConflictKind = "modified" | "deleted";
+
 export interface DocumentState {
   relativePath: string;
   content: string;
   savedContent: string;
+  lastKnownHash: string | null;
+  lastKnownMtime: number | null;
+  externalConflict: ExternalConflictKind | null;
   isLoading: boolean;
   /** A note that failed to load must never be written back (it would truncate the file). */
   loadFailed: boolean;
   saveStatus: SaveStatus;
   errorMessage: string | null;
 }
-
-export type BuiltinViewType = "welcome" | "markdown" | "settings";
 
 export type PersistedSplitDirection = "horizontal" | "vertical";
 

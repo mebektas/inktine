@@ -1,5 +1,13 @@
+import { BookmarksPanel, type BookmarksPanelProps } from "../components/BookmarksPanel";
 import { EditorPane } from "../components/EditorPane";
-import { FileIcon, FolderIcon, SettingsIcon, VaultIcon } from "../components/Icons";
+import {
+  BookmarkIcon,
+  FileIcon,
+  FolderIcon,
+  InspectorIcon,
+  SettingsIcon,
+  VaultIcon,
+} from "../components/Icons";
 import { RightPanel } from "../components/RightPanel";
 import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
@@ -18,10 +26,16 @@ export interface MainViewHost {
   onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onReloadFromDisk: (relativePath: string) => void;
+  onKeepMine: (relativePath: string) => void;
+  onCloseExternallyDeleted: (relativePath: string) => void;
   settingsProps: SettingsViewProps;
 }
 
-export type SidebarViewHost = SidebarProps;
+export interface SidebarViewHost {
+  explorer: SidebarProps;
+  bookmarks: BookmarksPanelProps;
+}
 
 export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void {
   registry.registerView({
@@ -61,6 +75,9 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         <EditorPane
           doc={doc}
           onChangeContent={host.onChangeContent}
+          onReloadFromDisk={host.onReloadFromDisk}
+          onKeepMine={host.onKeepMine}
+          onCloseExternallyDeleted={host.onCloseExternallyDeleted}
         />
       );
     },
@@ -85,7 +102,16 @@ export function registerBuiltinSidebarViews(
     slot: "left",
     order: 0,
     icon: FolderIcon,
-    render: ({ host }) => <Sidebar {...host} />,
+    render: ({ host }) => <Sidebar {...host.explorer} />,
+  });
+
+  registry.registerSidebarView({
+    id: "bookmarks",
+    title: "Bookmarks",
+    slot: "left",
+    order: 1,
+    icon: BookmarkIcon,
+    render: ({ host }) => <BookmarksPanel {...host.bookmarks} />,
   });
 
   registry.registerSidebarView({
@@ -93,6 +119,7 @@ export function registerBuiltinSidebarViews(
     title: "Inspector",
     slot: "right",
     order: 0,
+    icon: InspectorIcon,
     render: () => <RightPanel />,
   });
 }

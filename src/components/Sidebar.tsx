@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from "react";
+import { isBookmarked } from "../core/bookmarks";
 import { hasAnyExpandedFolder, hasAnyFolder } from "../core/explorerUtils";
 import type { SplitDirection } from "../core/layoutTree";
-import { modKeyLabel } from "../lib/platform";
 import type {
-  RecentVaultInfo,
+  NodeKind,
   SortOrder,
   TreeNode,
+  VaultBookmarks,
   VaultInfo,
 } from "../types/vault";
 import {
@@ -25,9 +26,7 @@ import {
   NewFileIcon,
   NewFolderIcon,
   RevealFileIcon,
-  SettingsIcon,
   SortIcon,
-  VaultIcon,
 } from "./Icons";
 
 const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
@@ -39,8 +38,8 @@ const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
 
 export interface SidebarProps {
   vault: VaultInfo | null;
-  recentVaults: RecentVaultInfo[];
   tree: TreeNode[];
+  bookmarks: VaultBookmarks;
   sortOrder: SortOrder;
   activeFilePath: string | null;
   selectedFolderPath: string | null;
@@ -48,12 +47,8 @@ export interface SidebarProps {
   renamingPath: string | null;
   revealTarget: RevealTarget | null;
   errorMessage: string | null;
-  settingsOpen: boolean;
   onDismissError: () => void;
   onOpenVault: () => void;
-  onOpenRecentVault: (id: string) => void;
-  onCloseVault: () => void;
-  onOpenSettings: () => void;
   onCreateSmartNote: (parentPath: string | null) => void;
   onCreateNewFolder: (parentPath: string | null) => void;
   onChangeSortOrder: (order: SortOrder) => void;
@@ -61,12 +56,17 @@ export interface SidebarProps {
   onCollapseAll: () => void;
   onRevealActiveFile: () => void;
   onToggleFolder: (folderPath: string) => void;
+  onExpandFolder: (folderPath: string) => void;
   onSelectFolder: (folderPath: string | null) => void;
   onOpenFile: (filePath: string, options?: OpenFileOptions) => void;
   onSplitFile: (filePath: string, direction: SplitDirection) => void;
   onStartRename: (relativePath: string) => void;
   onCancelRename: () => void;
   onRenameEntry: (relativePath: string, newName: string) => Promise<void>;
+  onMoveEntry: (sourcePath: string, targetDirPath: string) => Promise<void>;
+  onRequestAddBookmark: (relativePath: string, kind: NodeKind) => void;
+  onRequestEditBookmark: (relativePath: string) => void;
+  onRemoveBookmark: (relativePath: string) => void;
   onDuplicateNote: (relativePath: string) => void;
   onRequestMergeNote: (relativePath: string) => void;
   onRevealInFileManager: (relativePath: string) => void;
@@ -75,8 +75,8 @@ export interface SidebarProps {
 
 export function Sidebar({
   vault,
-  recentVaults,
   tree,
+  bookmarks,
   sortOrder,
   activeFilePath,
   selectedFolderPath,
@@ -84,12 +84,8 @@ export function Sidebar({
   renamingPath,
   revealTarget,
   errorMessage,
-  settingsOpen,
   onDismissError,
   onOpenVault,
-  onOpenRecentVault,
-  onCloseVault,
-  onOpenSettings,
   onCreateSmartNote,
   onCreateNewFolder,
   onChangeSortOrder,
@@ -97,20 +93,25 @@ export function Sidebar({
   onCollapseAll,
   onRevealActiveFile,
   onToggleFolder,
+  onExpandFolder,
   onSelectFolder,
   onOpenFile,
   onSplitFile,
   onStartRename,
   onCancelRename,
   onRenameEntry,
+  onMoveEntry,
+  onRequestAddBookmark,
+  onRequestEditBookmark,
+  onRemoveBookmark,
   onDuplicateNote,
   onRequestMergeNote,
   onRevealInFileManager,
   onTrashEntry,
 }: SidebarProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [rootDropActive, setRootDropActive] = useState(false);
   const skipTriggerClickRef = useRef<string | null>(null);
-  const mod = modKeyLabel();
   const hasFolders = hasAnyFolder(tree);
   const hasExpanded = hasAnyExpandedFolder(tree, expandedFolders);
 
@@ -145,49 +146,9 @@ export function Sidebar({
     });
   };
 
-  const openVaultSwitcherMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (skipTriggerClickRef.current === "vault-switcher") {
-      skipTriggerClickRef.current = null;
-      return;
-    }
-    if (recentVaults.length === 0) {
-      onOpenVault();
-      return;
-    }
-    const rect = event.currentTarget.getBoundingClientRect();
-    const items: ContextMenuEntry[] = recentVaults.map((item) => ({
-      kind: "item",
-      id: `recent-${item.id}`,
-      label: item.parentHint ? `${item.name} (${item.parentHint})` : item.name,
-      onSelect: () => onOpenRecentVault(item.id),
-    }));
-    items.push({ kind: "separator", id: "sep-vault-actions" });
-    items.push({
-      kind: "item",
-      id: "open-vault-folder",
-      label: "Open Vault Folder...",
-      onSelect: onOpenVault,
-    });
-    if (vault) {
-      items.push({
-        kind: "item",
-        id: "close-vault",
-        label: "Close Vault",
-        onSelect: onCloseVault,
-      });
-    }
-    setContextMenu({
-      id: "vault-switcher",
-      x: rect.left,
-      y: rect.top - 4,
-      placement: "above",
-      label: "Switch vault",
-      items,
-    });
-  };
-
   const handleNodeContextMenu = useCallback(
     (node: TreeNode, x: number, y: number) => {
+      const bookmarked = isBookmarked(bookmarks, node.relativePath);
       if (node.kind === "file") {
         const items: ContextMenuEntry[] = [
           {
@@ -209,6 +170,29 @@ export function Sidebar({
             onSelect: () => onSplitFile(node.relativePath, "vertical"),
           },
           { kind: "separator", id: "sep-edit" },
+          ...(bookmarked
+            ? ([
+                {
+                  kind: "item",
+                  id: "bookmark-edit",
+                  label: "Edit Bookmark...",
+                  onSelect: () => onRequestEditBookmark(node.relativePath),
+                },
+                {
+                  kind: "item",
+                  id: "bookmark-remove",
+                  label: "Remove Bookmark",
+                  onSelect: () => onRemoveBookmark(node.relativePath),
+                },
+              ] as ContextMenuEntry[])
+            : ([
+                {
+                  kind: "item",
+                  id: "bookmark-add",
+                  label: "Bookmark...",
+                  onSelect: () => onRequestAddBookmark(node.relativePath, "file"),
+                },
+              ] as ContextMenuEntry[])),
           {
             kind: "item",
             id: "rename",
@@ -269,6 +253,29 @@ export function Sidebar({
           onSelect: () => onCreateNewFolder(node.relativePath),
         },
         { kind: "separator", id: "sep-folder-edit" },
+        ...(bookmarked
+          ? ([
+              {
+                kind: "item",
+                id: "folder-bookmark-edit",
+                label: "Edit Bookmark...",
+                onSelect: () => onRequestEditBookmark(node.relativePath),
+              },
+              {
+                kind: "item",
+                id: "folder-bookmark-remove",
+                label: "Remove Bookmark",
+                onSelect: () => onRemoveBookmark(node.relativePath),
+              },
+            ] as ContextMenuEntry[])
+          : ([
+              {
+                kind: "item",
+                id: "folder-bookmark-add",
+                label: "Bookmark...",
+                onSelect: () => onRequestAddBookmark(node.relativePath, "folder"),
+              },
+            ] as ContextMenuEntry[])),
         {
           kind: "item",
           id: "folder-rename",
@@ -307,11 +314,15 @@ export function Sidebar({
       });
     },
     [
+      bookmarks,
       expandedFolders,
       onCreateNewFolder,
       onCreateSmartNote,
       onDuplicateNote,
       onOpenFile,
+      onRemoveBookmark,
+      onRequestAddBookmark,
+      onRequestEditBookmark,
       onRequestMergeNote,
       onRevealInFileManager,
       onSplitFile,
@@ -366,10 +377,8 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sidebar" aria-label="Vault Explorer">
-      <div className="sidebar-header">
-        <span className="sidebar-header-title">Explorer</span>
-
+    <div className="sidebar-pane" aria-label="Vault Explorer">
+      <div className="explorer-toolbar">
         <div className="sidebar-actions">
           <button
             type="button"
@@ -440,7 +449,8 @@ export function Sidebar({
       )}
 
       <div
-        className="sidebar-content"
+        className={`sidebar-content${rootDropActive ? " is-root-drop-target" : ""}`}
+        data-tree-drop-dir=""
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             onSelectFolder(null);
@@ -479,44 +489,21 @@ export function Sidebar({
             renamingPath={renamingPath}
             revealTarget={revealTarget}
             onToggleFolder={onToggleFolder}
+            onExpandFolder={onExpandFolder}
             onSelectFolder={onSelectFolder}
             onOpenFile={onOpenFile}
             onStartRename={onStartRename}
             onCancelRename={onCancelRename}
             onCommitRename={onRenameEntry}
+            onMoveEntry={onMoveEntry}
             onTrashEntry={onTrashEntry}
             onNodeContextMenu={handleNodeContextMenu}
+            onRootDropStateChange={setRootDropActive}
           />
         )}
       </div>
 
-      <div className="sidebar-footer">
-        <button
-          type="button"
-          className="vault-switcher"
-          onMouseDown={() => handleTriggerMouseDown("vault-switcher")}
-          onClick={openVaultSwitcherMenu}
-          title={vault ? `Switch vault (${vault.name})` : "Open Vault Folder"}
-        >
-          <VaultIcon className="vault-switcher-icon" />
-          <span className="vault-switcher-name">
-            {vault ? vault.name : "Open Vault..."}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className={`sidebar-footer-btn${settingsOpen ? " is-active" : ""}`}
-          aria-pressed={settingsOpen}
-          aria-label="Open Settings"
-          title={`Settings (${mod}+,)`}
-          onClick={onOpenSettings}
-        >
-          <SettingsIcon />
-        </button>
-      </div>
-
       <ContextMenu menu={contextMenu} onClose={closeMenu} />
-    </aside>
+    </div>
   );
 }

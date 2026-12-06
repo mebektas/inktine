@@ -2,11 +2,14 @@ import type { VaultFsApi } from "../lib/vaultFs";
 import type {
   AppSettings,
   CssSnippet,
+  NoteFileContent,
   TreeNode,
+  VaultBookmarks,
   VaultInfo,
   VaultLayout,
   VaultSettings,
   VaultTheme,
+  WriteNoteResult,
 } from "../types/vault";
 import type { VaultnEventBus } from "./eventBus";
 
@@ -59,7 +62,7 @@ export class VaultService {
     return tree;
   }
 
-  readNote(relativePath: string): Promise<string> {
+  readNote(relativePath: string): Promise<NoteFileContent> {
     return this.fs.readNote(relativePath);
   }
 
@@ -75,9 +78,25 @@ export class VaultService {
     return node;
   }
 
-  async saveNote(relativePath: string, content: string): Promise<void> {
-    await this.fs.writeNote(relativePath, content);
+  async saveNote(
+    relativePath: string,
+    content: string,
+    expectedHash?: string | null,
+  ): Promise<WriteNoteResult> {
+    const result = await this.fs.writeNote(relativePath, content, expectedHash);
+    if (!result.conflict) {
+      this.eventBus.emit("file:saved", { relativePath, content });
+    }
+    return result;
+  }
+
+  async recreateNote(
+    relativePath: string,
+    content: string,
+  ): Promise<WriteNoteResult> {
+    const result = await this.fs.recreateNote(relativePath, content);
     this.eventBus.emit("file:saved", { relativePath, content });
+    return result;
   }
 
   async renameEntry(fromPath: string, toPath: string): Promise<string> {
@@ -151,6 +170,16 @@ export class VaultService {
 
   writeVaultLayout(layout: VaultLayout): Promise<VaultLayout> {
     return this.fs.writeVaultLayout(layout);
+  }
+
+  loadBookmarks(): Promise<VaultBookmarks> {
+    return this.fs.loadBookmarks();
+  }
+
+  async saveBookmarks(bookmarks: VaultBookmarks): Promise<VaultBookmarks> {
+    const saved = await this.fs.saveBookmarks(bookmarks);
+    this.eventBus.emit("bookmarks:changed", { bookmarks: saved });
+    return saved;
   }
 
   listCssSnippets(): Promise<CssSnippet[]> {

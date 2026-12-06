@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookmarkModal,
+  type BookmarkModalTarget,
+} from "./components/BookmarkModal";
 import type { OpenFileOptions, RevealTarget } from "./components/FileTree";
 import { MergeNoteModal } from "./components/MergeNoteModal";
 import {
@@ -6,6 +10,8 @@ import {
   type PermanentDeleteRequest,
 } from "./components/PermanentDeleteModal";
 import { ResizeHandle } from "./components/ResizeHandle";
+import { SidebarDock, type PanelDragState } from "./components/SidebarDock";
+import { SidebarFooter } from "./components/SidebarFooter";
 import { SplitLayout } from "./components/SplitLayout";
 import type { TabDisplayMeta } from "./components/TabBar";
 import {
@@ -16,6 +22,19 @@ import { TitleBar } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowResizeFrame } from "./components/WindowResizeFrame";
 import {
+  DEFAULT_VAULT_BOOKMARKS,
+  addOrUpdateBookmark,
+  createBookmarkGroup,
+  deleteBookmarkGroup,
+  findBookmarkByPath,
+  moveBookmarkNodeToGroup,
+  pruneBookmarksForDelete,
+  remapBookmarksForMove,
+  removeBookmark,
+  renameBookmarkGroup,
+  reorderBookmarkNode,
+} from "./core/bookmarks";
+import {
   registerBuiltinSidebarViews,
   registerBuiltinViews,
   type MainViewHost,
@@ -23,6 +42,7 @@ import {
 } from "./core/builtinViews";
 import { CommandRegistry } from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
+import { moveSidebarPanel } from "./core/dragGuard";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
 import {
   computeNewFolderName,
@@ -72,7 +92,7 @@ import {
   type PaneTab,
   type SplitDirection,
 } from "./core/layoutTree";
-import { SidebarRegistry } from "./core/sidebarRegistry";
+import { SidebarRegistry, type SidebarViewDescriptor } from "./core/sidebarRegistry";
 import { SnippetManager } from "./core/snippetManager";
 import { useStore } from "./core/store";
 import {
@@ -107,9 +127,11 @@ import type {
   AppSettings,
   CssSnippet,
   KeybindingsMap,
+  NodeKind,
   RecentVaultInfo,
   SortOrder,
   TreeNode,
+  VaultBookmarks,
   VaultInfo,
   VaultLayout,
   VaultSettings,
@@ -142,6 +164,21 @@ function areRecentVaultsEqual(
   return true;
 }
 
+function areStringArraysEqual(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function formatError(err: unknown): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
@@ -159,6 +196,7 @@ interface CoreRuntime {
   settingsPersister: SettingsPersister;
   themePersister: AsyncPersister<VaultTheme>;
   layoutPersister: AsyncPersister<VaultLayout>;
+  bookmarksPersister: AsyncPersister<VaultBookmarks>;
 }
 
 function createCoreRuntime(): CoreRuntime {
@@ -187,6 +225,12 @@ function createCoreRuntime(): CoreRuntime {
       console.error("[layout] failed to persist VaultLayout", err);
     },
   );
+  const bookmarksPersister = createAsyncPersister<VaultBookmarks>(
+    (next) => vaultService.saveBookmarks(next),
+    (err) => {
+      console.error("[bookmarks] failed to persist VaultBookmarks", err);
+    },
+  );
 
   registerBuiltinViews(viewRegistry);
   registerBuiltinSidebarViews(sidebarRegistry);
@@ -202,6 +246,7 @@ function createCoreRuntime(): CoreRuntime {
     settingsPersister,
     themePersister,
     layoutPersister,
+    bookmarksPersister,
   };
 }
 
@@ -224,10 +269,18 @@ export default function App() {
   const [mergeSourcePath, setMergeSourcePath] = useState<string | null>(null);
   const [permanentDeleteRequest, setPermanentDeleteRequest] =
     useState<PermanentDeleteRequest | null>(null);
+  const [bookmarkModalTarget, setBookmarkModalTarget] =
+    useState<BookmarkModalTarget | null>(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [vaultSettings, setVaultSettings] = useState<VaultSettings>(
     DEFAULT_VAULT_SETTINGS,
   );
+  const [bookmarks, setBookmarks] = useState<VaultBookmarks>(
+    DEFAULT_VAULT_BOOKMARKS,
+  );
+  const [activeLeftPanelId, setActiveLeftPanelId] = useState<string>("explorer");
+  const [activeRightPanelId, setActiveRightPanelId] = useState<string>("inspector");
+  const [activePanelDrag, setActivePanelDrag] = useState<PanelDragState | null>(null);
   const [vaultTheme, setVaultTheme] = useState<VaultTheme>(DEFAULT_VAULT_THEME);
   const [snippets, setSnippets] = useState<CssSnippet[]>([]);
   const [snippetsEmergencyDisabled, setSnippetsEmergencyDisabled] =
@@ -245,6 +298,9 @@ export default function App() {
 
   const vaultSettingsRef = useRef<VaultSettings>(vaultSettings);
   vaultSettingsRef.current = vaultSettings;
+
+  const bookmarksRef = useRef<VaultBookmarks>(bookmarks);
+  bookmarksRef.current = bookmarks;
 
   const appSettingsRef = useRef<AppSettings>(appSettings);
   appSettingsRef.current = appSettings;
@@ -332,14 +388,19 @@ export default function App() {
   );
 
   const handleToggleSidebar = useCallback(() => {
-    updateAppSettings((prev) => ({ ...prev, sidebarOpen: !prev.sidebarOpen }));
+    updateAppSettings((prev) =>
+      prev.leftSidebarPanels.length === 0
+        ? prev
+        : { ...prev, sidebarOpen: !prev.sidebarOpen },
+    );
   }, [updateAppSettings]);
 
   const handleToggleRightPanel = useCallback(() => {
-    updateAppSettings((prev) => ({
-      ...prev,
-      rightPanelOpen: !prev.rightPanelOpen,
-    }));
+    updateAppSettings((prev) =>
+      prev.rightSidebarPanels.length === 0
+        ? prev
+        : { ...prev, rightPanelOpen: !prev.rightPanelOpen },
+    );
   }, [updateAppSettings]);
 
   const handleSwapSidebars = useCallback(() => {
@@ -538,9 +599,11 @@ export default function App() {
       core.settingsPersister.flush(),
       core.themePersister.flush(),
       core.layoutPersister.flush(),
+      core.bookmarksPersister.flush(),
       vaultFs.saveWindowState().catch(() => {}),
     ]);
   }, [
+    core.bookmarksPersister,
     core.documentStore,
     core.layoutPersister,
     core.settingsPersister,
@@ -555,12 +618,14 @@ export default function App() {
         loadedSettings,
         loadedTheme,
         loadedSnippets,
+        loadedBookmarks,
         loadedLayout,
       ] = await Promise.all([
         core.vaultService.refreshTree(),
         core.vaultService.readVaultSettings().catch(() => null),
         core.vaultService.readVaultTheme().catch(() => null),
         core.vaultService.listCssSnippets().catch(() => [] as CssSnippet[]),
+        core.vaultService.loadBookmarks().catch(() => DEFAULT_VAULT_BOOKMARKS),
         restoreSavedLayout
           ? core.vaultService.readVaultLayout().catch(() => null)
           : Promise.resolve(null),
@@ -569,6 +634,8 @@ export default function App() {
         return;
       }
       setVaultSettings(loadedSettings ?? DEFAULT_VAULT_SETTINGS);
+      bookmarksRef.current = loadedBookmarks;
+      setBookmarks(loadedBookmarks);
       const theme = sanitizeVaultTheme(loadedTheme ?? DEFAULT_VAULT_THEME);
       vaultThemeRef.current = theme;
       setVaultTheme(theme);
@@ -691,6 +758,7 @@ export default function App() {
         setRevealTarget(null);
         setMergeSourcePath(null);
         setPermanentDeleteRequest(null);
+        setBookmarkModalTarget(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setSnippetsEmergencyDisabled(false);
@@ -722,9 +790,12 @@ export default function App() {
         setRevealTarget(null);
         setMergeSourcePath(null);
         setPermanentDeleteRequest(null);
+        setBookmarkModalTarget(null);
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setVaultSettings(DEFAULT_VAULT_SETTINGS);
+        bookmarksRef.current = DEFAULT_VAULT_BOOKMARKS;
+        setBookmarks(DEFAULT_VAULT_BOOKMARKS);
         vaultThemeRef.current = DEFAULT_VAULT_THEME;
         setVaultTheme(DEFAULT_VAULT_THEME);
         applyVaultThemeToDocument(DEFAULT_VAULT_THEME);
@@ -753,6 +824,8 @@ export default function App() {
           cur.rightPanelOpen === settings.rightPanelOpen &&
           cur.leftSidebarWidth === settings.leftSidebarWidth &&
           cur.rightPanelWidth === settings.rightPanelWidth &&
+          areStringArraysEqual(cur.leftSidebarPanels, settings.leftSidebarPanels) &&
+          areStringArraysEqual(cur.rightSidebarPanels, settings.rightSidebarPanels) &&
           areRecentVaultsEqual(cur.recentVaults, settings.recentVaults)
         ) {
           return;
@@ -801,6 +874,13 @@ export default function App() {
           prev && !treeContainsFolder(nextTree, prev) ? null : prev,
         );
       }),
+      core.eventBus.on("bookmarks:changed", ({ bookmarks: nextBookmarks }) => {
+        if (core.bookmarksPersister.hasQueued()) {
+          return;
+        }
+        bookmarksRef.current = nextBookmarks;
+        setBookmarks(nextBookmarks);
+      }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
         setTabContextMenu(null);
         commitLayout(
@@ -822,6 +902,11 @@ export default function App() {
         setExpandedFolders((prev) =>
           remapExpandedFolders(prev, fromPath, toPath),
         );
+        setBookmarks((prev) => {
+          const next = remapBookmarksForMove(prev, fromPath, toPath);
+          bookmarksRef.current = next;
+          return next;
+        });
       }),
       core.eventBus.on("file:deleted", ({ relativePath }) => {
         setTabContextMenu(null);
@@ -842,6 +927,11 @@ export default function App() {
           prev && isSameOrDescendantPath(prev, relativePath) ? null : prev,
         );
         setExpandedFolders((prev) => pruneExpandedFolders(prev, relativePath));
+        setBookmarks((prev) => {
+          const next = pruneBookmarksForDelete(prev, relativePath);
+          bookmarksRef.current = next;
+          return next;
+        });
       }),
     ];
 
@@ -889,6 +979,54 @@ export default function App() {
       cancelled = true;
     };
   }, [core]);
+
+  useEffect(() => {
+    let active = true;
+    let unlistenFs: (() => void) | null = null;
+
+    void vaultFs
+      .subscribeVaultFsChanged((batch) => {
+        if (!active || !vaultRef.current) {
+          return;
+        }
+        if (batch.treeChanged) {
+          void core.vaultService.refreshTree().catch(() => {});
+        }
+        for (const modifiedPath of batch.modifiedFiles) {
+          void core.documentStore.handleExternalModified(modifiedPath);
+        }
+        for (const deletedPath of batch.deletedFiles) {
+          core.documentStore.handleExternalDeleted(deletedPath);
+        }
+        if (batch.bookmarksChanged || batch.deletedFiles.length > 0) {
+          void core.vaultService
+            .loadBookmarks()
+            .then((loaded) => {
+              if (!active || core.bookmarksPersister.hasQueued()) {
+                return;
+              }
+              bookmarksRef.current = loaded;
+              setBookmarks(loaded);
+            })
+            .catch(() => {});
+        }
+        if (batch.snippetsChanged) {
+          void handleReloadSnippets();
+        }
+      })
+      .then((unlisten) => {
+        if (active) {
+          unlistenFs = unlisten;
+        } else {
+          unlisten();
+        }
+      });
+
+    return () => {
+      active = false;
+      unlistenFs?.();
+    };
+  }, [core, handleReloadSnippets]);
 
   const closeUnreferencedDocuments = useCallback(
     (prevRoot: LayoutNode, nextRoot: LayoutNode) => {
@@ -1341,8 +1479,14 @@ export default function App() {
       core.documentStore.flushAll(),
       core.themePersister.flush(),
       core.layoutPersister.flush(),
+      core.bookmarksPersister.flush(),
     ]);
-  }, [core.documentStore, core.layoutPersister, core.themePersister]);
+  }, [
+    core.bookmarksPersister,
+    core.documentStore,
+    core.layoutPersister,
+    core.themePersister,
+  ]);
 
   const handleOpenVault = useCallback(async () => {
     setSidebarError(null);
@@ -1697,6 +1841,247 @@ export default function App() {
     }));
   }, []);
 
+  const handleExpandFolder = useCallback((folderPath: string) => {
+    setExpandedFolders((prev) =>
+      prev[folderPath] ? prev : { ...prev, [folderPath]: true },
+    );
+  }, []);
+
+  const handleMoveEntry = useCallback(
+    async (sourcePath: string, targetDirPath: string) => {
+      setSidebarError(null);
+      try {
+        await core.documentStore.flushAll();
+        await core.vaultService.moveEntry(sourcePath, targetDirPath);
+        if (targetDirPath) {
+          setExpandedFolders((prev) =>
+            prev[targetDirPath] ? prev : { ...prev, [targetDirPath]: true },
+          );
+        }
+        await core.vaultService.refreshTree();
+      } catch (err) {
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.documentStore, core.vaultService],
+  );
+
+  const updateBookmarks = useCallback(
+    (updater: (prev: VaultBookmarks) => VaultBookmarks) => {
+      if (!vaultRef.current) {
+        return;
+      }
+      const next = updater(bookmarksRef.current);
+      if (next === bookmarksRef.current) {
+        return;
+      }
+      bookmarksRef.current = next;
+      setBookmarks(next);
+      core.bookmarksPersister.schedule(next);
+    },
+    [core.bookmarksPersister],
+  );
+
+  const handleRequestAddBookmark = useCallback(
+    (relativePath: string, kind: NodeKind) => {
+      const existing = findBookmarkByPath(bookmarksRef.current, relativePath);
+      if (existing) {
+        setBookmarkModalTarget({
+          relativePath,
+          kind: existing.item.kind,
+          mode: "edit",
+          initialTitle: existing.item.title,
+          initialGroupId: existing.parentGroupId,
+        });
+        return;
+      }
+      setBookmarkModalTarget({
+        relativePath,
+        kind,
+        mode: "add",
+        initialGroupId: null,
+      });
+    },
+    [],
+  );
+
+  const handleRequestEditBookmark = useCallback((relativePath: string) => {
+    const existing = findBookmarkByPath(bookmarksRef.current, relativePath);
+    if (!existing) {
+      return;
+    }
+    setBookmarkModalTarget({
+      relativePath,
+      kind: existing.item.kind,
+      mode: "edit",
+      initialTitle: existing.item.title,
+      initialGroupId: existing.parentGroupId,
+    });
+  }, []);
+
+  const handleSaveBookmark = useCallback(
+    (options: {
+      relativePath: string;
+      kind: NodeKind;
+      title?: string;
+      parentGroupId: string | null;
+    }) => {
+      updateBookmarks((prev) => addOrUpdateBookmark(prev, options));
+      setBookmarkModalTarget(null);
+    },
+    [updateBookmarks],
+  );
+
+  const handleRemoveBookmark = useCallback(
+    (relativePath: string) => {
+      updateBookmarks((prev) => removeBookmark(prev, relativePath));
+    },
+    [updateBookmarks],
+  );
+
+  const handleCreateBookmarkGroup = useCallback(
+    (title: string, parentGroupId: string | null): string | null => {
+      if (!vaultRef.current) {
+        return null;
+      }
+      const result = createBookmarkGroup(bookmarksRef.current, title, parentGroupId);
+      if (!result.groupId) {
+        return null;
+      }
+      bookmarksRef.current = result.bookmarks;
+      setBookmarks(result.bookmarks);
+      core.bookmarksPersister.schedule(result.bookmarks);
+      return result.groupId;
+    },
+    [core.bookmarksPersister],
+  );
+
+  const handleRenameBookmarkGroup = useCallback(
+    (groupId: string, nextTitle: string) => {
+      updateBookmarks((prev) => renameBookmarkGroup(prev, groupId, nextTitle));
+    },
+    [updateBookmarks],
+  );
+
+  const handleDeleteBookmarkGroup = useCallback(
+    (groupId: string) => {
+      updateBookmarks((prev) => deleteBookmarkGroup(prev, groupId));
+    },
+    [updateBookmarks],
+  );
+
+  const handleReorderBookmarkNode = useCallback(
+    (nodeKey: string, direction: -1 | 1) => {
+      updateBookmarks((prev) => reorderBookmarkNode(prev, nodeKey, direction));
+    },
+    [updateBookmarks],
+  );
+
+  const handleMoveBookmarkNode = useCallback(
+    (nodeKey: string, targetGroupId: string | null) => {
+      updateBookmarks((prev) =>
+        moveBookmarkNodeToGroup(prev, nodeKey, targetGroupId),
+      );
+    },
+    [updateBookmarks],
+  );
+
+  const focusSidebarPanelById = useCallback(
+    (panelId: string) => {
+      const settings = appSettingsRef.current;
+      if (settings.leftSidebarPanels.includes(panelId)) {
+        setActiveLeftPanelId(panelId);
+        if (!settings.sidebarOpen) {
+          updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
+        }
+      } else if (settings.rightSidebarPanels.includes(panelId)) {
+        setActiveRightPanelId(panelId);
+        if (!settings.rightPanelOpen) {
+          updateAppSettings((prev) => ({ ...prev, rightPanelOpen: true }));
+        }
+      }
+    },
+    [updateAppSettings],
+  );
+
+  const handleRevealFolder = useCallback(
+    (folderPath: string) => {
+      focusSidebarPanelById("explorer");
+      const ancestors = getAncestorFolderPaths(folderPath);
+      setExpandedFolders((prev) => {
+        const next = { ...prev };
+        for (const dir of ancestors) {
+          next[dir] = true;
+        }
+        next[folderPath] = true;
+        return next;
+      });
+      setSelectedFolderPath(folderPath);
+      setRevealTarget({
+        id: revealSeqRef.current++,
+        path: folderPath,
+      });
+    },
+    [focusSidebarPanelById],
+  );
+
+  const handleMoveSidebarPanel = useCallback(
+    (
+      panelId: string,
+      targetSide: "left" | "right",
+      targetIndex?: number,
+    ) => {
+      updateAppSettings((prev) => {
+        const moved = moveSidebarPanel(
+          prev.leftSidebarPanels,
+          prev.rightSidebarPanels,
+          panelId,
+          targetSide,
+          targetIndex,
+        );
+        return {
+          ...prev,
+          leftSidebarPanels: moved.left,
+          rightSidebarPanels: moved.right,
+          sidebarOpen:
+            targetSide === "left"
+              ? true
+              : moved.left.length > 0
+                ? prev.sidebarOpen
+                : false,
+          rightPanelOpen:
+            targetSide === "right"
+              ? true
+              : moved.right.length > 0
+                ? prev.rightPanelOpen
+                : false,
+        };
+      });
+      if (targetSide === "left") {
+        setActiveLeftPanelId(panelId);
+      } else {
+        setActiveRightPanelId(panelId);
+      }
+    },
+    [updateAppSettings],
+  );
+
+  const handleCloseExternallyDeleted = useCallback(
+    (relativePath: string) => {
+      const isFileBacked = (viewType: string) =>
+        core.viewRegistry.isFileBacked(viewType);
+      core.documentStore.close(relativePath);
+      commitLayout(
+        syncTreeWithFileEvents(
+          layoutRootRef.current,
+          { type: "file:deleted", relativePath },
+          isFileBacked,
+        ),
+      );
+    },
+    [commitLayout, core.documentStore, core.viewRegistry],
+  );
+
   const handleSelectTab = useCallback(
     (paneId: string, tabId: string) => {
       setSelectedFolderPath(null);
@@ -1736,9 +2121,7 @@ export default function App() {
     if (!activeFilePath) {
       return;
     }
-    if (!appSettingsRef.current.sidebarOpen) {
-      updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
-    }
+    focusSidebarPanelById("explorer");
     const ancestors = getAncestorFolderPaths(activeFilePath);
     if (ancestors.length > 0) {
       setExpandedFolders((prev) => {
@@ -1754,7 +2137,7 @@ export default function App() {
       id: revealSeqRef.current++,
       path: activeFilePath,
     });
-  }, [activeFilePath, updateAppSettings]);
+  }, [activeFilePath, focusSidebarPanelById]);
 
   const resolveTabMeta = useCallback(
     (tab: PaneTab): TabDisplayMeta => {
@@ -1795,6 +2178,13 @@ export default function App() {
     onChangeContent: (relativePath, nextContent) => {
       core.documentStore.updateContent(relativePath, nextContent);
     },
+    onReloadFromDisk: (relativePath) => {
+      void core.documentStore.resolveConflictReload(relativePath);
+    },
+    onKeepMine: (relativePath) => {
+      void core.documentStore.resolveConflictKeepMine(relativePath);
+    },
+    onCloseExternallyDeleted: handleCloseExternallyDeleted,
     settingsProps: {
       vault,
       appSettings,
@@ -1822,59 +2212,105 @@ export default function App() {
   };
 
   const sidebarHost: SidebarViewHost = {
-    vault,
-    recentVaults: appSettings.recentVaults,
-    tree,
-    sortOrder: vaultSettings.sortOrder,
-    activeFilePath,
-    selectedFolderPath,
-    expandedFolders,
-    renamingPath,
-    revealTarget,
-    errorMessage: sidebarError,
-    settingsOpen: activeTab?.viewType === "settings",
-    onDismissError: () => setSidebarError(null),
-    onOpenVault: () => {
-      void handleOpenVault();
+    explorer: {
+      vault,
+      tree,
+      bookmarks,
+      sortOrder: vaultSettings.sortOrder,
+      activeFilePath,
+      selectedFolderPath,
+      expandedFolders,
+      renamingPath,
+      revealTarget,
+      errorMessage: sidebarError,
+      onDismissError: () => setSidebarError(null),
+      onOpenVault: () => {
+        void handleOpenVault();
+      },
+      onCreateSmartNote: (parentPath) => {
+        void handleCreateSmartNote(parentPath);
+      },
+      onCreateNewFolder: (parentPath) => {
+        void handleCreateNewFolder(parentPath);
+      },
+      onChangeSortOrder: handleChangeSortOrder,
+      onToggleCollapseExpand: handleToggleCollapseExpand,
+      onCollapseAll: handleCollapseAll,
+      onRevealActiveFile: handleRevealActiveFile,
+      onToggleFolder: handleToggleFolder,
+      onExpandFolder: handleExpandFolder,
+      onSelectFolder: setSelectedFolderPath,
+      onOpenFile: (path, options) => {
+        void handleOpenFile(path, options);
+      },
+      onSplitFile: handleSplitFile,
+      onStartRename: setRenamingPath,
+      onCancelRename: () => setRenamingPath(null),
+      onRenameEntry: handleRenameEntry,
+      onMoveEntry: handleMoveEntry,
+      onRequestAddBookmark: handleRequestAddBookmark,
+      onRequestEditBookmark: handleRequestEditBookmark,
+      onRemoveBookmark: handleRemoveBookmark,
+      onDuplicateNote: (path) => {
+        void handleDuplicateNote(path);
+      },
+      onRequestMergeNote: setMergeSourcePath,
+      onRevealInFileManager: (path) => {
+        void handleRevealInFileManager(path);
+      },
+      onTrashEntry: handleTrashEntry,
     },
-    onOpenRecentVault: (id) => {
-      void handleOpenRecentVault(id);
+    bookmarks: {
+      vault,
+      bookmarks,
+      activeFilePath,
+      onOpenFile: (path, options) => {
+        void handleOpenFile(path, options);
+      },
+      onRevealFolder: handleRevealFolder,
+      onEditBookmark: handleRequestEditBookmark,
+      onRemoveBookmark: handleRemoveBookmark,
+      onCreateGroup: handleCreateBookmarkGroup,
+      onRenameGroup: handleRenameBookmarkGroup,
+      onDeleteGroup: handleDeleteBookmarkGroup,
+      onReorderBookmarkNode: handleReorderBookmarkNode,
+      onMoveBookmarkNode: handleMoveBookmarkNode,
     },
-    onCloseVault: () => {
-      void handleCloseVault();
-    },
-    onOpenSettings: handleOpenSettings,
-    onCreateSmartNote: (parentPath) => {
-      void handleCreateSmartNote(parentPath);
-    },
-    onCreateNewFolder: (parentPath) => {
-      void handleCreateNewFolder(parentPath);
-    },
-    onChangeSortOrder: handleChangeSortOrder,
-    onToggleCollapseExpand: handleToggleCollapseExpand,
-    onCollapseAll: handleCollapseAll,
-    onRevealActiveFile: handleRevealActiveFile,
-    onToggleFolder: handleToggleFolder,
-    onSelectFolder: setSelectedFolderPath,
-    onOpenFile: (path, options) => {
-      void handleOpenFile(path, options);
-    },
-    onSplitFile: handleSplitFile,
-    onStartRename: setRenamingPath,
-    onCancelRename: () => setRenamingPath(null),
-    onRenameEntry: handleRenameEntry,
-    onDuplicateNote: (path) => {
-      void handleDuplicateNote(path);
-    },
-    onRequestMergeNote: setMergeSourcePath,
-    onRevealInFileManager: (path) => {
-      void handleRevealInFileManager(path);
-    },
-    onTrashEntry: handleTrashEntry,
   };
 
-  const leftSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("left")[0];
-  const rightSidebarView = core.sidebarRegistry.getSidebarViewsForSlot("right")[0];
+  const resolveDockViews = (
+    panelIds: readonly string[],
+  ): SidebarViewDescriptor<SidebarViewHost>[] => {
+    const views: SidebarViewDescriptor<SidebarViewHost>[] = [];
+    for (const id of panelIds) {
+      const descriptor = core.sidebarRegistry.getSidebarView(id);
+      if (descriptor) {
+        views.push(descriptor);
+      }
+    }
+    return views;
+  };
+
+  const leftDockViews = resolveDockViews(appSettings.leftSidebarPanels);
+  const rightDockViews = resolveDockViews(appSettings.rightSidebarPanels);
+
+  const primaryFooter = (
+    <SidebarFooter
+      vault={vault}
+      recentVaults={appSettings.recentVaults}
+      settingsOpen={activeTab?.viewType === "settings"}
+      onOpenVault={() => {
+        void handleOpenVault();
+      }}
+      onOpenRecentVault={(id) => {
+        void handleOpenRecentVault(id);
+      }}
+      onCloseVault={() => {
+        void handleCloseVault();
+      }}
+      onOpenSettings={handleOpenSettings}
+    />
+  );
 
   const renderPaneContent = (tab: PaneTab | null) => {
     if (!tab) {
@@ -1911,77 +2347,89 @@ export default function App() {
     });
   };
 
-  const renderPhysicalLeftPanel = () => {
-    if (!appSettings.swapSidebars) {
-      if (!appSettings.sidebarOpen || !leftSidebarView) {
+  const renderSidebarSlot = (
+    logicalSide: "left" | "right",
+    physicalSide: "left" | "right",
+  ) => {
+    const isLeftLogical = logicalSide === "left";
+    const isOpen = isLeftLogical
+      ? appSettings.sidebarOpen
+      : appSettings.rightPanelOpen;
+    const views = isLeftLogical ? leftDockViews : rightDockViews;
+
+    if (!isOpen || views.length === 0) {
+      if (!activePanelDrag) {
         return null;
       }
+      const isEdgeTarget = activePanelDrag.targetSide === logicalSide;
       return (
-        <>
-          {leftSidebarView.render({ host: sidebarHost, slot: "left" })}
-          <ResizeHandle
-            label="Resize Explorer sidebar"
-            physicalSide="left"
-            cssVarName="--sidebar-width"
-            currentWidth={appSettings.leftSidebarWidth}
-            onCommitWidth={handleCommitLeftWidth}
-          />
-        </>
+        <div
+          className={`sidebar-dock-edge-drop${isEdgeTarget ? " is-drop-target" : ""}`}
+          data-sidebar-dock-side={logicalSide}
+          aria-label={`Drop panel into ${physicalSide} sidebar`}
+        />
       );
     }
 
-    if (!appSettings.rightPanelOpen || !rightSidebarView) {
-      return null;
-    }
-    return (
+    const footerSide: "left" | "right" = appSettings.rightSidebarPanels.includes(
+      "explorer",
+    )
+      ? "right"
+      : "left";
+
+    const dock = (
+      <SidebarDock
+        logicalSide={logicalSide}
+        widthClass={isLeftLogical ? "sidebar-dock-left" : "sidebar-dock-right"}
+        views={views}
+        activeViewId={isLeftLogical ? activeLeftPanelId : activeRightPanelId}
+        host={sidebarHost}
+        activePanelDrag={activePanelDrag}
+        onSelectView={
+          isLeftLogical ? setActiveLeftPanelId : setActiveRightPanelId
+        }
+        onPanelDragChange={setActivePanelDrag}
+        onMovePanel={handleMoveSidebarPanel}
+        footer={logicalSide === footerSide ? primaryFooter : undefined}
+      />
+    );
+
+    const handle = (
+      <ResizeHandle
+        label={
+          isLeftLogical ? "Resize Primary sidebar" : "Resize Secondary sidebar"
+        }
+        physicalSide={physicalSide}
+        cssVarName={isLeftLogical ? "--sidebar-width" : "--right-panel-width"}
+        currentWidth={
+          isLeftLogical
+            ? appSettings.leftSidebarWidth
+            : appSettings.rightPanelWidth
+        }
+        onCommitWidth={
+          isLeftLogical ? handleCommitLeftWidth : handleCommitRightWidth
+        }
+      />
+    );
+
+    return physicalSide === "left" ? (
       <>
-        {rightSidebarView.render({ host: sidebarHost, slot: "left" })}
-        <ResizeHandle
-          label="Resize Inspector panel"
-          physicalSide="left"
-          cssVarName="--right-panel-width"
-          currentWidth={appSettings.rightPanelWidth}
-          onCommitWidth={handleCommitRightWidth}
-        />
+        {dock}
+        {handle}
+      </>
+    ) : (
+      <>
+        {handle}
+        {dock}
       </>
     );
   };
 
-  const renderPhysicalRightPanel = () => {
-    if (!appSettings.swapSidebars) {
-      if (!appSettings.rightPanelOpen || !rightSidebarView) {
-        return null;
-      }
-      return (
-        <>
-          <ResizeHandle
-            label="Resize Inspector panel"
-            physicalSide="right"
-            cssVarName="--right-panel-width"
-            currentWidth={appSettings.rightPanelWidth}
-            onCommitWidth={handleCommitRightWidth}
-          />
-          {rightSidebarView.render({ host: sidebarHost, slot: "right" })}
-        </>
-      );
-    }
+  const renderPhysicalLeftPanel = () =>
+    renderSidebarSlot(appSettings.swapSidebars ? "right" : "left", "left");
 
-    if (!appSettings.sidebarOpen || !leftSidebarView) {
-      return null;
-    }
-    return (
-      <>
-        <ResizeHandle
-          label="Resize Explorer sidebar"
-          physicalSide="right"
-          cssVarName="--sidebar-width"
-          currentWidth={appSettings.leftSidebarWidth}
-          onCommitWidth={handleCommitLeftWidth}
-        />
-        {leftSidebarView.render({ host: sidebarHost, slot: "right" })}
-      </>
-    );
-  };
+  const renderPhysicalRightPanel = () =>
+    renderSidebarSlot(appSettings.swapSidebars ? "left" : "right", "right");
 
   return (
     <div
@@ -1994,8 +2442,8 @@ export default function App() {
       <TitleBar
         vault={vault}
         activeFilePath={activeFilePath}
-        sidebarOpen={appSettings.sidebarOpen}
-        rightPanelOpen={appSettings.rightPanelOpen}
+        sidebarOpen={appSettings.sidebarOpen && leftDockViews.length > 0}
+        rightPanelOpen={appSettings.rightPanelOpen && rightDockViews.length > 0}
         zoomLevel={appSettings.zoomLevel}
         maximized={windowMaximized}
         onMaximizedChange={setWindowMaximized}
@@ -2055,6 +2503,15 @@ export default function App() {
           void handleConfirmPermanentDelete(path);
         }}
         onCancel={() => setPermanentDeleteRequest(null)}
+      />
+
+      <BookmarkModal
+        target={bookmarkModalTarget}
+        bookmarks={bookmarks}
+        onCreateGroup={handleCreateBookmarkGroup}
+        onSave={handleSaveBookmark}
+        onRemove={handleRemoveBookmark}
+        onClose={() => setBookmarkModalTarget(null)}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   TreeNode,
+  VaultBookmarks,
   VaultInfo,
   VaultSettings,
   VaultTheme,
@@ -14,6 +15,7 @@ export interface VaultnEvents {
   "file:saved": { relativePath: string; content: string };
   "file:moved": { fromPath: string; toPath: string };
   "file:deleted": { relativePath: string };
+  "bookmarks:changed": { bookmarks: VaultBookmarks };
   "settings:app-changed": { settings: AppSettings };
   "settings:vault-changed": { settings: VaultSettings };
   "theme:changed": { theme: VaultTheme };

@@ -1,14 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   CssSnippet,
   KeybindingsMap,
+  NoteFileContent,
   TreeNode,
+  VaultBookmarks,
+  VaultFsChangeBatch,
   VaultInfo,
   VaultLayout,
   VaultSettings,
   VaultTheme,
+  WriteNoteResult,
 } from "../types/vault";
+
+function hasTauriInternals(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window
+  );
+}
 
 /** Single IPC surface for all filesystem and settings access. */
 export const vaultFs = {
@@ -36,12 +48,27 @@ export const vaultFs = {
     return invoke<TreeNode[]>("list_vault_tree");
   },
 
-  readNote(relativePath: string): Promise<string> {
-    return invoke<string>("read_note", { relativePath });
+  readNote(relativePath: string): Promise<NoteFileContent> {
+    return invoke<NoteFileContent>("read_note", { relativePath });
   },
 
-  writeNote(relativePath: string, content: string): Promise<void> {
-    return invoke<void>("write_note", { relativePath, content });
+  writeNote(
+    relativePath: string,
+    content: string,
+    expectedHash?: string | null,
+  ): Promise<WriteNoteResult> {
+    return invoke<WriteNoteResult>("write_note", {
+      relativePath,
+      content,
+      expectedHash: expectedHash ?? null,
+    });
+  },
+
+  recreateNote(
+    relativePath: string,
+    content: string,
+  ): Promise<WriteNoteResult> {
+    return invoke<WriteNoteResult>("recreate_note", { relativePath, content });
   },
 
   createNote(relativePath: string): Promise<TreeNode> {
@@ -128,8 +155,31 @@ export const vaultFs = {
     return invoke<VaultLayout>("write_vault_layout", { layout });
   },
 
+  loadBookmarks(): Promise<VaultBookmarks> {
+    return invoke<VaultBookmarks>("load_bookmarks");
+  },
+
+  saveBookmarks(bookmarks: VaultBookmarks): Promise<VaultBookmarks> {
+    return invoke<VaultBookmarks>("save_bookmarks", { bookmarks });
+  },
+
   listCssSnippets(): Promise<CssSnippet[]> {
     return invoke<CssSnippet[]>("list_css_snippets");
+  },
+
+  async subscribeVaultFsChanged(
+    onBatch: (batch: VaultFsChangeBatch) => void,
+  ): Promise<() => void> {
+    if (!hasTauriInternals()) {
+      return () => {};
+    }
+    try {
+      return await listen<VaultFsChangeBatch>("vault:fs-changed", (event) => {
+        onBatch(event.payload);
+      });
+    } catch {
+      return () => {};
+    }
   },
 };
 

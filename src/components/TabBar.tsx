@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
+import { dragGuard } from "../core/dragGuard";
 import type { PaneTab, SplitDirection } from "../core/layoutTree";
 import { isMacOS } from "../lib/platform";
 import {
@@ -24,6 +25,7 @@ export interface DraggedTabPayload {
 }
 
 const TAB_DRAG_MIME = "application/x-vaultn-tab";
+const TAB_DRAG_OWNER = "tab-drag";
 let activeDraggedTab: DraggedTabPayload | null = null;
 
 export function getActiveDraggedTab(): DraggedTabPayload | null {
@@ -39,6 +41,7 @@ export function isVaultnTabDrag(dataTransfer: DataTransfer | null): boolean {
 
 export function clearActiveDraggedTab(): void {
   activeDraggedTab = null;
+  dragGuard.release(TAB_DRAG_OWNER);
 }
 
 interface TabBarProps {
@@ -275,6 +278,11 @@ export function TabBar({
                   }
                 }}
                 onDragStart={(e) => {
+                  if (!dragGuard.tryAcquire("tab", TAB_DRAG_OWNER)) {
+                    e.preventDefault();
+                    return;
+                  }
+                  window.getSelection()?.removeAllRanges();
                   const payload: DraggedTabPayload = { paneId, tabId: tab.id };
                   activeDraggedTab = payload;
                   setDraggingTabId(tab.id);

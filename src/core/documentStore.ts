@@ -26,6 +26,8 @@ interface OpenDocumentRecord {
  * Central source of truth for open note documents, exposed by `relativePath`.
  * Internally each open document has a path-independent `docId` so in-flight
  * loads and saves land on the current path even if the file is moved mid-flight.
+ * Also tracks `lastKnownHash` / `lastKnownMtime` to prevent 350ms autosave
+ * from silently overwriting external edits.
  */
 export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
   private readonly recordsById = new Map<number, OpenDocumentRecord>();
@@ -67,12 +69,13 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
       }),
     );
 
-    // Reschedule autosave for any dirty documents left without a timer while disconnected.
+    // Reschedule autosave for any dirty, non-conflicted documents left without a timer.
     for (const record of this.recordsById.values()) {
       if (
         !record.pendingClose &&
         !record.state.isLoading &&
         !record.state.loadFailed &&
+        record.state.externalConflict === null &&
         record.state.content !== record.state.savedContent &&
         record.saveTimer === null &&
         record.inFlightSave === null
@@ -126,6 +129,120 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     await this.loadFromDisk(relativePath, existing);
   }
 
+  /**
+   * React to an external filesystem modification reported by the Rust watcher.
+   * Clean buffers reload silently; dirty buffers pause 350ms autosave and enter conflict state.
+   */
+  async handleExternalModified(relativePath: string): Promise<void> {
+    const record = this.getRecordByPath(relativePath);
+    if (!record || record.state.isLoading || record.pendingClose) {
+      return;
+    }
+
+    const { docId } = record;
+    let diskFile;
+    try {
+      diskFile = await this.vaultService.readNote(record.relativePath);
+    } catch {
+      return;
+    }
+
+    const latest = this.recordsById.get(docId);
+    if (!latest || latest.state.isLoading || latest.pendingClose) {
+      return;
+    }
+
+    if (
+      latest.state.lastKnownHash !== null &&
+      diskFile.hash === latest.state.lastKnownHash &&
+      latest.state.externalConflict === null
+    ) {
+      return;
+    }
+
+    const isDirty =
+      latest.state.content !== latest.state.savedContent ||
+      latest.inFlightSave !== null;
+
+    if (!isDirty) {
+      this.clearRecordTimer(latest);
+      latest.state = {
+        ...latest.state,
+        content: diskFile.content,
+        savedContent: diskFile.content,
+        lastKnownHash: diskFile.hash,
+        lastKnownMtime: diskFile.modifiedMs ?? null,
+        externalConflict: null,
+        loadFailed: false,
+        saveStatus: "saved",
+        errorMessage: null,
+      };
+      this.publishSnapshot();
+      return;
+    }
+
+    // Dirty buffer: pause 350ms autosave immediately so we never overwrite external edits.
+    this.clearRecordTimer(latest);
+    latest.state = {
+      ...latest.state,
+      externalConflict: "modified",
+      saveStatus: "dirty",
+      errorMessage: null,
+    };
+    this.publishSnapshot();
+  }
+
+  /**
+   * React to an external deletion reported by the Rust watcher.
+   * Pauses autosave and marks open documents as externally deleted without crashing.
+   */
+  handleExternalDeleted(deletedPath: string): void {
+    let changed = false;
+
+    for (const record of this.recordsById.values()) {
+      if (isSameOrDescendantPath(record.relativePath, deletedPath)) {
+        this.clearRecordTimer(record);
+        if (record.state.externalConflict !== "deleted") {
+          record.state = {
+            ...record.state,
+            externalConflict: "deleted",
+            errorMessage: null,
+          };
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.publishSnapshot();
+    }
+  }
+
+  /** Discard local unsaved edits and reload the latest disk contents. */
+  async resolveConflictReload(relativePath: string): Promise<void> {
+    const record = this.getRecordByPath(relativePath);
+    if (!record) {
+      return;
+    }
+    this.clearRecordTimer(record);
+    await this.loadFromDisk(record.relativePath, record);
+  }
+
+  /** Overwrite disk (or recreate if externally deleted) with local buffer and resume autosave. */
+  async resolveConflictKeepMine(relativePath: string): Promise<void> {
+    const record = this.getRecordByPath(relativePath);
+    if (!record || record.state.isLoading || record.state.loadFailed) {
+      return;
+    }
+
+    if (record.state.externalConflict === "deleted") {
+      await this.recreateById(record.docId);
+      return;
+    }
+
+    await this.saveById(record.docId, { force: true });
+  }
+
   private async loadFromDisk(
     relativePath: string,
     existing: OpenDocumentRecord | undefined,
@@ -140,6 +257,9 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
         relativePath: existing.relativePath,
         content: "",
         savedContent: "",
+        lastKnownHash: null,
+        lastKnownMtime: null,
+        externalConflict: null,
         isLoading: true,
         loadFailed: false,
         saveStatus: "saved",
@@ -155,6 +275,9 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
           relativePath,
           content: "",
           savedContent: "",
+          lastKnownHash: null,
+          lastKnownMtime: null,
+          externalConflict: null,
           isLoading: true,
           loadFailed: false,
           saveStatus: "saved",
@@ -173,15 +296,18 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     this.publishSnapshot();
 
     try {
-      const content = await this.vaultService.readNote(relativePath);
+      const loaded = await this.vaultService.readNote(relativePath);
       const latest = this.recordsById.get(docId);
       if (!latest || latest.loadToken !== token) {
         return;
       }
       latest.state = {
         relativePath: latest.relativePath,
-        content,
-        savedContent: content,
+        content: loaded.content,
+        savedContent: loaded.content,
+        lastKnownHash: loaded.hash,
+        lastKnownMtime: loaded.modifiedMs ?? null,
+        externalConflict: null,
         isLoading: false,
         loadFailed: false,
         saveStatus: "saved",
@@ -198,6 +324,9 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
         relativePath: latest.relativePath,
         content: "",
         savedContent: "",
+        lastKnownHash: null,
+        lastKnownMtime: null,
+        externalConflict: null,
         isLoading: false,
         loadFailed: true,
         saveStatus: "error",
@@ -223,7 +352,7 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     this.publishSnapshot();
 
     this.clearRecordTimer(record);
-    if (isDirty) {
+    if (isDirty && record.state.externalConflict === null) {
       this.scheduleAutosave(record);
     }
   }
@@ -316,7 +445,11 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     if (record.inFlightSave !== null) {
       return true;
     }
-    if (record.state.isLoading || record.state.loadFailed) {
+    if (
+      record.state.isLoading ||
+      record.state.loadFailed ||
+      record.state.externalConflict !== null
+    ) {
       return false;
     }
     return record.state.content !== record.state.savedContent;
@@ -342,13 +475,67 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
       latest &&
       !latest.state.isLoading &&
       !latest.state.loadFailed &&
+      latest.state.externalConflict === null &&
       latest.state.content !== latest.state.savedContent
     ) {
       await this.saveById(docId);
     }
   }
 
-  private async saveById(docId: number): Promise<void> {
+  private async recreateById(docId: number): Promise<void> {
+    const current = this.recordsById.get(docId);
+    if (!current || current.state.isLoading || current.state.loadFailed) {
+      return;
+    }
+    this.clearRecordTimer(current);
+
+    const savePath = current.relativePath;
+    const contentSnapshot = current.state.content;
+    current.state = {
+      ...current.state,
+      saveStatus: "saving",
+      errorMessage: null,
+    };
+    this.publishSnapshot();
+
+    try {
+      const result = await this.vaultService.recreateNote(savePath, contentSnapshot);
+      const latest = this.recordsById.get(docId);
+      if (!latest) {
+        return;
+      }
+      const unchanged = latest.state.content === contentSnapshot;
+      latest.state = {
+        ...latest.state,
+        savedContent: contentSnapshot,
+        lastKnownHash: result.hash,
+        lastKnownMtime: result.modifiedMs ?? null,
+        externalConflict: null,
+        saveStatus: unchanged ? "saved" : "dirty",
+        errorMessage: null,
+      };
+      this.publishSnapshot();
+      if (!unchanged && !latest.pendingClose && this.unsubscribers.length > 0) {
+        this.scheduleAutosave(latest);
+      }
+    } catch (err) {
+      const latest = this.recordsById.get(docId);
+      if (!latest) {
+        return;
+      }
+      latest.state = {
+        ...latest.state,
+        saveStatus: "error",
+        errorMessage: formatError(err),
+      };
+      this.publishSnapshot();
+    }
+  }
+
+  private async saveById(
+    docId: number,
+    options: { force?: boolean } = {},
+  ): Promise<void> {
     const initial = this.recordsById.get(docId);
     if (!initial) {
       return;
@@ -368,9 +555,13 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     if (!current || current.state.isLoading || current.state.loadFailed) {
       return;
     }
+    if (!options.force && current.state.externalConflict !== null) {
+      return;
+    }
 
     const savePath = current.relativePath;
     const contentSnapshot = current.state.content;
+    const expectedHash = options.force ? null : current.state.lastKnownHash;
     current.state = {
       ...current.state,
       saveStatus: "saving",
@@ -381,15 +572,34 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     let savePromise: Promise<void> | null = null;
     savePromise = (async () => {
       try {
-        await this.vaultService.saveNote(savePath, contentSnapshot);
+        const result = await this.vaultService.saveNote(
+          savePath,
+          contentSnapshot,
+          expectedHash,
+        );
         const latest = this.recordsById.get(docId);
         if (!latest) {
           return;
         }
+        if (result.conflict) {
+          this.clearRecordTimer(latest);
+          latest.state = {
+            ...latest.state,
+            externalConflict: "modified",
+            saveStatus: "dirty",
+            errorMessage: null,
+          };
+          this.publishSnapshot();
+          return;
+        }
+
         const unchanged = latest.state.content === contentSnapshot;
         latest.state = {
           ...latest.state,
           savedContent: contentSnapshot,
+          lastKnownHash: result.hash,
+          lastKnownMtime: result.modifiedMs ?? null,
+          externalConflict: null,
           saveStatus: unchanged ? "saved" : "dirty",
           errorMessage: null,
         };
@@ -398,6 +608,7 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
           !unchanged &&
           !latest.pendingClose &&
           latest.saveTimer === null &&
+          latest.state.externalConflict === null &&
           this.unsubscribers.length > 0
         ) {
           this.scheduleAutosave(latest);
@@ -466,6 +677,9 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
 
   private scheduleAutosave(record: OpenDocumentRecord): void {
     this.clearRecordTimer(record);
+    if (record.state.externalConflict !== null) {
+      return;
+    }
     const { docId } = record;
     record.saveTimer = setTimeout(() => {
       const current = this.recordsById.get(docId);

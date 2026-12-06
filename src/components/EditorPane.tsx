@@ -5,6 +5,9 @@ import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 interface EditorPaneProps {
   doc: DocumentState;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onReloadFromDisk: (relativePath: string) => void;
+  onKeepMine: (relativePath: string) => void;
+  onCloseExternallyDeleted: (relativePath: string) => void;
 }
 
 interface EditorContextMenuState {
@@ -33,7 +36,13 @@ async function copyTextWithFallback(
   document.execCommand("copy");
 }
 
-export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
+export function EditorPane({
+  doc,
+  onChangeContent,
+  onReloadFromDisk,
+  onKeepMine,
+  onCloseExternallyDeleted,
+}: EditorPaneProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [menuState, setMenuState] = useState<EditorContextMenuState | null>(null);
 
@@ -201,6 +210,54 @@ export function EditorPane({ doc, onChangeContent }: EditorPaneProps) {
           </span>
         )}
       </div>
+
+      {doc.externalConflict === "modified" && (
+        <div className="editor-conflict-bar" role="alert">
+          <span className="editor-conflict-text">
+            File changed on disk. Autosave is paused.
+          </span>
+          <div className="editor-conflict-actions">
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => onReloadFromDisk(doc.relativePath)}
+            >
+              Reload from Disk
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs btn-primary"
+              onClick={() => onKeepMine(doc.relativePath)}
+            >
+              Keep Mine
+            </button>
+          </div>
+        </div>
+      )}
+
+      {doc.externalConflict === "deleted" && (
+        <div className="editor-conflict-bar is-deleted" role="alert">
+          <span className="editor-conflict-text">
+            File was removed on disk. Autosave is paused.
+          </span>
+          <div className="editor-conflict-actions">
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => onCloseExternallyDeleted(doc.relativePath)}
+            >
+              Close Tab
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs btn-primary"
+              onClick={() => onKeepMine(doc.relativePath)}
+            >
+              Keep Mine
+            </button>
+          </div>
+        </div>
+      )}
 
       <textarea
         ref={textareaRef}

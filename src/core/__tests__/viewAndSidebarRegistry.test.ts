@@ -62,11 +62,13 @@ describe("ViewRegistry & SidebarRegistry", () => {
 
     expect(registry.getSidebarViewsForSlot("left").map((v) => v.id)).toEqual([
       "explorer",
+      "bookmarks",
     ]);
     expect(registry.getSidebarViewsForSlot("right").map((v) => v.id)).toEqual([
       "outline",
       "inspector",
     ]);
     expect(registry.getSidebarView("explorer")?.title).toBe("Explorer");
+    expect(registry.getSidebarView("bookmarks")?.title).toBe("Bookmarks");
   });
 });

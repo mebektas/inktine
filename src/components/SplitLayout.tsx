@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { dragGuard } from "../core/dragGuard";
 import {
   MIN_PANE_RATIO,
   computeResizedPair,
@@ -78,6 +79,7 @@ function SplitBranch({
   const branchRefs = useRef<(HTMLDivElement | null)[]>([]);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const dragStateRef = useRef<{
+    ownerId: string;
     pointerId: number;
     dividerIndex: number;
     startPos: number;
@@ -105,6 +107,10 @@ function SplitBranch({
 
   useEffect(() => {
     return () => {
+      if (dragStateRef.current) {
+        dragGuard.release(dragStateRef.current.ownerId);
+        dragStateRef.current = null;
+      }
       document.body.classList.remove("is-resizing-col", "is-resizing-row");
     };
   }, []);
@@ -118,6 +124,11 @@ function SplitBranch({
     }
     const containerEl = containerRef.current;
     if (!containerEl) {
+      return;
+    }
+
+    const ownerId = `pane-resize:${split.id}:${dividerIndex}:${event.pointerId}`;
+    if (!dragGuard.tryAcquire("pane-resize", ownerId)) {
       return;
     }
 
@@ -139,6 +150,7 @@ function SplitBranch({
     const startSecond = normalizedSizes[dividerIndex + 1];
 
     dragStateRef.current = {
+      ownerId,
       pointerId: event.pointerId,
       dividerIndex,
       startPos: isHorizontal ? event.clientX : event.clientY,
@@ -182,6 +194,7 @@ function SplitBranch({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    dragGuard.release(drag.ownerId);
     dragStateRef.current = null;
     setDraggingIndex(null);
     document.body.classList.remove("is-resizing-col", "is-resizing-row");

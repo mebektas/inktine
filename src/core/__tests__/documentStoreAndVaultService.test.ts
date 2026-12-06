@@ -4,6 +4,10 @@ import { DocumentStore } from "../documentStore";
 import { EventBus, type VaultnEvents } from "../eventBus";
 import { VaultService } from "../vaultService";
 
+function makeNoteFile(content: string, hash = `hash:${content}`, modifiedMs = 1000) {
+  return { content, hash, modifiedMs };
+}
+
 function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
   return {
     getAppState: vi.fn().mockResolvedValue({ name: "MyVault" }),
@@ -16,12 +20,23 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       rightPanelOpen: false,
       leftSidebarWidth: 260,
       rightPanelWidth: 260,
+      leftSidebarPanels: ["explorer", "bookmarks"],
+      rightSidebarPanels: ["inspector"],
       recentVaults: [],
     }),
     closeVault: vi.fn().mockResolvedValue(undefined),
     listVaultTree: vi.fn().mockResolvedValue([]),
-    readNote: vi.fn().mockResolvedValue("initial content"),
-    writeNote: vi.fn().mockResolvedValue(undefined),
+    readNote: vi.fn().mockResolvedValue(makeNoteFile("initial content")),
+    writeNote: vi
+      .fn()
+      .mockImplementation((_path: string, content: string) =>
+        Promise.resolve({ hash: `hash:${content}`, modifiedMs: 2000, conflict: false }),
+      ),
+    recreateNote: vi
+      .fn()
+      .mockImplementation((_path: string, content: string) =>
+        Promise.resolve({ hash: `hash:${content}`, modifiedMs: 3000, conflict: false }),
+      ),
     createNote: vi.fn().mockResolvedValue({
       name: "new.md",
       relativePath: "new.md",
@@ -59,6 +74,8 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       rightPanelOpen: false,
       leftSidebarWidth: 260,
       rightPanelWidth: 260,
+      leftSidebarPanels: ["explorer", "bookmarks"],
+      rightSidebarPanels: ["inspector"],
       recentVaults: [],
     }),
     writeAppSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
@@ -80,7 +97,10 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       focusedPaneId: "pane-1",
     }),
     writeVaultLayout: vi.fn().mockImplementation((l) => Promise.resolve(l)),
+    loadBookmarks: vi.fn().mockResolvedValue({ version: 1, items: [] }),
+    saveBookmarks: vi.fn().mockImplementation((b) => Promise.resolve(b)),
     listCssSnippets: vi.fn().mockResolvedValue([]),
+    subscribeVaultFsChanged: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };
 }
@@ -103,7 +123,11 @@ describe("DocumentStore & VaultService", () => {
 
     await vi.advanceTimersByTimeAsync(100);
 
-    expect(fs.writeNote).toHaveBeenCalledWith("notes/hello.md", "updated text");
+    expect(fs.writeNote).toHaveBeenCalledWith(
+      "notes/hello.md",
+      "updated text",
+      "hash:initial content",
+    );
     expect(store.get("notes/hello.md")?.saveStatus).toBe("saved");
     expect(savedEvents).toEqual([
       { relativePath: "notes/hello.md", content: "updated text" },
@@ -130,7 +154,11 @@ describe("DocumentStore & VaultService", () => {
     expect(store.get("archive/note.md")?.content).toBe("unsaved edits");
 
     await vi.advanceTimersByTimeAsync(200);
-    expect(fs.writeNote).toHaveBeenCalledWith("archive/note.md", "unsaved edits");
+    expect(fs.writeNote).toHaveBeenCalledWith(
+      "archive/note.md",
+      "unsaved edits",
+      "hash:initial content",
+    );
 
     store.dispose();
     vi.useRealTimers();
@@ -203,8 +231,8 @@ describe("DocumentStore & VaultService", () => {
   });
 
   it("applies in-flight open() result to the new path when file:moved arrives mid-load", async () => {
-    let resolveRead!: (value: string) => void;
-    const readPromise = new Promise<string>((resolve) => {
+    let resolveRead!: (value: { content: string; hash: string; modifiedMs: number }) => void;
+    const readPromise = new Promise<{ content: string; hash: string; modifiedMs: number }>((resolve) => {
       resolveRead = resolve;
     });
 
@@ -222,7 +250,7 @@ describe("DocumentStore & VaultService", () => {
     expect(store.get("draft.md")).toBeUndefined();
     expect(store.get("archive/final.md")?.isLoading).toBe(true);
 
-    resolveRead("loaded after move");
+    resolveRead(makeNoteFile("loaded after move"));
     await openPromise;
 
     const finalDoc = store.get("archive/final.md");
@@ -235,8 +263,8 @@ describe("DocumentStore & VaultService", () => {
   });
 
   it("applies in-flight saveNow() completion to the new path when file:moved arrives mid-save", async () => {
-    let resolveWrite!: () => void;
-    const writePromise = new Promise<void>((resolve) => {
+    let resolveWrite!: (value: { hash: string; modifiedMs: number; conflict: boolean }) => void;
+    const writePromise = new Promise<{ hash: string; modifiedMs: number; conflict: boolean }>((resolve) => {
       resolveWrite = resolve;
     });
 
@@ -257,7 +285,7 @@ describe("DocumentStore & VaultService", () => {
     expect(store.get("a.md")).toBeUndefined();
     expect(store.get("b.md")?.saveStatus).toBe("saving");
 
-    resolveWrite();
+    resolveWrite({ hash: "hash:edited", modifiedMs: 2500, conflict: false });
     await savePromise;
 
     const movedDoc = store.get("b.md");
@@ -280,7 +308,11 @@ describe("DocumentStore & VaultService", () => {
     await store.flushAndClose("closing.md");
 
     expect(fs.writeNote).toHaveBeenCalledTimes(1);
-    expect(fs.writeNote).toHaveBeenCalledWith("closing.md", "last second edit");
+    expect(fs.writeNote).toHaveBeenCalledWith(
+      "closing.md",
+      "last second edit",
+      "hash:initial content",
+    );
     expect(store.get("closing.md")).toBeUndefined();
 
     await vi.advanceTimersByTimeAsync(1000);
@@ -306,8 +338,8 @@ describe("DocumentStore & VaultService", () => {
     await store.flushAll();
 
     expect(fs.writeNote).toHaveBeenCalledTimes(2);
-    expect(fs.writeNote).toHaveBeenCalledWith("one.md", "dirty one");
-    expect(fs.writeNote).toHaveBeenCalledWith("two.md", "dirty two");
+    expect(fs.writeNote).toHaveBeenCalledWith("one.md", "dirty one", "hash:initial content");
+    expect(fs.writeNote).toHaveBeenCalledWith("two.md", "dirty two", "hash:initial content");
     expect(store.get("one.md")?.saveStatus).toBe("saved");
     expect(store.get("two.md")?.saveStatus).toBe("saved");
 
@@ -317,16 +349,16 @@ describe("DocumentStore & VaultService", () => {
 
   it("reschedules autosave when content reverts to previous savedContent while a newer save is in flight", async () => {
     vi.useFakeTimers();
-    let resolveFirstSave!: () => void;
+    let resolveFirstSave!: (value: { hash: string; modifiedMs: number; conflict: boolean }) => void;
     let callCount = 0;
-    const writeNote = vi.fn().mockImplementation(() => {
+    const writeNote = vi.fn().mockImplementation((_path: string, content: string) => {
       callCount += 1;
       if (callCount === 1) {
-        return new Promise<void>((resolve) => {
+        return new Promise<{ hash: string; modifiedMs: number; conflict: boolean }>((resolve) => {
           resolveFirstSave = resolve;
         });
       }
-      return Promise.resolve();
+      return Promise.resolve({ hash: `hash:${content}`, modifiedMs: 2500, conflict: false });
     });
 
     const bus = new EventBus<VaultnEvents>();
@@ -341,14 +373,14 @@ describe("DocumentStore & VaultService", () => {
     // User reverts back to initial content while "v2" is still being written.
     store.updateContent("revert.md", "initial content");
 
-    resolveFirstSave();
+    resolveFirstSave({ hash: "hash:v2", modifiedMs: 2000, conflict: false });
     await firstSave;
 
     expect(store.get("revert.md")?.saveStatus).toBe("dirty");
 
     await vi.advanceTimersByTimeAsync(200);
     expect(writeNote).toHaveBeenCalledTimes(2);
-    expect(writeNote).toHaveBeenLastCalledWith("revert.md", "initial content");
+    expect(writeNote).toHaveBeenLastCalledWith("revert.md", "initial content", "hash:v2");
     expect(store.get("revert.md")?.saveStatus).toBe("saved");
 
     store.dispose();
@@ -369,13 +401,21 @@ describe("DocumentStore & VaultService", () => {
     expect(fs.writeNote).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
-    expect(fs.writeNote).toHaveBeenCalledWith("fast.md", "auto 350");
+    expect(fs.writeNote).toHaveBeenCalledWith(
+      "fast.md",
+      "auto 350",
+      "hash:initial content",
+    );
 
     // Immediate flush without waiting for timer (e.g. tab switch / blur).
     store.updateContent("fast.md", "flushed now");
     await store.flush("fast.md");
     expect(fs.writeNote).toHaveBeenCalledTimes(2);
-    expect(fs.writeNote).toHaveBeenLastCalledWith("fast.md", "flushed now");
+    expect(fs.writeNote).toHaveBeenLastCalledWith(
+      "fast.md",
+      "flushed now",
+      "hash:auto 350",
+    );
     expect(store.get("fast.md")?.saveStatus).toBe("saved");
 
     store.dispose();
@@ -387,7 +427,11 @@ describe("DocumentStore & VaultService", () => {
     const bus = new EventBus<VaultnEvents>();
     const fs = createMockFs({
       readNote: vi.fn().mockImplementation((path: string) =>
-        Promise.resolve(path === "archive/target.md" ? targetDiskContent : "source body"),
+        Promise.resolve(
+          makeNoteFile(
+            path === "archive/target.md" ? targetDiskContent : "source body",
+          ),
+        ),
       ),
       mergeNotes: vi.fn().mockImplementation(async () => {
         targetDiskContent = "target before merge\n\nsource body";
@@ -419,5 +463,80 @@ describe("DocumentStore & VaultService", () => {
     expect(store.get("archive/inbox/target.md")).toBeUndefined();
 
     store.dispose();
+  });
+
+  it("reloads clean buffers silently and pauses 350ms autosave on dirty external conflict", async () => {
+    vi.useFakeTimers();
+    let diskContent = "v1";
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs({
+      readNote: vi.fn().mockImplementation(() => Promise.resolve(makeNoteFile(diskContent))),
+    });
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 350);
+
+    await store.open("note.md");
+    expect(store.get("note.md")?.content).toBe("v1");
+    expect(store.get("note.md")?.lastKnownHash).toBe("hash:v1");
+
+    // External change on clean buffer silently reloads
+    diskContent = "external v2";
+    await store.handleExternalModified("note.md");
+    expect(store.get("note.md")?.content).toBe("external v2");
+    expect(store.get("note.md")?.externalConflict).toBeNull();
+
+    // User makes local edits (350ms autosave scheduled), then external edit arrives
+    store.updateContent("note.md", "local unsaved edit");
+    diskContent = "external v3";
+    await store.handleExternalModified("note.md");
+
+    expect(store.get("note.md")?.externalConflict).toBe("modified");
+    await vi.advanceTimersByTimeAsync(1000);
+    // Autosave MUST stay paused while conflicted
+    expect(fs.writeNote).not.toHaveBeenCalled();
+
+    // Keep Mine forces overwrite (`expectedHash: null`) and clears conflict
+    await store.resolveConflictKeepMine("note.md");
+    expect(fs.writeNote).toHaveBeenCalledWith("note.md", "local unsaved edit", null);
+    expect(store.get("note.md")?.externalConflict).toBeNull();
+    expect(store.get("note.md")?.saveStatus).toBe("saved");
+
+    // Reload from Disk discards local edits and restores disk content
+    store.updateContent("note.md", "another local edit");
+    diskContent = "external v4";
+    await store.handleExternalModified("note.md");
+    expect(store.get("note.md")?.externalConflict).toBe("modified");
+    await store.resolveConflictReload("note.md");
+    expect(store.get("note.md")?.content).toBe("external v4");
+    expect(store.get("note.md")?.externalConflict).toBeNull();
+
+    store.dispose();
+    vi.useRealTimers();
+  });
+
+  it("handles external deletion without crashing or recreating via autosave", async () => {
+    vi.useFakeTimers();
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs();
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 350);
+
+    await store.open("vanished.md");
+    store.updateContent("vanished.md", "keep my text");
+
+    store.handleExternalDeleted("vanished.md");
+    expect(store.get("vanished.md")?.externalConflict).toBe("deleted");
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await store.flushAll();
+    expect(fs.writeNote).not.toHaveBeenCalled();
+
+    // Explicit Keep Mine recreates the file
+    await store.resolveConflictKeepMine("vanished.md");
+    expect(fs.recreateNote).toHaveBeenCalledWith("vanished.md", "keep my text");
+    expect(store.get("vanished.md")?.externalConflict).toBeNull();
+
+    store.dispose();
+    vi.useRealTimers();
   });
 });

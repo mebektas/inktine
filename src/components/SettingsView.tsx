@@ -36,7 +36,6 @@ import type {
 
 type SettingsSection =
   | "appearance"
-  | "snippets"
   | "layout"
   | "vault"
   | "keybindings";
@@ -202,13 +201,6 @@ export function SettingsView({
           onClick={() => setSection("appearance")}
         >
           <span>Appearance</span>
-        </button>
-        <button
-          type="button"
-          className={`settings-nav-item${section === "snippets" ? " is-active" : ""}`}
-          onClick={() => setSection("snippets")}
-        >
-          <span>CSS Snippets</span>
           {snippetsEmergencyDisabled && (
             <span className="settings-nav-badge">Off</span>
           )}
@@ -446,106 +438,104 @@ export function SettingsView({
                 </div>
               </div>
             )}
-          </section>
-        )}
 
-        {section === "snippets" && (
-          <section className="settings-panel" aria-labelledby="settings-snippets-title">
-            <header className="settings-panel-header">
-              <div>
-                <h2 id="settings-snippets-title" className="settings-panel-title">
-                  CSS Snippets
-                </h2>
-                <p className="settings-panel-desc">
-                  Place <code>.css</code> files inside <code>.vaultn/snippets/</code>. Quick disable shortcut: <kbd className="kbd">{mod}+Shift+Alt+C</kbd>.
-                </p>
-              </div>
-              {vault && (
-                <div className="settings-panel-actions">
+            <div className="settings-subsection" aria-labelledby="settings-snippets-title">
+              <header className="settings-panel-header">
+                <div>
+                  <h3 id="settings-snippets-title" className="settings-subsection-title">
+                    CSS Snippets
+                  </h3>
+                  <p className="settings-panel-desc">
+                    Place <code>.css</code> files inside <code>.vaultn/snippets/</code>. Quick disable shortcut: <kbd className="kbd">{mod}+Shift+Alt+C</kbd>.
+                  </p>
+                </div>
+                {vault && (
+                  <div className="settings-panel-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={reloadingSnippets}
+                      onClick={handleReloadSnippets}
+                    >
+                      {reloadingSnippets ? "Reloading..." : "Reload"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={snippetsEmergencyDisabled || snippets.length === 0}
+                      onClick={onEmergencyDisableSnippets}
+                    >
+                      Disable All
+                    </button>
+                  </div>
+                )}
+              </header>
+
+              {snippetsEmergencyDisabled && (
+                <div className="settings-banner settings-banner-warning" role="alert">
+                  <span>
+                    All CSS snippets are currently disabled.
+                  </span>
                   <button
                     type="button"
-                    className="btn"
-                    disabled={reloadingSnippets}
-                    onClick={handleReloadSnippets}
+                    className="btn btn-primary"
+                    onClick={onReenableSnippets}
                   >
-                    {reloadingSnippets ? "Reloading..." : "Reload"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={snippetsEmergencyDisabled || snippets.length === 0}
-                    onClick={onEmergencyDisableSnippets}
-                  >
-                    Disable All
+                    Re-enable Snippets
                   </button>
                 </div>
               )}
-            </header>
 
-            {snippetsEmergencyDisabled && (
-              <div className="settings-banner settings-banner-warning" role="alert">
-                <span>
-                  All CSS snippets are currently disabled.
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={onReenableSnippets}
-                >
-                  Re-enable Snippets
-                </button>
-              </div>
-            )}
+              {!vault ? (
+                <div className="settings-empty">
+                  Open a vault to inspect and toggle its CSS snippets.
+                </div>
+              ) : snippets.length === 0 ? (
+                <div className="settings-empty">
+                  No CSS snippets found. Create a <code>.vaultn/snippets/</code> folder in your vault and add <code>.css</code> files, then click Reload.
+                </div>
+              ) : (
+                <div className="settings-snippet-list">
+                  {snippets.map((snippet) => {
+                    const hasError = snippet.error !== null;
+                    const enabled =
+                      !hasError &&
+                      !snippetsEmergencyDisabled &&
+                      !disabledSet.has(snippet.name);
 
-            {!vault ? (
-              <div className="settings-empty">
-                Open a vault to inspect and toggle its CSS snippets.
-              </div>
-            ) : snippets.length === 0 ? (
-              <div className="settings-empty">
-                No CSS snippets found. Create a <code>.vaultn/snippets/</code> folder in your vault and add <code>.css</code> files, then click Reload.
-              </div>
-            ) : (
-              <div className="settings-snippet-list">
-                {snippets.map((snippet) => {
-                  const hasError = snippet.error !== null;
-                  const enabled =
-                    !hasError &&
-                    !snippetsEmergencyDisabled &&
-                    !disabledSet.has(snippet.name);
-
-                  return (
-                    <div key={snippet.name} className="settings-row">
-                      <div className="settings-row-info">
-                        <span className="settings-row-label">{snippet.name}</span>
-                        {hasError ? (
-                          <span className="settings-snippet-error" role="alert">
-                            {snippet.error}
-                          </span>
-                        ) : (
-                          <span className="settings-row-hint">
-                            {disabledSet.has(snippet.name)
-                              ? "Disabled in theme.json"
-                              : snippetsEmergencyDisabled
-                                ? "Suspended by emergency disable"
-                                : "Active"}
-                          </span>
-                        )}
+                    return (
+                      <div key={snippet.name} className="settings-row">
+                        <div className="settings-row-info">
+                          <span className="settings-row-label">{snippet.name}</span>
+                          {hasError ? (
+                            <span className="settings-snippet-error" role="alert">
+                              {snippet.error}
+                            </span>
+                          ) : (
+                            <span className="settings-row-hint">
+                              {disabledSet.has(snippet.name)
+                                ? "Disabled in theme.json"
+                                : snippetsEmergencyDisabled
+                                  ? "Suspended by emergency disable"
+                                  : "Active"}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={enabled}
+                          aria-label={`Toggle snippet ${snippet.name}`}
+                          disabled={hasError || snippetsEmergencyDisabled}
+                          className="settings-switch"
+                          onClick={() => toggleSnippet(snippet.name)}
+                        />
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={enabled}
-                        aria-label={`Toggle snippet ${snippet.name}`}
-                        disabled={hasError || snippetsEmergencyDisabled}
-                        className="settings-switch"
-                        onClick={() => toggleSnippet(snippet.name)}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
