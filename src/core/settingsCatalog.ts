@@ -1,0 +1,200 @@
+export type SettingsSectionId =
+  | "general"
+  | "appearance"
+  | "vault"
+  | "hotkeys"
+  | "about";
+
+export interface SettingCatalogEntry {
+  settingId: string;
+  section: SettingsSectionId;
+  sectionLabel: string;
+  title: string;
+  description: string;
+  keywords: string[];
+  requiresVault?: boolean;
+}
+
+export const SETTINGS_SECTIONS: readonly {
+  id: SettingsSectionId;
+  label: string;
+}[] = [
+  { id: "general", label: "General" },
+  { id: "appearance", label: "Appearance" },
+  { id: "vault", label: "Vault" },
+  { id: "hotkeys", label: "Hotkeys" },
+  { id: "about", label: "About" },
+];
+
+export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
+  // General (Layout & Window)
+  {
+    settingId: "general.zoomLevel",
+    section: "general",
+    sectionLabel: "General",
+    title: "Window Zoom",
+    description: "Scale the entire interface from 75% to 150%.",
+    keywords: ["zoom", "scale", "size", "window", "dpi", "interface"],
+  },
+  {
+    settingId: "general.swapSidebars",
+    section: "general",
+    sectionLabel: "General",
+    title: "Swap Sidebars",
+    description: "Place the primary sidebar on the right and secondary sidebar on the left.",
+    keywords: ["sidebar", "swap", "left", "right", "layout", "flip"],
+  },
+  {
+    settingId: "general.sidebarOpen",
+    section: "general",
+    sectionLabel: "General",
+    title: "Primary Sidebar Visible",
+    description: "Show or hide the primary sidebar dock.",
+    keywords: ["sidebar", "explorer", "panel", "visible", "toggle"],
+  },
+  {
+    settingId: "general.rightPanelOpen",
+    section: "general",
+    sectionLabel: "General",
+    title: "Secondary Sidebar Visible",
+    description: "Show or hide the secondary sidebar dock.",
+    keywords: ["inspector", "right", "panel", "sidebar", "visible", "toggle"],
+  },
+  {
+    settingId: "general.panelWidths",
+    section: "general",
+    sectionLabel: "General",
+    title: "Panel Widths",
+    description: "Reset left and right sidebar dock widths back to 260px.",
+    keywords: ["width", "resize", "panel", "sidebar", "260"],
+  },
+
+  // Appearance & CSS Snippets
+  {
+    settingId: "appearance.mode",
+    section: "appearance",
+    sectionLabel: "Appearance",
+    title: "Color Mode",
+    description: "Switch between Dark, Light, or System color mode.",
+    keywords: ["theme", "dark", "light", "system", "mode", "color"],
+    requiresVault: true,
+  },
+  {
+    settingId: "appearance.useCustomAccent",
+    section: "appearance",
+    sectionLabel: "Appearance",
+    title: "Theme Accent Color",
+    description: "Override the default accent color for buttons, active tabs, and focus outlines.",
+    keywords: ["accent", "highlight", "color", "custom", "rgb", "hex"],
+    requiresVault: true,
+  },
+  {
+    settingId: "appearance.accentColor",
+    section: "appearance",
+    sectionLabel: "Appearance",
+    title: "Accent Color (RGB)",
+    description: "Pick a custom highlight color or fine-tune Red, Green, and Blue channels.",
+    keywords: ["rgb", "hex", "accent", "color", "picker", "slider"],
+    requiresVault: true,
+  },
+  {
+    settingId: "appearance.editorFontSize",
+    section: "appearance",
+    sectionLabel: "Appearance",
+    title: "Editor Font Size",
+    description: "Adjust Markdown editor typography size (11px to 28px).",
+    keywords: ["font", "size", "typography", "editor", "text", "px"],
+    requiresVault: true,
+  },
+  {
+    settingId: "appearance.cssSnippets",
+    section: "appearance",
+    sectionLabel: "Appearance",
+    title: "CSS Snippets",
+    description: "Manage per-vault .css files inside .vaultn/snippets/.",
+    keywords: ["css", "snippets", "custom", "style", "emergency", "disable"],
+    requiresVault: true,
+  },
+
+  // Vault
+  {
+    settingId: "vault.defaultNoteExtension",
+    section: "vault",
+    sectionLabel: "Vault",
+    title: "Default Note Extension",
+    description: "File extension appended when creating a note without one.",
+    keywords: ["extension", "md", "markdown", "txt", "note", "default"],
+    requiresVault: true,
+  },
+  {
+    settingId: "vault.sortOrder",
+    section: "vault",
+    sectionLabel: "Vault",
+    title: "File Tree Sort Order",
+    description: "Controls how files and folders are ordered in the Explorer.",
+    keywords: ["sort", "order", "name", "modified", "alphabetical", "explorer"],
+    requiresVault: true,
+  },
+  {
+    settingId: "vault.showHiddenFiles",
+    section: "vault",
+    sectionLabel: "Vault",
+    title: "Show Hidden Files",
+    description: "Show dotfiles and hidden folders in Explorer while keeping .vaultn hidden.",
+    keywords: ["hidden", "dotfiles", "show", "explorer", "vaultn"],
+    requiresVault: true,
+  },
+  {
+    settingId: "vault.excludedFolders",
+    section: "vault",
+    sectionLabel: "Vault",
+    title: "Excluded Folders",
+    description: "Hide specific folder names or paths from Explorer, watcher, and Vaultbar.",
+    keywords: ["exclude", "ignore", "folder", "node_modules", "filter", "hide"],
+    requiresVault: true,
+  },
+
+  // Hotkeys
+  {
+    settingId: "hotkeys.bindings",
+    section: "hotkeys",
+    sectionLabel: "Hotkeys",
+    title: "Keyboard Shortcuts",
+    description: "Customize global keybindings with interactive key capture and conflict detection.",
+    keywords: ["hotkeys", "keybindings", "shortcuts", "keyboard", "keys", "alt", "ctrl"],
+  },
+
+  // About
+  {
+    settingId: "about.info",
+    section: "about",
+    sectionLabel: "About",
+    title: "About vaultn",
+    description: "Version, local-first zero-telemetry architecture, runtime info, and emergency CSS shortcut.",
+    keywords: ["about", "version", "privacy", "telemetry", "local", "info", "emergency"],
+  },
+];
+
+export function findSettingById(settingId: string): SettingCatalogEntry | undefined {
+  return SETTINGS_CATALOG.find((entry) => entry.settingId === settingId);
+}
+
+export function filterSettingsCatalog(query: string): SettingCatalogEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return [...SETTINGS_CATALOG];
+  }
+  const terms = needle.split(/\s+/).filter(Boolean);
+  return SETTINGS_CATALOG.filter((entry) => {
+    const haystack = [
+      entry.title,
+      entry.description,
+      entry.sectionLabel,
+      entry.settingId,
+      ...entry.keywords,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}

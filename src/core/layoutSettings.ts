@@ -25,6 +25,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   leftSidebarPanels: [...DEFAULT_LEFT_SIDEBAR_PANELS],
   rightSidebarPanels: [...DEFAULT_RIGHT_SIDEBAR_PANELS],
   recentVaults: [],
+  keybindings: {},
 };
 
 export function clampPanelWidth(width: number): number {

@@ -1,6 +1,7 @@
 mod commands;
 mod security;
 mod settings;
+mod spotlight;
 mod state;
 mod watcher;
 
@@ -89,6 +90,7 @@ pub fn run() {
             commands::rename_entry,
             commands::move_entry,
             commands::trash_entry,
+            commands::restore_trashed_entry,
             commands::delete_entry_permanently,
             commands::duplicate_note,
             commands::merge_notes,
@@ -99,8 +101,6 @@ pub fn run() {
             commands::write_app_settings,
             commands::set_window_zoom,
             commands::save_window_state,
-            commands::read_keybindings,
-            commands::write_keybindings,
             commands::read_vault_theme,
             commands::write_vault_theme,
             commands::read_vault_layout,
@@ -108,6 +108,8 @@ pub fn run() {
             commands::load_bookmarks,
             commands::save_bookmarks,
             commands::list_css_snippets,
+            commands::scan_vault_spotlight_index,
+            commands::scan_spotlight_file_tags,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -3,11 +3,13 @@ import type {
   AppSettings,
   CssSnippet,
   NoteFileContent,
+  TrashedEntryInfo,
   TreeNode,
   VaultBookmarks,
   VaultInfo,
   VaultLayout,
   VaultSettings,
+  VaultSpotlightIndex,
   VaultTheme,
   WriteNoteResult,
 } from "../types/vault";
@@ -111,9 +113,15 @@ export class VaultService {
     return newPath;
   }
 
-  async trashEntry(relPath: string): Promise<void> {
-    await this.fs.trashEntry(relPath);
-    this.eventBus.emit("file:deleted", { relativePath: relPath });
+  async trashEntry(relPath: string): Promise<TrashedEntryInfo> {
+    const info = await this.fs.trashEntry(relPath);
+    const resolvedPath = info?.relativePath ?? relPath;
+    this.eventBus.emit("file:deleted", { relativePath: resolvedPath });
+    return info ?? { relativePath: resolvedPath, deletedAtSec: Math.floor(Date.now() / 1000) };
+  }
+
+  async restoreTrashedEntry(relPath: string, deletedAtSec: number): Promise<string> {
+    return this.fs.restoreTrashedEntry(relPath, deletedAtSec);
   }
 
   async deleteEntryPermanently(relPath: string): Promise<void> {
@@ -125,9 +133,11 @@ export class VaultService {
     return this.fs.duplicateNote(relPath);
   }
 
-  async mergeNotes(sourceRelPath: string, targetRelPath: string): Promise<void> {
-    await this.fs.mergeNotes(sourceRelPath, targetRelPath);
-    this.eventBus.emit("file:deleted", { relativePath: sourceRelPath });
+  async mergeNotes(sourceRelPath: string, targetRelPath: string): Promise<TrashedEntryInfo> {
+    const info = await this.fs.mergeNotes(sourceRelPath, targetRelPath);
+    const resolvedPath = info?.relativePath ?? sourceRelPath;
+    this.eventBus.emit("file:deleted", { relativePath: resolvedPath });
+    return info ?? { relativePath: resolvedPath, deletedAtSec: Math.floor(Date.now() / 1000) };
   }
 
   revealInFileManager(relPath: string): Promise<void> {
@@ -184,5 +194,13 @@ export class VaultService {
 
   listCssSnippets(): Promise<CssSnippet[]> {
     return this.fs.listCssSnippets();
+  }
+
+  scanVaultSpotlightIndex(): Promise<VaultSpotlightIndex> {
+    return this.fs.scanVaultSpotlightIndex();
+  }
+
+  scanSpotlightFileTags(relativePath: string): Promise<string[]> {
+    return this.fs.scanSpotlightFileTags(relativePath);
   }
 }

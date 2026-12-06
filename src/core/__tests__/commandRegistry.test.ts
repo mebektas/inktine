@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CommandRegistry,
   UNBOUND_SHORTCUT,
+  captureShortcutFromKeyEvent,
+  formatShortcutTokens,
   parseShortcut,
   type KeyEventLike,
 } from "../commandRegistry";
@@ -243,5 +245,125 @@ describe("CommandRegistry", () => {
     expect(zoomIn).toHaveBeenCalledTimes(3);
     expect(zoomOut).toHaveBeenCalledTimes(3);
     expect(zoomReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("captures shortcuts interactively, rejects bare keys, allows F-keys, and freezes when suspended", () => {
+    const registry = new CommandRegistry(false);
+    const runSettings = vi.fn();
+
+    registry.register({
+      id: "app.openSettings",
+      title: "Open Settings",
+      category: "App",
+      defaultShortcut: "Mod+Comma",
+      execute: runSettings,
+    });
+
+    // Live modifier accumulation while holding Ctrl+Shift
+    expect(
+      captureShortcutFromKeyEvent(
+        makeKeyEvent({ code: "ShiftLeft", key: "Shift", ctrlKey: true, shiftKey: true }),
+        false,
+      ),
+    ).toEqual({ kind: "modifiers", tokens: ["Ctrl", "Shift"] });
+
+    // Cancel on Escape
+    expect(
+      captureShortcutFromKeyEvent(makeKeyEvent({ code: "Escape", key: "Escape" }), false),
+    ).toEqual({ kind: "cancel" });
+
+    // Reject bare character keys (must include Ctrl/Alt/Meta)
+    const bareLetter = captureShortcutFromKeyEvent(
+      makeKeyEvent({ code: "KeyA", key: "a" }),
+      false,
+    );
+    expect(bareLetter.kind).toBe("invalid");
+
+    const bareSpace = captureShortcutFromKeyEvent(
+      makeKeyEvent({ code: "Space", key: " " }),
+      false,
+    );
+    expect(bareSpace.kind).toBe("invalid");
+
+    // Allow F2 without modifiers
+    const fnKey = captureShortcutFromKeyEvent(
+      makeKeyEvent({ code: "F2", key: "F2" }),
+      false,
+    );
+    expect(fnKey.kind).toBe("captured");
+    if (fnKey.kind === "captured") {
+      expect(fnKey.canonical).toBe("F2");
+    }
+
+    // Format readable badge tokens
+    expect(formatShortcutTokens("Mod+Comma", false)).toEqual(["Ctrl", ","]);
+    expect(formatShortcutTokens("Mod+Shift+Alt+KeyC", true)).toEqual([
+      "Option",
+      "Shift",
+      "\u2318",
+      "C",
+    ]);
+    expect(formatShortcutTokens("Alt+Enter", false)).toEqual(["Alt", "Enter"]);
+
+    // Global layout matching: Comma produced on another physical key still triggers Mod+Comma
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "Backslash", key: ",", ctrlKey: true }),
+      ),
+    ).toBe(true);
+    expect(runSettings).toHaveBeenCalledTimes(1);
+
+    // Suspended registry ignores all global shortcuts while recording
+    registry.setSuspended(true);
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "Comma", key: ",", ctrlKey: true }),
+      ),
+    ).toBe(false);
+    expect(runSettings).toHaveBeenCalledTimes(1);
+    registry.setSuspended(false);
+
+    // Conflict lookup
+    expect(
+      registry.findConflictingCommands("Mod+Comma", "vaultbar.open").map((c) => c.id),
+    ).toEqual(["app.openSettings"]);
+  });
+
+  it("never lets physical Backslash steal Ctrl+, on layouts where comma sits on Backslash", () => {
+    const registry = new CommandRegistry(false);
+    const toggleRightPanel = vi.fn();
+    const openSettings = vi.fn();
+
+    registry.register({
+      id: "view.toggleRightPanel",
+      title: "Toggle Right Panel",
+      category: "View",
+      defaultShortcut: "Mod+Backslash",
+      execute: toggleRightPanel,
+    });
+    registry.register({
+      id: "app.openSettings",
+      title: "Open Settings",
+      category: "App",
+      defaultShortcut: "Mod+Comma",
+      execute: openSettings,
+    });
+
+    // Pressing Ctrl+, on a layout where `,` sits on physical Backslash
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "Backslash", key: ",", ctrlKey: true }),
+      ),
+    ).toBe(true);
+    expect(openSettings).toHaveBeenCalledTimes(1);
+    expect(toggleRightPanel).not.toHaveBeenCalled();
+
+    // Pressing Ctrl+\ still triggers Toggle Right Panel cleanly
+    expect(
+      registry.handleKeyDown(
+        makeKeyEvent({ code: "Backslash", key: "\\", ctrlKey: true }),
+      ),
+    ).toBe(true);
+    expect(toggleRightPanel).toHaveBeenCalledTimes(1);
   });
 });

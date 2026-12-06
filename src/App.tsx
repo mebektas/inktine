@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   BookmarkModal,
   type BookmarkModalTarget,
@@ -10,6 +17,7 @@ import {
   type PermanentDeleteRequest,
 } from "./components/PermanentDeleteModal";
 import { ResizeHandle } from "./components/ResizeHandle";
+import type { SettingNavigationTarget } from "./components/SettingsView";
 import { SidebarDock, type PanelDragState } from "./components/SidebarDock";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { SplitLayout } from "./components/SplitLayout";
@@ -19,6 +27,7 @@ import {
   type TabContextMenuState,
 } from "./components/TabContextMenu";
 import { TitleBar } from "./components/TitleBar";
+import { VaultBarModal } from "./components/VaultBarModal";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowResizeFrame } from "./components/WindowResizeFrame";
 import {
@@ -40,10 +49,20 @@ import {
   type MainViewHost,
   type SidebarViewHost,
 } from "./core/builtinViews";
-import { CommandRegistry } from "./core/commandRegistry";
+import {
+  CommandRegistry,
+  UNBOUND_SHORTCUT,
+} from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
 import { moveSidebarPanel } from "./core/dragGuard";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
+import { UnifiedUndoManager } from "./core/unifiedUndoManager";
+import {
+  EMPTY_SPOTLIGHT_INDEX,
+  applyIndexEntryDeleted,
+  applyIndexEntryMoved,
+  applyIndexFileTagsUpdate,
+} from "./core/vaultBarIndex";
 import {
   computeNewFolderName,
   computeSmartDatedNoteName,
@@ -119,6 +138,7 @@ import {
   baseNameFromRelativePath,
   isSameOrDescendantPath,
   joinRelativePath,
+  parentRelativePath,
   remapRenamedPath,
   replaceBaseName,
 } from "./lib/relativePath";
@@ -135,6 +155,7 @@ import type {
   VaultInfo,
   VaultLayout,
   VaultSettings,
+  VaultSpotlightIndex,
   VaultTheme,
 } from "./types/vault";
 
@@ -179,6 +200,41 @@ function areStringArraysEqual(
   return true;
 }
 
+function areKeybindingsEqual(a: KeybindingsMap, b: KeybindingsMap): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  return keysA.every((key) => a[key] === b[key]);
+}
+
+function hasFocusedEditableNativeUndo(kind: "undo" | "redo"): boolean {
+  if (typeof document === "undefined") {
+    return false;
+  }
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) {
+    return false;
+  }
+  if (active.tagName === "INPUT") {
+    return true;
+  }
+  if (active.tagName === "TEXTAREA") {
+    if (!active.classList.contains("editor-textarea")) {
+      return true;
+    }
+    const raw =
+      kind === "undo"
+        ? active.dataset.nativeUndoDepth
+        : active.dataset.nativeRedoDepth;
+    return Number(raw ?? "0") > 0;
+  }
+  return active.isContentEditable;
+}
+
+const MAX_MERGE_UNDO_BYTES = 2 * 1024 * 1024;
+
 function formatError(err: unknown): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
@@ -190,6 +246,7 @@ interface CoreRuntime {
   vaultService: VaultService;
   documentStore: DocumentStore;
   commandRegistry: CommandRegistry;
+  undoManager: UnifiedUndoManager;
   viewRegistry: ViewRegistry<MainViewHost>;
   sidebarRegistry: SidebarRegistry<SidebarViewHost>;
   snippetManager: SnippetManager;
@@ -204,6 +261,7 @@ function createCoreRuntime(): CoreRuntime {
   const vaultService = new VaultService(vaultFs, eventBus);
   const documentStore = new DocumentStore(vaultService, eventBus);
   const commandRegistry = new CommandRegistry();
+  const undoManager = new UnifiedUndoManager();
   const viewRegistry = new ViewRegistry<MainViewHost>();
   const sidebarRegistry = new SidebarRegistry<SidebarViewHost>();
   const snippetManager = new SnippetManager(eventBus);
@@ -240,6 +298,7 @@ function createCoreRuntime(): CoreRuntime {
     vaultService,
     documentStore,
     commandRegistry,
+    undoManager,
     viewRegistry,
     sidebarRegistry,
     snippetManager,
@@ -253,6 +312,10 @@ function createCoreRuntime(): CoreRuntime {
 export default function App() {
   const core = useMemo(() => createCoreRuntime(), []);
   const documents = useStore(core.documentStore);
+  const undoSnapshot = useSyncExternalStore(
+    core.undoManager.subscribe,
+    core.undoManager.getSnapshot,
+  );
 
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [tree, setTree] = useState<TreeNode[]>([]);
@@ -271,6 +334,12 @@ export default function App() {
     useState<PermanentDeleteRequest | null>(null);
   const [bookmarkModalTarget, setBookmarkModalTarget] =
     useState<BookmarkModalTarget | null>(null);
+  const [settingNavTarget, setSettingNavTarget] =
+    useState<SettingNavigationTarget | null>(null);
+  const [vaultBarOpen, setVaultBarOpen] = useState(false);
+  const [spotlightIndex, setSpotlightIndex] = useState<VaultSpotlightIndex>(
+    EMPTY_SPOTLIGHT_INDEX,
+  );
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [vaultSettings, setVaultSettings] = useState<VaultSettings>(
     DEFAULT_VAULT_SETTINGS,
@@ -323,6 +392,7 @@ export default function App() {
   const layoutLoadedRef = useRef<boolean>(false);
   const nextTabSeqRef = useRef(1);
   const revealSeqRef = useRef(1);
+  const settingNavSeqRef = useRef(1);
 
   const ensureActiveTabsLoaded = useCallback(
     (root: LayoutNode) => {
@@ -373,50 +443,86 @@ export default function App() {
     [core.layoutPersister, ensureActiveTabsLoaded],
   );
 
-  const updateAppSettings = useCallback(
-    (updater: (prev: AppSettings) => AppSettings) => {
-      const next = updater(appSettingsRef.current);
-      if (next === appSettingsRef.current) {
-        return;
-      }
+  const applyAppSettingsImmediate = useCallback(
+    (next: AppSettings) => {
+      const prevZoom = appSettingsRef.current.zoomLevel;
       appSettingsRef.current = next;
       setAppSettings(next);
+      core.commandRegistry.setUserKeybindings(next.keybindings);
+      userKeybindingsRef.current = next.keybindings;
+      setUserKeybindings(next.keybindings);
       applyAllPanelWidthCssVars(next);
       core.settingsPersister.schedule(next);
+      if (next.zoomLevel !== prevZoom) {
+        void vaultFs.setWindowZoom(next.zoomLevel).catch(() => {});
+      }
     },
-    [core.settingsPersister],
+    [core.commandRegistry, core.settingsPersister],
+  );
+
+  const updateAppSettings = useCallback(
+    (
+      updater: (prev: AppSettings) => AppSettings,
+      meta?: { label?: string; coalesceKey?: string; recordUndo?: boolean },
+    ) => {
+      const prev = appSettingsRef.current;
+      const next = updater(prev);
+      if (next === prev) {
+        return;
+      }
+      applyAppSettingsImmediate(next);
+      if (meta?.recordUndo !== false && meta?.label) {
+        core.undoManager.pushStep({
+          label: meta.label,
+          scope: "app",
+          coalesceKey: meta.coalesceKey,
+          undo: () => applyAppSettingsImmediate(prev),
+          redo: () => applyAppSettingsImmediate(next),
+        });
+      }
+    },
+    [applyAppSettingsImmediate, core.undoManager],
   );
 
   const handleToggleSidebar = useCallback(() => {
-    updateAppSettings((prev) =>
-      prev.leftSidebarPanels.length === 0
-        ? prev
-        : { ...prev, sidebarOpen: !prev.sidebarOpen },
+    updateAppSettings(
+      (prev) =>
+        prev.leftSidebarPanels.length === 0
+          ? prev
+          : { ...prev, sidebarOpen: !prev.sidebarOpen },
+      { label: "Toggle Primary Sidebar" },
     );
   }, [updateAppSettings]);
 
   const handleToggleRightPanel = useCallback(() => {
-    updateAppSettings((prev) =>
-      prev.rightSidebarPanels.length === 0
-        ? prev
-        : { ...prev, rightPanelOpen: !prev.rightPanelOpen },
+    updateAppSettings(
+      (prev) =>
+        prev.rightSidebarPanels.length === 0
+          ? prev
+          : { ...prev, rightPanelOpen: !prev.rightPanelOpen },
+      { label: "Toggle Secondary Sidebar" },
     );
   }, [updateAppSettings]);
 
   const handleSwapSidebars = useCallback(() => {
-    updateAppSettings((prev) => ({
-      ...prev,
-      swapSidebars: !prev.swapSidebars,
-    }));
+    updateAppSettings(
+      (prev) => ({
+        ...prev,
+        swapSidebars: !prev.swapSidebars,
+      }),
+      { label: "Swap Sidebars" },
+    );
   }, [updateAppSettings]);
 
   const handleCommitLeftWidth = useCallback(
     (width: number) => {
       const clamped = clampPanelWidth(width);
-      updateAppSettings((prev) =>
-        prev.leftSidebarWidth === clamped
-          ? prev
-          : { ...prev, leftSidebarWidth: clamped },
+      updateAppSettings(
+        (prev) =>
+          prev.leftSidebarWidth === clamped
+            ? prev
+            : { ...prev, leftSidebarWidth: clamped },
+        { recordUndo: false },
       );
     },
     [updateAppSettings],
@@ -425,25 +531,29 @@ export default function App() {
   const handleCommitRightWidth = useCallback(
     (width: number) => {
       const clamped = clampPanelWidth(width);
-      updateAppSettings((prev) =>
-        prev.rightPanelWidth === clamped
-          ? prev
-          : { ...prev, rightPanelWidth: clamped },
+      updateAppSettings(
+        (prev) =>
+          prev.rightPanelWidth === clamped
+            ? prev
+            : { ...prev, rightPanelWidth: clamped },
+        { recordUndo: false },
       );
     },
     [updateAppSettings],
   );
 
   const handleResetPanelWidths = useCallback(() => {
-    updateAppSettings((prev) =>
-      prev.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
-      prev.rightPanelWidth === DEFAULT_PANEL_WIDTH
-        ? prev
-        : {
-            ...prev,
-            leftSidebarWidth: DEFAULT_PANEL_WIDTH,
-            rightPanelWidth: DEFAULT_PANEL_WIDTH,
-          },
+    updateAppSettings(
+      (prev) =>
+        prev.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
+        prev.rightPanelWidth === DEFAULT_PANEL_WIDTH
+          ? prev
+          : {
+              ...prev,
+              leftSidebarWidth: DEFAULT_PANEL_WIDTH,
+              rightPanelWidth: DEFAULT_PANEL_WIDTH,
+            },
+      { label: "Reset Panel Widths" },
     );
   }, [updateAppSettings]);
 
@@ -453,15 +563,22 @@ export default function App() {
       if (nextZoom === appSettingsRef.current.zoomLevel) {
         return;
       }
-      updateAppSettings((prev) => ({ ...prev, zoomLevel: nextZoom }));
-      void vaultFs.setWindowZoom(nextZoom).catch(() => {});
+      updateAppSettings(
+        (prev) => ({ ...prev, zoomLevel: nextZoom }),
+        {
+          label:
+            action === "reset"
+              ? "Reset Window Zoom"
+              : `Window Zoom (${Math.round(nextZoom * 100)}%)`,
+          coalesceKey: action === "reset" ? undefined : "app.zoomLevel",
+        },
+      );
     },
     [updateAppSettings],
   );
 
-  const handleUpdateVaultTheme = useCallback(
-    (updater: (prev: VaultTheme) => VaultTheme) => {
-      const next = sanitizeVaultTheme(updater(vaultThemeRef.current));
+  const applyVaultThemeImmediate = useCallback(
+    (next: VaultTheme) => {
       vaultThemeRef.current = next;
       setVaultTheme(next);
       applyVaultThemeToDocument(next);
@@ -471,15 +588,58 @@ export default function App() {
     [core.snippetManager, core.themePersister],
   );
 
+  const handleUpdateVaultTheme = useCallback(
+    (
+      updater: (prev: VaultTheme) => VaultTheme,
+      meta?: { label?: string; coalesceKey?: string; recordUndo?: boolean },
+    ) => {
+      const prev = vaultThemeRef.current;
+      const next = sanitizeVaultTheme(updater(prev));
+      if (
+        prev.mode === next.mode &&
+        prev.useCustomAccent === next.useCustomAccent &&
+        prev.accentColor === next.accentColor &&
+        prev.editorFontSize === next.editorFontSize &&
+        areStringArraysEqual(prev.disabledSnippets, next.disabledSnippets)
+      ) {
+        return;
+      }
+      applyVaultThemeImmediate(next);
+      if (meta?.recordUndo !== false) {
+        core.undoManager.pushStep({
+          label: meta?.label ?? "Appearance setting",
+          scope: "vault",
+          coalesceKey: meta?.coalesceKey,
+          undo: () => applyVaultThemeImmediate(prev),
+          redo: () => applyVaultThemeImmediate(next),
+        });
+      }
+    },
+    [applyVaultThemeImmediate, core.undoManager],
+  );
+
   const handleUpdateVaultSettings = useCallback(
-    async (next: VaultSettings) => {
+    async (next: VaultSettings, meta?: { label?: string; recordUndo?: boolean }) => {
+      const prev = vaultSettingsRef.current;
       try {
-        await core.vaultService.writeVaultSettings(next);
+        const saved = await core.vaultService.writeVaultSettings(next);
+        if (meta?.recordUndo !== false) {
+          core.undoManager.pushStep({
+            label: meta?.label ?? "Vault setting",
+            scope: "vault",
+            undo: async () => {
+              await core.vaultService.writeVaultSettings(prev);
+            },
+            redo: async () => {
+              await core.vaultService.writeVaultSettings(saved);
+            },
+          });
+        }
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.vaultService],
+    [core.undoManager, core.vaultService],
   );
 
   const handleReloadSnippets = useCallback(async () => {
@@ -517,26 +677,38 @@ export default function App() {
   }, [core.snippetManager]);
 
   const handleUpdateKeybinding = useCallback(
-    async (commandId: string, shortcut: string | null) => {
-      const previousBindings = userKeybindingsRef.current;
-      const nextBindings: KeybindingsMap = { ...previousBindings };
-      if (shortcut === null) {
-        delete nextBindings[commandId];
-      } else {
-        nextBindings[commandId] = shortcut;
-      }
-      userKeybindingsRef.current = nextBindings;
-      try {
-        const saved = await vaultFs.writeKeybindings(nextBindings);
-        userKeybindingsRef.current = saved;
-        core.commandRegistry.setUserKeybindings(saved);
-        setUserKeybindings(saved);
-      } catch (err) {
-        userKeybindingsRef.current = previousBindings;
-        setSidebarError(formatError(err));
-      }
+    (
+      commandId: string,
+      shortcut: string | null,
+      reassignConflictIds?: string[],
+    ) => {
+      const cmdTitle = core.commandRegistry.get(commandId)?.title ?? commandId;
+      updateAppSettings(
+        (prev) => {
+          const nextBindings: KeybindingsMap = { ...prev.keybindings };
+          if (reassignConflictIds) {
+            for (const conflictId of reassignConflictIds) {
+              nextBindings[conflictId] = UNBOUND_SHORTCUT;
+            }
+          }
+          if (shortcut === null) {
+            delete nextBindings[commandId];
+          } else {
+            nextBindings[commandId] = shortcut;
+          }
+          return { ...prev, keybindings: nextBindings };
+        },
+        {
+          label:
+            shortcut === null
+              ? `Reset shortcut (${cmdTitle})`
+              : shortcut === UNBOUND_SHORTCUT
+                ? `Unbind shortcut (${cmdTitle})`
+                : `Change shortcut (${cmdTitle})`,
+        },
+      );
     },
-    [core.commandRegistry],
+    [core.commandRegistry, updateAppSettings],
   );
 
   const flushActiveDocumentInPane = useCallback(
@@ -593,6 +765,17 @@ export default function App() {
     commitLayout(nextRoot, targetPaneId);
   }, [commitLayout, flushActiveDocumentInPane]);
 
+  const navigateToSetting = useCallback(
+    (settingId: string) => {
+      handleOpenSettings();
+      setSettingNavTarget({
+        id: settingNavSeqRef.current++,
+        settingId,
+      });
+    },
+    [handleOpenSettings],
+  );
+
   const handleBeforeClose = useCallback(async () => {
     await Promise.all([
       core.documentStore.flushAll(),
@@ -619,6 +802,7 @@ export default function App() {
         loadedTheme,
         loadedSnippets,
         loadedBookmarks,
+        loadedSpotlight,
         loadedLayout,
       ] = await Promise.all([
         core.vaultService.refreshTree(),
@@ -626,6 +810,9 @@ export default function App() {
         core.vaultService.readVaultTheme().catch(() => null),
         core.vaultService.listCssSnippets().catch(() => [] as CssSnippet[]),
         core.vaultService.loadBookmarks().catch(() => DEFAULT_VAULT_BOOKMARKS),
+        core.vaultService
+          .scanVaultSpotlightIndex()
+          .catch(() => EMPTY_SPOTLIGHT_INDEX),
         restoreSavedLayout
           ? core.vaultService.readVaultLayout().catch(() => null)
           : Promise.resolve(null),
@@ -636,6 +823,7 @@ export default function App() {
       setVaultSettings(loadedSettings ?? DEFAULT_VAULT_SETTINGS);
       bookmarksRef.current = loadedBookmarks;
       setBookmarks(loadedBookmarks);
+      setSpotlightIndex(loadedSpotlight);
       const theme = sanitizeVaultTheme(loadedTheme ?? DEFAULT_VAULT_THEME);
       vaultThemeRef.current = theme;
       setVaultTheme(theme);
@@ -752,6 +940,7 @@ export default function App() {
       core.eventBus.on("vault:opened", ({ vault: nextVault }) => {
         vaultLoadSeqRef.current += 1;
         layoutLoadedRef.current = false;
+        core.undoManager.clearScope("vault");
         setTabContextMenu(null);
         setSidebarError(null);
         setRenamingPath(null);
@@ -784,6 +973,7 @@ export default function App() {
       core.eventBus.on("vault:closed", () => {
         vaultLoadSeqRef.current += 1;
         layoutLoadedRef.current = false;
+        core.undoManager.clearScope("vault");
         setTabContextMenu(null);
         setSidebarError(null);
         setRenamingPath(null);
@@ -791,6 +981,8 @@ export default function App() {
         setMergeSourcePath(null);
         setPermanentDeleteRequest(null);
         setBookmarkModalTarget(null);
+        setVaultBarOpen(false);
+        setSpotlightIndex(EMPTY_SPOTLIGHT_INDEX);
         setSelectedFolderPath(null);
         setExpandedFolders({});
         setVaultSettings(DEFAULT_VAULT_SETTINGS);
@@ -826,13 +1018,17 @@ export default function App() {
           cur.rightPanelWidth === settings.rightPanelWidth &&
           areStringArraysEqual(cur.leftSidebarPanels, settings.leftSidebarPanels) &&
           areStringArraysEqual(cur.rightSidebarPanels, settings.rightSidebarPanels) &&
-          areRecentVaultsEqual(cur.recentVaults, settings.recentVaults)
+          areRecentVaultsEqual(cur.recentVaults, settings.recentVaults) &&
+          areKeybindingsEqual(cur.keybindings, settings.keybindings)
         ) {
           return;
         }
         const zoomChanged = cur.zoomLevel !== settings.zoomLevel;
         appSettingsRef.current = settings;
         setAppSettings(settings);
+        core.commandRegistry.setUserKeybindings(settings.keybindings);
+        userKeybindingsRef.current = settings.keybindings;
+        setUserKeybindings(settings.keybindings);
         applyAllPanelWidthCssVars(settings);
         if (zoomChanged) {
           void vaultFs.setWindowZoom(settings.zoomLevel).catch(() => {});
@@ -844,6 +1040,10 @@ export default function App() {
         void core.vaultService.refreshTree().catch((err) => {
           setSidebarError(formatError(err));
         });
+        void core.vaultService
+          .scanVaultSpotlightIndex()
+          .then((idx) => setSpotlightIndex(idx))
+          .catch(() => {});
       }),
       core.eventBus.on("theme:changed", ({ theme }) => {
         // Ignore stale completions while a newer slider/theme update is queued.
@@ -881,7 +1081,24 @@ export default function App() {
         bookmarksRef.current = nextBookmarks;
         setBookmarks(nextBookmarks);
       }),
+      core.eventBus.on("file:saved", ({ relativePath }) => {
+        void core.vaultService
+          .scanSpotlightFileTags(relativePath)
+          .then((tags) => {
+            setSpotlightIndex((prev) =>
+              applyIndexFileTagsUpdate(prev, relativePath, tags),
+            );
+          })
+          .catch(() => {});
+      }),
+      core.eventBus.on("file:created", () => {
+        void core.vaultService
+          .scanVaultSpotlightIndex()
+          .then((idx) => setSpotlightIndex(idx))
+          .catch(() => {});
+      }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
+        setSpotlightIndex((prev) => applyIndexEntryMoved(prev, fromPath, toPath));
         setTabContextMenu(null);
         commitLayout(
           syncTreeWithFileEvents(
@@ -909,6 +1126,7 @@ export default function App() {
         });
       }),
       core.eventBus.on("file:deleted", ({ relativePath }) => {
+        setSpotlightIndex((prev) => applyIndexEntryDeleted(prev, relativePath));
         setTabContextMenu(null);
         commitLayout(
           syncTreeWithFileEvents(
@@ -948,23 +1166,28 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [keybindings, loadedSettings] = await Promise.all([
-          vaultFs.readKeybindings().catch(() => null),
-          core.vaultService.readAppSettings().catch(() => null),
-        ]);
+        const loadedSettings = await core.vaultService
+          .readAppSettings()
+          .catch(() => null);
         if (cancelled) {
           return;
         }
-        if (keybindings) {
-          core.commandRegistry.setUserKeybindings(keybindings);
-          setUserKeybindings(keybindings);
-        }
         if (loadedSettings) {
-          appSettingsRef.current = loadedSettings;
-          setAppSettings(loadedSettings);
-          applyAllPanelWidthCssVars(loadedSettings);
-          if (loadedSettings.zoomLevel !== DEFAULT_ZOOM) {
-            void vaultFs.setWindowZoom(loadedSettings.zoomLevel).catch(() => {});
+          const normalizedSettings: AppSettings = {
+            ...DEFAULT_APP_SETTINGS,
+            ...loadedSettings,
+            keybindings: loadedSettings.keybindings ?? {},
+          };
+          appSettingsRef.current = normalizedSettings;
+          setAppSettings(normalizedSettings);
+          core.commandRegistry.setUserKeybindings(normalizedSettings.keybindings);
+          userKeybindingsRef.current = normalizedSettings.keybindings;
+          setUserKeybindings(normalizedSettings.keybindings);
+          applyAllPanelWidthCssVars(normalizedSettings);
+          if (normalizedSettings.zoomLevel !== DEFAULT_ZOOM) {
+            void vaultFs
+              .setWindowZoom(normalizedSettings.zoomLevel)
+              .catch(() => {});
           }
         }
         await core.vaultService.openVault();
@@ -981,6 +1204,16 @@ export default function App() {
   }, [core]);
 
   useEffect(() => {
+    if (!undoSnapshot.lastNotification) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      core.undoManager.clearNotification();
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [core.undoManager, undoSnapshot.lastNotification]);
+
+  useEffect(() => {
     let active = true;
     let unlistenFs: (() => void) | null = null;
 
@@ -991,12 +1224,37 @@ export default function App() {
         }
         if (batch.treeChanged) {
           void core.vaultService.refreshTree().catch(() => {});
+          void core.vaultService
+            .scanVaultSpotlightIndex()
+            .then((idx) => {
+              if (active) {
+                setSpotlightIndex(idx);
+              }
+            })
+            .catch(() => {});
         }
         for (const modifiedPath of batch.modifiedFiles) {
           void core.documentStore.handleExternalModified(modifiedPath);
+          if (!batch.treeChanged) {
+            void core.vaultService
+              .scanSpotlightFileTags(modifiedPath)
+              .then((tags) => {
+                if (active) {
+                  setSpotlightIndex((prev) =>
+                    applyIndexFileTagsUpdate(prev, modifiedPath, tags),
+                  );
+                }
+              })
+              .catch(() => {});
+          }
         }
         for (const deletedPath of batch.deletedFiles) {
           core.documentStore.handleExternalDeleted(deletedPath);
+          if (!batch.treeChanged) {
+            setSpotlightIndex((prev) =>
+              applyIndexEntryDeleted(prev, deletedPath),
+            );
+          }
         }
         if (batch.bookmarksChanged || batch.deletedFiles.length > 0) {
           void core.vaultService
@@ -1297,6 +1555,32 @@ export default function App() {
   useEffect(() => {
     const unsubs = [
       core.commandRegistry.register({
+        id: "vaultbar.open",
+        title: "Open Vaultbar",
+        category: "Navigation",
+        defaultShortcut: "Alt+Enter",
+        execute: () => setVaultBarOpen((prev) => !prev),
+      }),
+      core.commandRegistry.register({
+        id: "edit.undo",
+        title: "Undo",
+        category: "Edit",
+        defaultShortcut: "Mod+KeyZ",
+        when: () =>
+          !hasFocusedEditableNativeUndo("undo") && core.undoManager.canUndo(),
+        execute: () => core.undoManager.undo().then(() => undefined),
+      }),
+      core.commandRegistry.register({
+        id: "edit.redo",
+        title: "Redo",
+        category: "Edit",
+        defaultShortcut: "Mod+Shift+KeyZ",
+        secondaryShortcuts: ["Mod+KeyY"],
+        when: () =>
+          !hasFocusedEditableNativeUndo("redo") && core.undoManager.canRedo(),
+        execute: () => core.undoManager.redo().then(() => undefined),
+      }),
+      core.commandRegistry.register({
         id: "file.save",
         title: "Save Active Note",
         category: "File",
@@ -1596,6 +1880,15 @@ export default function App() {
     ],
   );
 
+  useEffect(() => {
+    core.undoManager.setRevealHandler((path) => {
+      void handleOpenFile(path);
+    });
+    return () => {
+      core.undoManager.setRevealHandler(undefined);
+    };
+  }, [core.undoManager, handleOpenFile]);
+
   const handleCreateSmartNote = useCallback(
     async (parentPath: string | null) => {
       if (!vaultRef.current) return;
@@ -1746,13 +2039,32 @@ export default function App() {
       }
 
       try {
-        await core.vaultService.renameEntry(relativePath, nextRelativePath);
+        const renamedTo = await core.vaultService.renameEntry(
+          relativePath,
+          nextRelativePath,
+        );
         await core.vaultService.refreshTree();
+        const fromLabel = baseNameFromRelativePath(relativePath);
+        const toLabel = baseNameFromRelativePath(renamedTo);
+        core.undoManager.pushStep({
+          label: `Rename "${fromLabel}" to "${toLabel}"`,
+          scope: "vault",
+          undo: async () => {
+            await core.documentStore.flushAll();
+            await core.vaultService.renameEntry(renamedTo, relativePath);
+            await core.vaultService.refreshTree();
+          },
+          redo: async () => {
+            await core.documentStore.flushAll();
+            await core.vaultService.renameEntry(relativePath, renamedTo);
+            await core.vaultService.refreshTree();
+          },
+        });
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.vaultService],
+    [core.documentStore, core.undoManager, core.vaultService],
   );
 
   const handleDuplicateNote = useCallback(
@@ -1762,12 +2074,40 @@ export default function App() {
         await core.documentStore.flush(relativePath);
         const duplicatedPath = await core.vaultService.duplicateNote(relativePath);
         await core.vaultService.refreshTree();
+        void core.vaultService
+          .scanVaultSpotlightIndex()
+          .then((idx) => setSpotlightIndex(idx))
+          .catch(() => {});
         await handleOpenFile(duplicatedPath, { openInNewTab: true });
+        let trashedInfo: { relativePath: string; deletedAtSec: number } | null = null;
+        core.undoManager.pushStep({
+          label: `Duplicate "${baseNameFromRelativePath(relativePath)}"`,
+          scope: "vault",
+          undo: async () => {
+            await core.documentStore.flush(duplicatedPath);
+            trashedInfo = await core.vaultService.trashEntry(duplicatedPath);
+            await core.vaultService.refreshTree();
+          },
+          redo: async () => {
+            if (!trashedInfo) {
+              throw new Error("Duplicate backup is no longer available");
+            }
+            await core.vaultService.restoreTrashedEntry(
+              trashedInfo.relativePath,
+              trashedInfo.deletedAtSec,
+            );
+            await core.vaultService.refreshTree();
+            void core.vaultService
+              .scanVaultSpotlightIndex()
+              .then((idx) => setSpotlightIndex(idx))
+              .catch(() => {});
+          },
+        });
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.documentStore, core.vaultService, handleOpenFile],
+    [core.documentStore, core.undoManager, core.vaultService, handleOpenFile],
   );
 
   const handleConfirmMergeNote = useCallback(
@@ -1779,17 +2119,61 @@ export default function App() {
           core.documentStore.flush(sourcePath),
           core.documentStore.flush(targetPath),
         ]);
-        await core.vaultService.mergeNotes(sourcePath, targetPath);
+        const preMergeTarget = await core.vaultService.readNote(targetPath);
+        const canRestoreContent =
+          new TextEncoder().encode(preMergeTarget.content).length <= MAX_MERGE_UNDO_BYTES;
+        let trashedSource = await core.vaultService.mergeNotes(sourcePath, targetPath);
         await core.documentStore.reload(targetPath);
         await core.vaultService.refreshTree();
         await handleOpenFile(targetPath);
+
+        if (canRestoreContent) {
+          const originalTargetContent = preMergeTarget.content;
+          const prevBookmarks = bookmarksRef.current;
+          core.undoManager.pushStep({
+            label: `Merge "${baseNameFromRelativePath(sourcePath)}" into "${baseNameFromRelativePath(targetPath)}"`,
+            scope: "vault",
+            undo: async () => {
+              await core.documentStore.flush(targetPath);
+              await core.vaultService.saveNote(targetPath, originalTargetContent, null);
+              await core.documentStore.reload(targetPath);
+              await core.vaultService.restoreTrashedEntry(
+                trashedSource.relativePath,
+                trashedSource.deletedAtSec,
+              );
+              bookmarksRef.current = prevBookmarks;
+              setBookmarks(prevBookmarks);
+              core.bookmarksPersister.schedule(prevBookmarks);
+              await core.vaultService.refreshTree();
+              void core.vaultService
+                .scanVaultSpotlightIndex()
+                .then((idx) => setSpotlightIndex(idx))
+                .catch(() => {});
+            },
+            redo: async () => {
+              await Promise.all([
+                core.documentStore.flush(sourcePath),
+                core.documentStore.flush(targetPath),
+              ]);
+              trashedSource = await core.vaultService.mergeNotes(sourcePath, targetPath);
+              await core.documentStore.reload(targetPath);
+              await core.vaultService.refreshTree();
+            },
+          });
+        }
       } catch (err) {
         setSidebarError(formatError(err));
         void core.documentStore.reload(targetPath).catch(() => {});
         void core.vaultService.refreshTree().catch(() => {});
       }
     },
-    [core.documentStore, core.vaultService, handleOpenFile],
+    [
+      core.bookmarksPersister,
+      core.documentStore,
+      core.undoManager,
+      core.vaultService,
+      handleOpenFile,
+    ],
   );
 
   const handleRevealInFileManager = useCallback(
@@ -1807,9 +2191,34 @@ export default function App() {
   const handleTrashEntry = useCallback(
     async (relativePath: string) => {
       setSidebarError(null);
+      const prevBookmarks = bookmarksRef.current;
       try {
-        await core.vaultService.trashEntry(relativePath);
+        await core.documentStore.flush(relativePath);
+        let trashed = await core.vaultService.trashEntry(relativePath);
         await core.vaultService.refreshTree();
+        core.undoManager.pushStep({
+          label: `Move "${baseNameFromRelativePath(relativePath)}" to Trash`,
+          scope: "vault",
+          undo: async () => {
+            await core.vaultService.restoreTrashedEntry(
+              trashed.relativePath,
+              trashed.deletedAtSec,
+            );
+            bookmarksRef.current = prevBookmarks;
+            setBookmarks(prevBookmarks);
+            core.bookmarksPersister.schedule(prevBookmarks);
+            await core.vaultService.refreshTree();
+            void core.vaultService
+              .scanVaultSpotlightIndex()
+              .then((idx) => setSpotlightIndex(idx))
+              .catch(() => {});
+          },
+          redo: async () => {
+            await core.documentStore.flush(trashed.relativePath);
+            trashed = await core.vaultService.trashEntry(trashed.relativePath);
+            await core.vaultService.refreshTree();
+          },
+        });
       } catch (err) {
         setPermanentDeleteRequest({
           relativePath,
@@ -1817,7 +2226,7 @@ export default function App() {
         });
       }
     },
-    [core.vaultService],
+    [core.bookmarksPersister, core.documentStore, core.undoManager, core.vaultService],
   );
 
   const handleConfirmPermanentDelete = useCallback(
@@ -1850,36 +2259,68 @@ export default function App() {
   const handleMoveEntry = useCallback(
     async (sourcePath: string, targetDirPath: string) => {
       setSidebarError(null);
+      const originalParentDir = parentRelativePath(sourcePath) ?? "";
       try {
         await core.documentStore.flushAll();
-        await core.vaultService.moveEntry(sourcePath, targetDirPath);
+        const movedPath = await core.vaultService.moveEntry(
+          sourcePath,
+          targetDirPath,
+        );
         if (targetDirPath) {
           setExpandedFolders((prev) =>
             prev[targetDirPath] ? prev : { ...prev, [targetDirPath]: true },
           );
         }
         await core.vaultService.refreshTree();
+        core.undoManager.pushStep({
+          label: `Move "${baseNameFromRelativePath(sourcePath)}"`,
+          scope: "vault",
+          undo: async () => {
+            await core.documentStore.flushAll();
+            await core.vaultService.moveEntry(movedPath, originalParentDir);
+            await core.vaultService.refreshTree();
+          },
+          redo: async () => {
+            await core.documentStore.flushAll();
+            await core.vaultService.moveEntry(sourcePath, targetDirPath);
+            await core.vaultService.refreshTree();
+          },
+        });
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.documentStore, core.vaultService],
+    [core.documentStore, core.undoManager, core.vaultService],
   );
 
-  const updateBookmarks = useCallback(
-    (updater: (prev: VaultBookmarks) => VaultBookmarks) => {
-      if (!vaultRef.current) {
-        return;
-      }
-      const next = updater(bookmarksRef.current);
-      if (next === bookmarksRef.current) {
-        return;
-      }
+  const applyBookmarksImmediate = useCallback(
+    (next: VaultBookmarks) => {
       bookmarksRef.current = next;
       setBookmarks(next);
       core.bookmarksPersister.schedule(next);
     },
     [core.bookmarksPersister],
+  );
+
+  const updateBookmarks = useCallback(
+    (updater: (prev: VaultBookmarks) => VaultBookmarks, label = "Bookmarks") => {
+      if (!vaultRef.current) {
+        return;
+      }
+      const prev = bookmarksRef.current;
+      const next = updater(prev);
+      if (next === prev) {
+        return;
+      }
+      applyBookmarksImmediate(next);
+      core.undoManager.pushStep({
+        label,
+        scope: "vault",
+        undo: () => applyBookmarksImmediate(prev),
+        redo: () => applyBookmarksImmediate(next),
+      });
+    },
+    [applyBookmarksImmediate, core.undoManager],
   );
 
   const handleRequestAddBookmark = useCallback(
@@ -1926,7 +2367,10 @@ export default function App() {
       title?: string;
       parentGroupId: string | null;
     }) => {
-      updateBookmarks((prev) => addOrUpdateBookmark(prev, options));
+      updateBookmarks(
+        (prev) => addOrUpdateBookmark(prev, options),
+        `Bookmark "${baseNameFromRelativePath(options.relativePath)}"`,
+      );
       setBookmarkModalTarget(null);
     },
     [updateBookmarks],
@@ -1934,7 +2378,10 @@ export default function App() {
 
   const handleRemoveBookmark = useCallback(
     (relativePath: string) => {
-      updateBookmarks((prev) => removeBookmark(prev, relativePath));
+      updateBookmarks(
+        (prev) => removeBookmark(prev, relativePath),
+        `Remove bookmark "${baseNameFromRelativePath(relativePath)}"`,
+      );
     },
     [updateBookmarks],
   );
@@ -1944,43 +2391,58 @@ export default function App() {
       if (!vaultRef.current) {
         return null;
       }
-      const result = createBookmarkGroup(bookmarksRef.current, title, parentGroupId);
+      const prev = bookmarksRef.current;
+      const result = createBookmarkGroup(prev, title, parentGroupId);
       if (!result.groupId) {
         return null;
       }
-      bookmarksRef.current = result.bookmarks;
-      setBookmarks(result.bookmarks);
-      core.bookmarksPersister.schedule(result.bookmarks);
+      applyBookmarksImmediate(result.bookmarks);
+      core.undoManager.pushStep({
+        label: `Create bookmark folder "${title.trim() || "New Folder"}"`,
+        scope: "vault",
+        undo: () => applyBookmarksImmediate(prev),
+        redo: () => applyBookmarksImmediate(result.bookmarks),
+      });
       return result.groupId;
     },
-    [core.bookmarksPersister],
+    [applyBookmarksImmediate, core.undoManager],
   );
 
   const handleRenameBookmarkGroup = useCallback(
     (groupId: string, nextTitle: string) => {
-      updateBookmarks((prev) => renameBookmarkGroup(prev, groupId, nextTitle));
+      updateBookmarks(
+        (prev) => renameBookmarkGroup(prev, groupId, nextTitle),
+        `Rename bookmark folder to "${nextTitle.trim()}"`,
+      );
     },
     [updateBookmarks],
   );
 
   const handleDeleteBookmarkGroup = useCallback(
     (groupId: string) => {
-      updateBookmarks((prev) => deleteBookmarkGroup(prev, groupId));
+      updateBookmarks(
+        (prev) => deleteBookmarkGroup(prev, groupId),
+        "Delete bookmark folder",
+      );
     },
     [updateBookmarks],
   );
 
   const handleReorderBookmarkNode = useCallback(
     (nodeKey: string, direction: -1 | 1) => {
-      updateBookmarks((prev) => reorderBookmarkNode(prev, nodeKey, direction));
+      updateBookmarks(
+        (prev) => reorderBookmarkNode(prev, nodeKey, direction),
+        "Reorder bookmark",
+      );
     },
     [updateBookmarks],
   );
 
   const handleMoveBookmarkNode = useCallback(
     (nodeKey: string, targetGroupId: string | null) => {
-      updateBookmarks((prev) =>
-        moveBookmarkNodeToGroup(prev, nodeKey, targetGroupId),
+      updateBookmarks(
+        (prev) => moveBookmarkNodeToGroup(prev, nodeKey, targetGroupId),
+        "Move bookmark",
       );
     },
     [updateBookmarks],
@@ -2195,10 +2657,16 @@ export default function App() {
       commands: core.commandRegistry.list(),
       userKeybindings,
       shortcutConflicts: core.commandRegistry.findConflicts(),
+      navigationTarget: settingNavTarget,
       getEffectiveShortcut: (commandId) =>
         core.commandRegistry.getShortcut(commandId),
+      findConflictingCommands: (shortcut, excludeId) =>
+        core.commandRegistry.findConflictingCommands(shortcut, excludeId),
+      onSetCommandRoutingSuspended: (suspended) =>
+        core.commandRegistry.setSuspended(suspended),
       onUpdateVaultTheme: handleUpdateVaultTheme,
       onUpdateVaultSettings: handleUpdateVaultSettings,
+      onUpdateAppSettings: updateAppSettings,
       onToggleSidebar: handleToggleSidebar,
       onToggleRightPanel: handleToggleRightPanel,
       onSwapSidebars: handleSwapSidebars,
@@ -2446,6 +2914,8 @@ export default function App() {
         rightPanelOpen={appSettings.rightPanelOpen && rightDockViews.length > 0}
         zoomLevel={appSettings.zoomLevel}
         maximized={windowMaximized}
+        vaultBarShortcut={core.commandRegistry.getShortcut("vaultbar.open")}
+        onOpenVaultBar={() => setVaultBarOpen(true)}
         onMaximizedChange={setWindowMaximized}
         onToggleSidebar={handleToggleSidebar}
         onToggleRightPanel={handleToggleRightPanel}
@@ -2513,6 +2983,40 @@ export default function App() {
         onRemove={handleRemoveBookmark}
         onClose={() => setBookmarkModalTarget(null)}
       />
+
+      <VaultBarModal
+        open={vaultBarOpen}
+        vault={vault}
+        index={spotlightIndex}
+        commands={core.commandRegistry.list()}
+        undoLabel={undoSnapshot.undoLabel}
+        redoLabel={undoSnapshot.redoLabel}
+        getEffectiveShortcut={(commandId) =>
+          core.commandRegistry.getShortcut(commandId)
+        }
+        onOpenFile={(path, options) => {
+          void handleOpenFile(path, options);
+        }}
+        onRevealFolder={handleRevealFolder}
+        onExecuteCommand={(commandId) => {
+          core.commandRegistry.execute(commandId);
+        }}
+        onNavigateToSetting={navigateToSetting}
+        onClose={() => setVaultBarOpen(false)}
+      />
+
+      {undoSnapshot.lastNotification && (
+        <div
+          key={undoSnapshot.lastNotification.id}
+          className={`undo-toast${
+            undoSnapshot.lastNotification.kind === "error" ? " is-error" : ""
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          {undoSnapshot.lastNotification.message}
+        </div>
+      )}
     </div>
   );
 }

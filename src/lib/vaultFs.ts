@@ -3,14 +3,15 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   CssSnippet,
-  KeybindingsMap,
   NoteFileContent,
+  TrashedEntryInfo,
   TreeNode,
   VaultBookmarks,
   VaultFsChangeBatch,
   VaultInfo,
   VaultLayout,
   VaultSettings,
+  VaultSpotlightIndex,
   VaultTheme,
   WriteNoteResult,
 } from "../types/vault";
@@ -87,8 +88,12 @@ export const vaultFs = {
     return invoke<string>("move_entry", { sourceRelPath, targetDirRelPath });
   },
 
-  trashEntry(relPath: string): Promise<void> {
-    return invoke<void>("trash_entry", { relPath });
+  trashEntry(relPath: string): Promise<TrashedEntryInfo> {
+    return invoke<TrashedEntryInfo>("trash_entry", { relPath });
+  },
+
+  restoreTrashedEntry(relPath: string, deletedAtSec: number): Promise<string> {
+    return invoke<string>("restore_trashed_entry", { relPath, deletedAtSec });
   },
 
   deleteEntryPermanently(relPath: string): Promise<void> {
@@ -99,8 +104,8 @@ export const vaultFs = {
     return invoke<string>("duplicate_note", { relPath });
   },
 
-  mergeNotes(sourceRelPath: string, targetRelPath: string): Promise<void> {
-    return invoke<void>("merge_notes", { sourceRelPath, targetRelPath });
+  mergeNotes(sourceRelPath: string, targetRelPath: string): Promise<TrashedEntryInfo> {
+    return invoke<TrashedEntryInfo>("merge_notes", { sourceRelPath, targetRelPath });
   },
 
   revealInFileManager(relPath: string): Promise<void> {
@@ -131,14 +136,6 @@ export const vaultFs = {
     return invoke<void>("save_window_state");
   },
 
-  readKeybindings(): Promise<KeybindingsMap> {
-    return invoke<KeybindingsMap>("read_keybindings");
-  },
-
-  writeKeybindings(bindings: KeybindingsMap): Promise<KeybindingsMap> {
-    return invoke<KeybindingsMap>("write_keybindings", { bindings });
-  },
-
   readVaultTheme(): Promise<VaultTheme> {
     return invoke<VaultTheme>("read_vault_theme");
   },
@@ -165,6 +162,14 @@ export const vaultFs = {
 
   listCssSnippets(): Promise<CssSnippet[]> {
     return invoke<CssSnippet[]>("list_css_snippets");
+  },
+
+  scanVaultSpotlightIndex(): Promise<VaultSpotlightIndex> {
+    return invoke<VaultSpotlightIndex>("scan_vault_spotlight_index");
+  },
+
+  scanSpotlightFileTags(relativePath: string): Promise<string[]> {
+    return invoke<string[]>("scan_spotlight_file_tags", { relativePath });
   },
 
   async subscribeVaultFsChanged(

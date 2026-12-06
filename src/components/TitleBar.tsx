@@ -1,5 +1,6 @@
+import { formatShortcutTokens } from "../core/commandRegistry";
 import { DEFAULT_ZOOM, formatZoomPercent } from "../core/layoutSettings";
-import { modKeyLabel } from "../lib/platform";
+import { isMacOS, modKeyLabel } from "../lib/platform";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import {
   closeWindow,
@@ -9,6 +10,7 @@ import {
 } from "../lib/windowControls";
 import type { VaultInfo } from "../types/vault";
 import {
+  SearchIcon,
   SidebarLeftIcon,
   SidebarRightIcon,
   VaultIcon,
@@ -25,6 +27,8 @@ interface TitleBarProps {
   rightPanelOpen: boolean;
   zoomLevel: number;
   maximized: boolean;
+  vaultBarShortcut: string | null;
+  onOpenVaultBar: () => void;
   onMaximizedChange: (maximized: boolean) => void;
   onToggleSidebar: () => void;
   onToggleRightPanel: () => void;
@@ -38,12 +42,16 @@ export function TitleBar({
   rightPanelOpen,
   zoomLevel,
   maximized,
+  vaultBarShortcut,
+  onOpenVaultBar,
   onMaximizedChange,
   onToggleSidebar,
   onToggleRightPanel,
   onResetZoom,
 }: TitleBarProps) {
   const mod = modKeyLabel();
+  const isMac = isMacOS();
+  const vaultBarTokens = formatShortcutTokens(vaultBarShortcut, isMac);
 
   const titleLabel = vault
     ? activeFilePath
@@ -86,14 +94,21 @@ export function TitleBar({
         </div>
       </div>
 
-      <div
-        className="titlebar-drag-center"
-        data-tauri-drag-region
-        title={titleLabel}
-      >
-        <span className="titlebar-context-title" data-tauri-drag-region>
-          {titleLabel}
-        </span>
+      <div className="titlebar-drag-center" data-tauri-drag-region>
+        <button
+          type="button"
+          className="titlebar-vaultbar-trigger"
+          onClick={onOpenVaultBar}
+          title={
+            vaultBarTokens.length > 0
+              ? `Open Vaultbar (${vaultBarTokens.join("+")})`
+              : "Open Vaultbar"
+          }
+          aria-label="Open Vaultbar"
+        >
+          <SearchIcon className="titlebar-vaultbar-icon" />
+          <span className="titlebar-vaultbar-label">{titleLabel}</span>
+        </button>
       </div>
 
       <div className="titlebar-section titlebar-right">

@@ -24,6 +24,23 @@ export interface WriteNoteResult {
   conflict: boolean;
 }
 
+export interface TrashedEntryInfo {
+  relativePath: string;
+  deletedAtSec: number;
+}
+
+export interface SpotlightFileEntry {
+  relativePath: string;
+  name: string;
+  modifiedMs?: number;
+  tags: string[];
+}
+
+export interface VaultSpotlightIndex {
+  files: SpotlightFileEntry[];
+  folders: string[];
+}
+
 export interface VaultFsChangeBatch {
   treeChanged: boolean;
   modifiedFiles: string[];
@@ -78,6 +95,7 @@ export interface AppSettings {
   leftSidebarPanels: string[];
   rightSidebarPanels: string[];
   recentVaults: RecentVaultInfo[];
+  keybindings: KeybindingsMap;
 }
 
 export type ThemeMode = "dark" | "light" | "system";

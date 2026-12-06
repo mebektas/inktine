@@ -5,8 +5,10 @@ export interface CommandDescriptor {
   id: string;
   title: string;
   category: string;
-  /** Physical-key shortcut, e.g. `Mod+KeyS`, `Mod+Backslash`, `Alt+Enter`. */
+  /** Canonical shortcut string, e.g. `Mod+KeyS`, `Mod+Comma`, `Alt+Enter`. */
   defaultShortcut?: string;
+  /** Optional secondary default shortcut (e.g. `Mod+KeyY` for Redo). */
+  secondaryShortcuts?: string[];
   when?: () => boolean;
   execute: () => void | Promise<void>;
 }
@@ -38,15 +40,105 @@ export interface KeyEventLike {
   preventDefault(): void;
 }
 
+export type CapturedShortcutResult =
+  | { kind: "cancel" }
+  | { kind: "modifiers"; tokens: string[] }
+  | { kind: "invalid"; message: string }
+  | { kind: "captured"; canonical: string; resolved: ResolvedShortcut };
+
 /** User keybinding value that removes a command's shortcut. */
 export const UNBOUND_SHORTCUT = "none";
 
+const MODIFIER_CODES = new Set([
+  "ControlLeft",
+  "ControlRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "AltLeft",
+  "AltRight",
+  "MetaLeft",
+  "MetaRight",
+]);
+
+const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph"]);
+
+const PUNCTUATION_CODE_TO_CHAR: Record<string, string> = {
+  comma: ",",
+  period: ".",
+  slash: "/",
+  backslash: "\\",
+  bracketleft: "[",
+  bracketright: "]",
+  semicolon: ";",
+  quote: "'",
+  backquote: "`",
+  equal: "=",
+};
+
+const PUNCTUATION_CODE_TO_SHIFTED: Record<string, string> = {
+  comma: "<",
+  period: ">",
+  slash: "?",
+  backslash: "|",
+  bracketleft: "{",
+  bracketright: "}",
+  semicolon: ":",
+  quote: "\"",
+  backquote: "~",
+  equal: "+",
+};
+
+const CHAR_TO_CANONICAL_CODE: Record<string, string> = {
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  "\\": "Backslash",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  "+": "Plus",
+  "-": "Minus",
+  "=": "Equal",
+};
+
+const DISPLAY_CODE_LABELS: Record<string, string> = {
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Backslash: "\\",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Semicolon: ";",
+  Quote: "'",
+  Backquote: "`",
+  Plus: "+",
+  Minus: "-",
+  Equal: "=",
+  Space: "Space",
+  Enter: "Enter",
+  Escape: "Esc",
+  Backspace: "Backspace",
+  Delete: "Del",
+  Tab: "Tab",
+  ArrowLeft: "\u2190",
+  ArrowRight: "\u2192",
+  ArrowUp: "\u2191",
+  ArrowDown: "\u2193",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  Home: "Home",
+  End: "End",
+};
+
+function isFunctionKeyCode(code: string): boolean {
+  return /^F([1-9]|1[0-2])$/i.test(code);
+}
+
 function normalizeCode(token: string): string | null {
-  if (token === "+") {
-    return "Plus";
-  }
-  if (token === "-") {
-    return "Minus";
+  if (token in CHAR_TO_CANONICAL_CODE) {
+    return CHAR_TO_CANONICAL_CODE[token];
   }
   if (/^[a-z]$/i.test(token)) {
     return `Key${token.toUpperCase()}`;
@@ -62,6 +154,10 @@ function normalizeCode(token: string): string | null {
   if (digitMatch) {
     return `Digit${digitMatch[1]}`;
   }
+  const fnMatch = /^f([1-9]|1[0-2])$/i.exec(token);
+  if (fnMatch) {
+    return `F${fnMatch[1]}`;
+  }
   if (/^[a-z][a-z0-9]*$/i.test(token)) {
     return token[0].toUpperCase() + token.slice(1);
   }
@@ -74,7 +170,13 @@ export function parseShortcut(input: string, isMac: boolean): ResolvedShortcut |
     .map((token) => token.trim())
     .filter((token) => token.length > 0);
 
-  const result: ResolvedShortcut = { code: "", ctrl: false, meta: false, alt: false, shift: false };
+  const result: ResolvedShortcut = {
+    code: "",
+    ctrl: false,
+    meta: false,
+    alt: false,
+    shift: false,
+  };
   for (const token of tokens) {
     switch (token.toLowerCase()) {
       case "mod":
@@ -119,6 +221,165 @@ export function formatShortcut(shortcut: ResolvedShortcut): string {
   return parts.join("+");
 }
 
+function toCanonicalShortcut(shortcut: ResolvedShortcut, isMac: boolean): string {
+  const parts: string[] = [];
+  if (isMac) {
+    if (shortcut.meta) parts.push("Mod");
+    if (shortcut.ctrl) parts.push("Ctrl");
+  } else {
+    if (shortcut.ctrl) parts.push("Mod");
+    if (shortcut.meta) parts.push("Meta");
+  }
+  if (shortcut.alt) parts.push("Alt");
+  if (shortcut.shift) parts.push("Shift");
+  parts.push(shortcut.code);
+  return parts.join("+");
+}
+
+function formatCodeDisplayLabel(code: string): string {
+  if (code in DISPLAY_CODE_LABELS) {
+    return DISPLAY_CODE_LABELS[code];
+  }
+  const keyMatch = /^Key([A-Z])$/.exec(code);
+  if (keyMatch) {
+    return keyMatch[1];
+  }
+  const digitMatch = /^Digit([0-9])$/.exec(code);
+  if (digitMatch) {
+    return digitMatch[1];
+  }
+  return code;
+}
+
+/**
+ * Format a shortcut string into human-readable key badge labels, e.g.
+ * `"Mod+Comma"` -> `["Ctrl", ","]` (or `["⌘", ","]` on macOS).
+ */
+export function formatShortcutTokens(
+  shortcut: string | null | undefined,
+  isMac: boolean = isMacOS(),
+): string[] {
+  if (!shortcut) {
+    return [];
+  }
+  const resolved = parseShortcut(shortcut, isMac);
+  if (!resolved) {
+    return [];
+  }
+  const tokens: string[] = [];
+  if (isMac) {
+    if (resolved.ctrl) tokens.push("Ctrl");
+    if (resolved.alt) tokens.push("Option");
+    if (resolved.shift) tokens.push("Shift");
+    if (resolved.meta) tokens.push("\u2318");
+  } else {
+    if (resolved.ctrl) tokens.push("Ctrl");
+    if (resolved.meta) tokens.push("Super");
+    if (resolved.alt) tokens.push("Alt");
+    if (resolved.shift) tokens.push("Shift");
+  }
+  tokens.push(formatCodeDisplayLabel(resolved.code));
+  return tokens;
+}
+
+/**
+ * Validate whether a captured shortcut is safe to bind globally without breaking
+ * normal text input in the editor. Unmodified single keys are rejected unless `F1`-`F12`.
+ */
+export function validateCapturedShortcut(shortcut: ResolvedShortcut): string | null {
+  const hasPrimaryModifier = shortcut.ctrl || shortcut.meta || shortcut.alt;
+  if (!hasPrimaryModifier && !isFunctionKeyCode(shortcut.code)) {
+    return "Shortcuts must include Ctrl, Alt, or Meta (only F1 to F12 can be bound without modifiers).";
+  }
+  return null;
+}
+
+function resolveCanonicalCodeFromEvent(event: KeyEventLike): string | null {
+  const key = event.key ?? "";
+  if (key.length === 1) {
+    if (/^[a-z]$/i.test(key)) {
+      return `Key${key.toUpperCase()}`;
+    }
+    if (/^[0-9]$/.test(key)) {
+      return `Digit${key}`;
+    }
+    if (key in CHAR_TO_CANONICAL_CODE) {
+      return CHAR_TO_CANONICAL_CODE[key];
+    }
+  }
+  if (event.code === "NumpadAdd") {
+    return "Plus";
+  }
+  if (event.code === "NumpadSubtract") {
+    return "Minus";
+  }
+  if (event.code === "NumpadEnter") {
+    return "Enter";
+  }
+  const numpadDigit = /^Numpad([0-9])$/.exec(event.code);
+  if (numpadDigit) {
+    return `Digit${numpadDigit[1]}`;
+  }
+  return normalizeCode(event.code);
+}
+
+/**
+ * Process a keydown event during interactive hotkey recording.
+ * Returns live modifier chips while modifiers are held, cancels on Escape,
+ * rejects unsafe unmodified keys, or returns the locked canonical shortcut.
+ */
+export function captureShortcutFromKeyEvent(
+  event: KeyEventLike,
+  isMac: boolean = isMacOS(),
+): CapturedShortcutResult {
+  if (
+    event.code === "Escape" ||
+    (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey)
+  ) {
+    return { kind: "cancel" };
+  }
+
+  if (MODIFIER_CODES.has(event.code) || (event.key && MODIFIER_KEYS.has(event.key))) {
+    const tokens: string[] = [];
+    if (isMac) {
+      if (event.ctrlKey) tokens.push("Ctrl");
+      if (event.altKey) tokens.push("Option");
+      if (event.shiftKey) tokens.push("Shift");
+      if (event.metaKey) tokens.push("\u2318");
+    } else {
+      if (event.ctrlKey) tokens.push("Ctrl");
+      if (event.metaKey) tokens.push("Super");
+      if (event.altKey) tokens.push("Alt");
+      if (event.shiftKey) tokens.push("Shift");
+    }
+    return { kind: "modifiers", tokens };
+  }
+
+  const code = resolveCanonicalCodeFromEvent(event);
+  if (!code) {
+    return { kind: "invalid", message: "Unsupported key for shortcut binding." };
+  }
+
+  const resolved: ResolvedShortcut = {
+    code,
+    ctrl: event.ctrlKey,
+    meta: event.metaKey,
+    alt: event.altKey,
+    shift: event.shiftKey,
+  };
+
+  const validationError = validateCapturedShortcut(resolved);
+  if (validationError) {
+    return { kind: "invalid", message: validationError };
+  }
+
+  return {
+    kind: "captured",
+    canonical: toCanonicalShortcut(resolved, isMac),
+    resolved,
+  };
+}
+
 function matchesEvent(shortcut: ResolvedShortcut, event: KeyEventLike): boolean {
   if (
     event.ctrlKey !== shortcut.ctrl ||
@@ -131,8 +392,7 @@ function matchesEvent(shortcut: ResolvedShortcut, event: KeyEventLike): boolean 
   const targetCode = shortcut.code.toLowerCase();
   const eventCode = event.code.toLowerCase();
 
-  // Layout-aware matching for `+`, `-`, and `0` so Turkish Q, US, European,
-  // and Numpad layouts all trigger zoom shortcuts predictably.
+  // Global layout-aware matching for `+`, `-`, `0`, and `Enter` across layouts and numpads.
   if (targetCode === "plus") {
     if (event.key === "+") {
       return true;
@@ -160,10 +420,56 @@ function matchesEvent(shortcut: ResolvedShortcut, event: KeyEventLike): boolean 
     );
   }
 
+  if (targetCode === "enter") {
+    return (
+      event.shiftKey === shortcut.shift &&
+      (eventCode === "enter" || eventCode === "numpadenter")
+    );
+  }
+
+  // Global punctuation matching: when the OS reports an ASCII printable `event.key`,
+  // match the produced character so relocated punctuation (e.g. `,` on physical `Backslash`)
+  // never steals another shortcut like `Mod+Backslash`. Fall back to `event.code` only
+  // when `event.key` is absent or non-ASCII (e.g. Cyrillic/Greek/Arabic layouts).
+  const punctuationChar = PUNCTUATION_CODE_TO_CHAR[targetCode];
+  if (punctuationChar !== undefined) {
+    const hasAsciiPrintableKey =
+      event.key !== undefined &&
+      event.key.length === 1 &&
+      event.key.charCodeAt(0) >= 0x20 &&
+      event.key.charCodeAt(0) <= 0x7e;
+
+    if (hasAsciiPrintableKey) {
+      if (shortcut.shift) {
+        if (!event.shiftKey) {
+          return false;
+        }
+        const shiftedChar = PUNCTUATION_CODE_TO_SHIFTED[targetCode];
+        return event.key === shiftedChar || event.key === punctuationChar;
+      }
+      return event.key === punctuationChar && !event.shiftKey;
+    }
+
+    return eventCode === targetCode && event.shiftKey === shortcut.shift;
+  }
+
+  // Global Latin letter matching: prefer produced ASCII letter on QWERTY/QWERTZ/AZERTY,
+  // and fall back to physical `event.code` on non-Latin layouts (Cyrillic, Greek, etc.).
+  const letterMatch = /^key([a-z])$/.exec(targetCode);
+  if (letterMatch) {
+    if (event.shiftKey !== shortcut.shift) {
+      return false;
+    }
+    if (event.key && /^[a-z]$/i.test(event.key)) {
+      return event.key.toLowerCase() === letterMatch[1];
+    }
+    return eventCode === targetCode;
+  }
+
   return eventCode === targetCode && event.shiftKey === shortcut.shift;
 }
 
-export function isEditableTarget(target: unknown): boolean {
+function isEditableTarget(target: unknown): boolean {
   if (typeof target !== "object" || target === null) {
     return false;
   }
@@ -179,9 +485,18 @@ export class CommandRegistry {
   private readonly commands = new Map<string, CommandDescriptor>();
   private userBindings: KeybindingsMap = {};
   private readonly isMac: boolean;
+  private suspended = false;
 
   constructor(isMac: boolean = isMacOS()) {
     this.isMac = isMac;
+  }
+
+  setSuspended(suspended: boolean): void {
+    this.suspended = suspended;
+  }
+
+  isSuspended(): boolean {
+    return this.suspended;
   }
 
   register(command: CommandDescriptor): () => void {
@@ -210,7 +525,7 @@ export class CommandRegistry {
     this.userBindings = { ...bindings };
   }
 
-  /** Effective shortcut string: user override (if valid) or the command default. */
+  /** Effective primary shortcut string: user override (if valid) or the command default. */
   getShortcut(id: string): string | null {
     const command = this.commands.get(id);
     if (!command) {
@@ -231,6 +546,51 @@ export class CommandRegistry {
   getResolvedShortcut(id: string): ResolvedShortcut | null {
     const shortcut = this.getShortcut(id);
     return shortcut ? parseShortcut(shortcut, this.isMac) : null;
+  }
+
+  private getAllResolvedShortcuts(id: string): ResolvedShortcut[] {
+    const command = this.commands.get(id);
+    if (!command) {
+      return [];
+    }
+    const resolved: ResolvedShortcut[] = [];
+    const primary = this.getResolvedShortcut(id);
+    if (primary) {
+      resolved.push(primary);
+    }
+    // Secondary defaults apply only when the user has not explicitly overridden/unbound the command.
+    if (this.userBindings[id] === undefined && command.secondaryShortcuts) {
+      for (const secondary of command.secondaryShortcuts) {
+        const parsed = parseShortcut(secondary, this.isMac);
+        if (parsed) {
+          resolved.push(parsed);
+        }
+      }
+    }
+    return resolved;
+  }
+
+  findConflictingCommands(
+    candidateShortcut: string,
+    excludeCommandId: string,
+  ): CommandDescriptor[] {
+    const candidate = parseShortcut(candidateShortcut, this.isMac);
+    if (!candidate) {
+      return [];
+    }
+    const targetKey = formatShortcut(candidate).toLowerCase();
+    const conflicts: CommandDescriptor[] = [];
+
+    for (const command of this.commands.values()) {
+      if (command.id === excludeCommandId) {
+        continue;
+      }
+      const existing = this.getResolvedShortcut(command.id);
+      if (existing && formatShortcut(existing).toLowerCase() === targetKey) {
+        conflicts.push(command);
+      }
+    }
+    return conflicts;
   }
 
   findConflicts(): ShortcutConflict[] {
@@ -264,18 +624,20 @@ export class CommandRegistry {
 
   /**
    * Route a keydown to the first matching command (registration order).
+   * Frozen while `setSuspended(true)` is active (e.g. during hotkey recording).
    * Inside editable fields only shortcuts with Ctrl/Meta/Alt fire, so plain typing is never hijacked.
    */
   handleKeyDown(event: KeyEventLike): boolean {
-    if (event.isComposing) {
+    if (this.suspended || event.isComposing) {
       return false;
     }
     const editable = isEditableTarget(event.target);
 
     for (const command of this.commands.values()) {
-      const shortcut = this.getResolvedShortcut(command.id);
-      if (!shortcut || !matchesEvent(shortcut, event)) continue;
-      if (editable && !(shortcut.ctrl || shortcut.meta || shortcut.alt)) continue;
+      const shortcuts = this.getAllResolvedShortcuts(command.id);
+      const matched = shortcuts.find((shortcut) => matchesEvent(shortcut, event));
+      if (!matched) continue;
+      if (editable && !(matched.ctrl || matched.meta || matched.alt)) continue;
       if (command.when && !command.when()) continue;
 
       event.preventDefault();

@@ -23,6 +23,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       leftSidebarPanels: ["explorer", "bookmarks"],
       rightSidebarPanels: ["inspector"],
       recentVaults: [],
+      keybindings: {},
     }),
     closeVault: vi.fn().mockResolvedValue(undefined),
     listVaultTree: vi.fn().mockResolvedValue([]),
@@ -55,10 +56,17 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       const name = source.split("/").pop() ?? source;
       return Promise.resolve(targetDir ? `${targetDir}/${name}` : name);
     }),
-    trashEntry: vi.fn().mockResolvedValue(undefined),
+    trashEntry: vi.fn().mockImplementation((relPath: string) =>
+      Promise.resolve({ relativePath: relPath, deletedAtSec: 1700000000 }),
+    ),
+    restoreTrashedEntry: vi.fn().mockImplementation((relPath: string) =>
+      Promise.resolve(relPath),
+    ),
     deleteEntryPermanently: vi.fn().mockResolvedValue(undefined),
     duplicateNote: vi.fn().mockResolvedValue("new 1.md"),
-    mergeNotes: vi.fn().mockResolvedValue(undefined),
+    mergeNotes: vi.fn().mockImplementation((sourceRelPath: string) =>
+      Promise.resolve({ relativePath: sourceRelPath, deletedAtSec: 1700000000 }),
+    ),
     revealInFileManager: vi.fn().mockResolvedValue(undefined),
     readVaultSettings: vi.fn().mockResolvedValue({
       defaultNoteExtension: "md",
@@ -77,12 +85,11 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       leftSidebarPanels: ["explorer", "bookmarks"],
       rightSidebarPanels: ["inspector"],
       recentVaults: [],
+      keybindings: {},
     }),
     writeAppSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
     setWindowZoom: vi.fn().mockImplementation((z) => Promise.resolve(z)),
     saveWindowState: vi.fn().mockResolvedValue(undefined),
-    readKeybindings: vi.fn().mockResolvedValue({}),
-    writeKeybindings: vi.fn().mockImplementation((b) => Promise.resolve(b)),
     readVaultTheme: vi.fn().mockResolvedValue({
       mode: "dark",
       useCustomAccent: false,
@@ -100,6 +107,8 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
     loadBookmarks: vi.fn().mockResolvedValue({ version: 1, items: [] }),
     saveBookmarks: vi.fn().mockImplementation((b) => Promise.resolve(b)),
     listCssSnippets: vi.fn().mockResolvedValue([]),
+    scanVaultSpotlightIndex: vi.fn().mockResolvedValue({ files: [], folders: [] }),
+    scanSpotlightFileTags: vi.fn().mockResolvedValue([]),
     subscribeVaultFsChanged: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };

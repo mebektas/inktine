@@ -96,7 +96,16 @@ pub fn save_app_settings_to(path: &Path, settings: &AppSettings) -> Result<AppSe
 }
 
 pub fn load_app_settings(app: &AppHandle) -> Result<AppSettings, String> {
-    load_app_settings_from(&app_config_file(app, APP_SETTINGS_FILE)?)
+    let mut settings = load_app_settings_from(&app_config_file(app, APP_SETTINGS_FILE)?)?;
+    // Backward-compatible migration: if `settings.json` has no keybindings yet,
+    // inherit any legacy overrides from `keybindings.json`.
+    if settings.keybindings.is_empty()
+        && let Ok(legacy) = load_keybindings(app)
+        && !legacy.is_empty()
+    {
+        settings.keybindings = legacy;
+    }
+    Ok(settings)
 }
 
 pub fn save_app_settings(app: &AppHandle, settings: &AppSettings) -> Result<AppSettings, String> {
@@ -107,6 +116,7 @@ pub fn load_keybindings_from(path: &Path) -> Result<KeybindingsMap, String> {
     Ok(sanitize_keybindings(read_config_json::<KeybindingsMap>(path)?))
 }
 
+#[cfg(test)]
 pub fn save_keybindings_to(path: &Path, bindings: &KeybindingsMap) -> Result<KeybindingsMap, String> {
     let sanitized = sanitize_keybindings(bindings.clone());
     write_config_json(path, &sanitized)?;
@@ -115,10 +125,6 @@ pub fn save_keybindings_to(path: &Path, bindings: &KeybindingsMap) -> Result<Key
 
 pub fn load_keybindings(app: &AppHandle) -> Result<KeybindingsMap, String> {
     load_keybindings_from(&app_config_file(app, KEYBINDINGS_FILE)?)
-}
-
-pub fn save_keybindings(app: &AppHandle, bindings: &KeybindingsMap) -> Result<KeybindingsMap, String> {
-    save_keybindings_to(&app_config_file(app, KEYBINDINGS_FILE)?, bindings)
 }
 
 pub fn load_vault_settings(vault_root: &Path) -> Result<VaultSettings, String> {

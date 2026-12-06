@@ -44,11 +44,25 @@ export function EditorPane({
   onCloseExternallyDeleted,
 }: EditorPaneProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const nativeUndoDepthRef = useRef(0);
+  const nativeRedoDepthRef = useRef(0);
   const [menuState, setMenuState] = useState<EditorContextMenuState | null>(null);
+
+  const syncNativeHistoryAttrs = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) {
+      return;
+    }
+    el.dataset.nativeUndoDepth = String(nativeUndoDepthRef.current);
+    el.dataset.nativeRedoDepth = String(nativeRedoDepthRef.current);
+  }, []);
 
   useEffect(() => {
     setMenuState(null);
-  }, [doc.relativePath]);
+    nativeUndoDepthRef.current = 0;
+    nativeRedoDepthRef.current = 0;
+    syncNativeHistoryAttrs();
+  }, [doc.relativePath, syncNativeHistoryAttrs]);
 
   const closeMenu = useCallback(() => setMenuState(null), []);
 
@@ -263,9 +277,26 @@ export function EditorPane({
         ref={textareaRef}
         key={doc.relativePath}
         className="editor-textarea"
+        data-native-undo-depth="0"
+        data-native-redo-depth="0"
         value={doc.content}
         disabled={doc.loadFailed}
-        onChange={(e) => onChangeContent(doc.relativePath, e.target.value)}
+        onChange={(e) => {
+          const nativeEvt = e.nativeEvent as InputEvent | Event;
+          const inputType = "inputType" in nativeEvt ? nativeEvt.inputType : "";
+          if (inputType === "historyUndo") {
+            nativeUndoDepthRef.current = Math.max(0, nativeUndoDepthRef.current - 1);
+            nativeRedoDepthRef.current += 1;
+          } else if (inputType === "historyRedo") {
+            nativeRedoDepthRef.current = Math.max(0, nativeRedoDepthRef.current - 1);
+            nativeUndoDepthRef.current += 1;
+          } else {
+            nativeUndoDepthRef.current += 1;
+            nativeRedoDepthRef.current = 0;
+          }
+          syncNativeHistoryAttrs();
+          onChangeContent(doc.relativePath, e.target.value);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();

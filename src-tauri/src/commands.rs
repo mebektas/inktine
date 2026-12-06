@@ -15,14 +15,16 @@ use crate::security::{
     sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
-    load_app_settings, load_keybindings, load_vault_bookmarks, load_vault_layout,
-    load_vault_settings, load_vault_theme, prune_vault_bookmarks, remap_vault_bookmarks,
-    save_app_settings, save_keybindings, save_vault_bookmarks, save_vault_layout,
-    save_vault_settings, save_vault_theme,
+    load_app_settings, load_vault_bookmarks, load_vault_layout, load_vault_settings,
+    load_vault_theme, prune_vault_bookmarks, remap_vault_bookmarks, save_app_settings,
+    save_vault_bookmarks, save_vault_layout, save_vault_settings, save_vault_theme,
+};
+use crate::spotlight::{
+    scan_spotlight_file_tags_in_vault, scan_vault_spotlight_index_in_vault, VaultSpotlightIndex,
 };
 use crate::state::{
-    recent_vault_id, sanitize_zoom, AppSettings, AppState, CssSnippet, KeybindingsMap, NodeKind,
-    NoteFileContent, SortOrder, TreeNode, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings,
+    recent_vault_id, sanitize_zoom, AppSettings, AppState, CssSnippet, NodeKind, NoteFileContent,
+    SortOrder, TrashedEntryInfo, TreeNode, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings,
     VaultTheme, WriteNoteResult,
 };
 use crate::watcher::{is_excluded_folder_segment, SelfWriteRegistry, VaultWatcherHandle};
@@ -574,21 +576,6 @@ pub fn save_window_state(
 }
 
 #[tauri::command]
-pub fn read_keybindings(app: AppHandle) -> Result<KeybindingsMap, String> {
-    Ok(load_keybindings(&app).unwrap_or_default())
-}
-
-#[tauri::command]
-pub fn write_keybindings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    bindings: KeybindingsMap,
-) -> Result<KeybindingsMap, String> {
-    let _io = state.lock_settings_io()?;
-    save_keybindings(&app, &bindings)
-}
-
-#[tauri::command]
 pub fn read_vault_theme(state: State<'_, AppState>) -> Result<VaultTheme, String> {
     let vault_root = require_vault_root(&state)?;
     load_vault_theme(&vault_root)
@@ -1123,16 +1110,153 @@ where
     trash_fn(&target)
 }
 
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
 fn os_trash_delete(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|err| format!("Could not move item to system trash: {err}"))
 }
 
+#[cfg(any(
+    target_os = "windows",
+    all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    )
+))]
+fn os_trash_restore(expected_original_path: &Path, deleted_at_sec: i64) -> Result<(), String> {
+    let items = trash::os_limited::list()
+        .map_err(|err| format!("Could not list system trash entries: {err}"))?;
+    let best = items
+        .into_iter()
+        .filter(|item| item.original_path() == expected_original_path)
+        .min_by_key(|item| (item.time_deleted - deleted_at_sec).abs())
+        .ok_or_else(|| String::from("Trashed item could not be found in system trash"))?;
+    trash::os_limited::restore_all([best])
+        .map_err(|err| format!("Could not restore item from system trash: {err}"))
+}
+
+#[cfg(not(any(
+    target_os = "windows",
+    all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    )
+)))]
+fn os_trash_restore(_expected_original_path: &Path, _deleted_at_sec: i64) -> Result<(), String> {
+    Err(String::from(
+        "Restoring items from system trash is not supported on this platform",
+    ))
+}
+
+fn record_restored_self_writes(
+    vault_root: &Path,
+    target: &Path,
+    self_writes: Option<&SelfWriteRegistry>,
+    depth: usize,
+) {
+    let Some(registry) = self_writes else {
+        return;
+    };
+    if depth > MAX_TREE_DEPTH {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(target) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_file() {
+        if let Ok(bytes) = read_bounded_bytes(target, MAX_NOTE_BYTES) {
+            registry.record(target.to_path_buf(), sha256_hex(&bytes));
+        }
+    } else if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(target)
+    {
+        for entry in entries.flatten() {
+            let child = entry.path();
+            if child.starts_with(vault_root) {
+                record_restored_self_writes(vault_root, &child, self_writes, depth + 1);
+            }
+        }
+    }
+}
+
+fn restore_trashed_entry_in_vault_with<F>(
+    vault_root: &Path,
+    rel_path: &str,
+    deleted_at_sec: i64,
+    self_writes: Option<&SelfWriteRegistry>,
+    restore_fn: F,
+) -> Result<String, String>
+where
+    F: FnOnce(&Path, i64) -> Result<(), String>,
+{
+    let segments = parse_safe_relative_components(rel_path)?;
+    let normalized = format_rel_path(&segments);
+    let target = resolve_new_path(vault_root, &normalized).map_err(|err| {
+        if err == "Target already exists" {
+            format!("Cannot restore \"{normalized}\": a file or folder already exists at that path")
+        } else {
+            err
+        }
+    })?;
+
+    restore_fn(&target, deleted_at_sec)?;
+
+    let restored_meta = fs::symlink_metadata(&target)
+        .map_err(|e| format!("Restored item could not be verified: {e}"))?;
+    if restored_meta.file_type().is_symlink() {
+        let _ = fs::remove_file(&target);
+        return Err(String::from("Refused to restore a symbolic link into the vault"));
+    }
+    let canonical = fs::canonicalize(&target)
+        .map_err(|e| format!("Failed to verify restored path: {e}"))?;
+    if !canonical.starts_with(vault_root) || canonical == vault_root {
+        return Err(String::from("Restored item escapes vault boundary"));
+    }
+
+    record_restored_self_writes(vault_root, &canonical, self_writes, 0);
+    Ok(normalized)
+}
+
 #[tauri::command]
-pub fn trash_entry(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
+pub fn trash_entry(state: State<'_, AppState>, rel_path: String) -> Result<TrashedEntryInfo, String> {
     let vault_root = require_vault_root(&state)?;
-    trash_entry_in_vault_with(&vault_root, &rel_path, os_trash_delete)?;
-    let _ = prune_vault_bookmarks(&vault_root, &rel_path, Some(&state.self_writes));
-    Ok(())
+    let normalized = format_rel_path(&parse_safe_relative_components(&rel_path)?);
+    let deleted_at_sec = unix_now_secs();
+    trash_entry_in_vault_with(&vault_root, &normalized, os_trash_delete)?;
+    let _ = prune_vault_bookmarks(&vault_root, &normalized, Some(&state.self_writes));
+    Ok(TrashedEntryInfo {
+        relative_path: normalized,
+        deleted_at_sec,
+    })
+}
+
+#[tauri::command]
+pub fn restore_trashed_entry(
+    state: State<'_, AppState>,
+    rel_path: String,
+    deleted_at_sec: i64,
+) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    restore_trashed_entry_in_vault_with(
+        &vault_root,
+        &rel_path,
+        deleted_at_sec,
+        Some(&state.self_writes),
+        os_trash_restore,
+    )
 }
 
 #[tauri::command]
@@ -1282,17 +1406,22 @@ pub fn merge_notes(
     state: State<'_, AppState>,
     source_rel_path: String,
     target_rel_path: String,
-) -> Result<(), String> {
+) -> Result<TrashedEntryInfo, String> {
     let vault_root = require_vault_root(&state)?;
+    let normalized_source = format_rel_path(&parse_safe_relative_components(&source_rel_path)?);
+    let deleted_at_sec = unix_now_secs();
     merge_notes_in_vault_with(
         &vault_root,
-        &source_rel_path,
+        &normalized_source,
         &target_rel_path,
         Some(&state.self_writes),
         os_trash_delete,
     )?;
-    let _ = prune_vault_bookmarks(&vault_root, &source_rel_path, Some(&state.self_writes));
-    Ok(())
+    let _ = prune_vault_bookmarks(&vault_root, &normalized_source, Some(&state.self_writes));
+    Ok(TrashedEntryInfo {
+        relative_path: normalized_source,
+        deleted_at_sec,
+    })
 }
 
 fn resolve_reveal_target(vault_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -1393,6 +1522,24 @@ pub fn save_bookmarks(
 ) -> Result<VaultBookmarks, String> {
     let vault_root = require_vault_root(&state)?;
     save_vault_bookmarks(&vault_root, &bookmarks, Some(&state.self_writes))
+}
+
+#[tauri::command]
+pub fn scan_vault_spotlight_index(
+    state: State<'_, AppState>,
+) -> Result<VaultSpotlightIndex, String> {
+    let vault_root = require_vault_root(&state)?;
+    let settings = load_vault_settings(&vault_root).unwrap_or_default();
+    Ok(scan_vault_spotlight_index_in_vault(&vault_root, &settings))
+}
+
+#[tauri::command]
+pub fn scan_spotlight_file_tags(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<Vec<String>, String> {
+    let vault_root = require_vault_root(&state)?;
+    scan_spotlight_file_tags_in_vault(&vault_root, &relative_path)
 }
 
 #[cfg(test)]
@@ -1950,6 +2097,60 @@ mod tests {
         let recreated = recreate_note_in_vault(&root, "draft.md", "restored", Some(&registry)).unwrap();
         assert!(!recreated.conflict);
         assert_eq!(fs::read_to_string(&note_path).unwrap(), "restored");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_trashed_entry_rejects_conflicts_and_records_self_write() {
+        let root = make_temp_dir("restore-trash");
+        fs::create_dir_all(root.join("notes")).unwrap();
+        let target = root.join("notes/hello.md");
+        let registry = SelfWriteRegistry::default();
+
+        // Successful restore writes back into vault and registers hash in SelfWriteRegistry
+        let restored = restore_trashed_entry_in_vault_with(
+            &root,
+            "notes/hello.md",
+            1700000000,
+            Some(&registry),
+            |dest, _| {
+                fs::write(dest, "recovered content").map_err(|e| e.to_string())
+            },
+        )
+        .unwrap();
+        assert_eq!(restored, "notes/hello.md");
+        assert!(registry.is_suppressed(&target, &sha256_hex(b"recovered content")));
+
+        // Conflict: if a file already exists at destination, refuse overwrite
+        let conflict = restore_trashed_entry_in_vault_with(
+            &root,
+            "notes/hello.md",
+            1700000000,
+            Some(&registry),
+            |dest, _| fs::write(dest, "should not overwrite").map_err(|e| e.to_string()),
+        );
+        assert!(conflict.is_err());
+        assert!(conflict.unwrap_err().contains("already exists"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "recovered content");
+
+        // Reject traversal and internal `.vaultn` paths
+        assert!(restore_trashed_entry_in_vault_with(
+            &root,
+            "../outside.md",
+            0,
+            Some(&registry),
+            |_, _| Ok(()),
+        )
+        .is_err());
+        assert!(restore_trashed_entry_in_vault_with(
+            &root,
+            ".vaultn/settings.json",
+            0,
+            Some(&registry),
+            |_, _| Ok(()),
+        )
+        .is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

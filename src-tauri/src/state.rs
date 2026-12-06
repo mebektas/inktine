@@ -123,6 +123,13 @@ pub struct WriteNoteResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedEntryInfo {
+    pub relative_path: String,
+    pub deleted_at_sec: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BookmarkItem {
     #[serde(rename_all = "camelCase")]
@@ -542,6 +549,8 @@ pub struct AppSettings {
     pub right_panel_width: u32,
     pub left_sidebar_panels: Vec<String>,
     pub right_sidebar_panels: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keybindings: KeybindingsMap,
 }
 
 fn default_left_sidebar_panels() -> Vec<String> {
@@ -601,6 +610,7 @@ impl Default for AppSettings {
             right_panel_width: DEFAULT_PANEL_WIDTH,
             left_sidebar_panels: default_left_sidebar_panels(),
             right_sidebar_panels: default_right_sidebar_panels(),
+            keybindings: KeybindingsMap::new(),
         }
     }
 }
@@ -640,6 +650,7 @@ impl AppSettings {
         }
         self.recent_vault_paths = clean_paths;
         self.recent_vaults.clear();
+        self.keybindings = sanitize_keybindings(std::mem::take(&mut self.keybindings));
         self
     }
 
@@ -1164,6 +1175,18 @@ mod tests {
         assert!(parsed.sidebar_open);
         assert!(!parsed.right_panel_open);
         assert_eq!(parsed.left_sidebar_width, DEFAULT_PANEL_WIDTH);
+        assert!(parsed.keybindings.is_empty());
+
+        let with_bindings = serde_json::from_str::<AppSettings>(
+            r#"{ "zoomLevel": 1.0, "keybindings": { "vaultbar.open": "Alt+Enter", "bad\u0007": "Mod+KeyK" } }"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(with_bindings.keybindings.len(), 1);
+        assert_eq!(
+            with_bindings.keybindings.get("vaultbar.open").map(String::as_str),
+            Some("Alt+Enter")
+        );
     }
 
     #[test]
@@ -1350,12 +1373,12 @@ mod tests {
     fn app_settings_recent_vaults_hide_paths_and_cap_list() {
         let mut settings = AppSettings::default();
         for i in 0..(MAX_RECENT_VAULTS + 4) {
-            settings.record_recent_vault(format!("/home/user/projects/vault-{i}"));
+            settings.record_recent_vault(format!("/workspace/projects/vault-{i}"));
         }
         assert_eq!(settings.recent_vault_paths.len(), MAX_RECENT_VAULTS);
         assert_eq!(
             settings.recent_vault_paths[0],
-            format!("/home/user/projects/vault-{}", MAX_RECENT_VAULTS + 3)
+            format!("/workspace/projects/vault-{}", MAX_RECENT_VAULTS + 3)
         );
 
         let frontend = settings.clone().for_frontend();
@@ -1365,7 +1388,7 @@ mod tests {
         assert_eq!(frontend.recent_vaults[0].parent_hint, "projects");
 
         let json = serde_json::to_string(&frontend).unwrap();
-        assert!(!json.contains("/home/user"));
+        assert!(!json.contains("/workspace"));
         assert!(!json.contains("recentVaultPaths"));
 
         let first_id = frontend.recent_vaults[0].id.clone();
