@@ -6,6 +6,7 @@ import {
   listBookmarkGroups,
 } from "../core/bookmarks";
 import { baseNameFromRelativePath } from "../lib/relativePath";
+import { useEscapeKey } from "../lib/useEscapeKey";
 import type { NodeKind, VaultBookmarks } from "../types/vault";
 import { CloseIcon, FileIcon, FolderIcon, NewFolderIcon } from "./Icons";
 
@@ -76,25 +77,15 @@ export function BookmarkModal({
     });
   }, [creatingFolder]);
 
-  useEffect(() => {
-    if (!target) {
-      return;
+  useEscapeKey(Boolean(target), () => {
+    if (creatingFolder) {
+      setCreatingFolder(false);
+      setNewFolderName("");
+      setFolderError(null);
+    } else {
+      onClose();
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (creatingFolder) {
-          setCreatingFolder(false);
-          setNewFolderName("");
-          setFolderError(null);
-        } else {
-          onClose();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [creatingFolder, onClose, target]);
+  });
 
   if (!target) {
     return null;

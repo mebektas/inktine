@@ -148,11 +148,13 @@ export class UnifiedUndoManager {
     this.pushStep(step);
   }
 
-  async undo(): Promise<boolean> {
-    if (this.busy || this.undoStack.length === 0) {
+  private async runStep(kind: "undo" | "redo"): Promise<boolean> {
+    const source = kind === "undo" ? this.undoStack : this.redoStack;
+    const target = kind === "undo" ? this.redoStack : this.undoStack;
+    if (this.busy || source.length === 0) {
       return false;
     }
-    const step = this.undoStack[this.undoStack.length - 1];
+    const step = source[source.length - 1];
     this.busy = true;
     this.publish();
 
@@ -160,13 +162,13 @@ export class UnifiedUndoManager {
       if (step.revealResourcePath && this.onRevealResource) {
         this.onRevealResource(step.revealResourcePath);
       }
-      await step.undo();
-      this.undoStack.pop();
-      this.redoStack.push(step);
+      await (kind === "undo" ? step.undo() : step.redo());
+      source.pop();
+      target.push(step);
       this.lastNotification = {
         id: this.notificationSeq++,
-        kind: "undo",
-        message: `Undone: ${step.label}`,
+        kind,
+        message: `${kind === "undo" ? "Undone" : "Redone"}: ${step.label}`,
       };
       return true;
     } catch (err) {
@@ -174,7 +176,7 @@ export class UnifiedUndoManager {
       this.lastNotification = {
         id: this.notificationSeq++,
         kind: "error",
-        message: `Could not undo "${step.label}": ${reason}`,
+        message: `Could not ${kind} "${step.label}": ${reason}`,
       };
       return false;
     } finally {
@@ -183,39 +185,12 @@ export class UnifiedUndoManager {
     }
   }
 
-  async redo(): Promise<boolean> {
-    if (this.busy || this.redoStack.length === 0) {
-      return false;
-    }
-    const step = this.redoStack[this.redoStack.length - 1];
-    this.busy = true;
-    this.publish();
+  async undo(): Promise<boolean> {
+    return this.runStep("undo");
+  }
 
-    try {
-      if (step.revealResourcePath && this.onRevealResource) {
-        this.onRevealResource(step.revealResourcePath);
-      }
-      await step.redo();
-      this.redoStack.pop();
-      this.undoStack.push(step);
-      this.lastNotification = {
-        id: this.notificationSeq++,
-        kind: "redo",
-        message: `Redone: ${step.label}`,
-      };
-      return true;
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      this.lastNotification = {
-        id: this.notificationSeq++,
-        kind: "error",
-        message: `Could not redo "${step.label}": ${reason}`,
-      };
-      return false;
-    } finally {
-      this.busy = false;
-      this.publish();
-    }
+  async redo(): Promise<boolean> {
+    return this.runStep("redo");
   }
 
   clearScope(scope: UndoScope): void {

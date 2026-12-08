@@ -10,9 +10,9 @@ use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::security::{
-    atomic_write_file, file_modified_ms, parse_safe_relative_components, read_bounded_bytes,
-    read_bounded_utf8, read_vault_css_snippets, resolve_existing_path, resolve_new_path,
-    sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
+    atomic_write_file, file_modified_ms, metadata_modified_ms, parse_safe_relative_components,
+    read_bounded_bytes, read_bounded_utf8, read_vault_css_snippets, resolve_existing_path,
+    resolve_new_path, sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
     load_app_settings, load_vault_bookmarks, load_vault_layout, load_vault_settings,
@@ -198,13 +198,6 @@ fn sort_tree_nodes(nodes: &mut [TreeNode], sort_order: SortOrder) {
     });
 }
 
-fn metadata_modified_ms(meta: &fs::Metadata) -> Option<u64> {
-    meta.modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
-}
-
 fn collect_tree(
     dir: &Path,
     prefix_segments: &[String],
@@ -293,9 +286,9 @@ fn collect_tree(
     Ok(nodes)
 }
 
-/// Read-only recursive pre-scan verifying depth bounds and absence of symlinks
-/// before any file or directory is deleted, preventing partial deletions on failure.
-fn validate_dir_for_removal(dir: &Path, depth: usize) -> Result<(), String> {
+/// Recursively walks `dir` verifying depth bounds and absence of symlinks.
+/// When `delete` is false, acts as a read-only pre-scan preventing partial deletions.
+fn walk_dir_for_removal(dir: &Path, depth: usize, delete: bool) -> Result<(), String> {
     if depth >= MAX_TREE_DEPTH {
         return Err(String::from("Directory nesting exceeds maximum allowed depth"));
     }
@@ -318,71 +311,65 @@ fn validate_dir_for_removal(dir: &Path, depth: usize) -> Result<(), String> {
         }
 
         if entry_meta.is_dir() {
-            validate_dir_for_removal(&path, depth + 1)?;
-        } else if !entry_meta.is_file() {
-            return Err(String::from("Refusing to delete directory containing unsupported entries"));
-        }
-    }
-
-    Ok(())
-}
-
-fn remove_dir_recursive(dir: &Path, depth: usize) -> Result<(), String> {
-    if depth >= MAX_TREE_DEPTH {
-        return Err(String::from("Directory nesting exceeds maximum allowed depth"));
-    }
-
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed to inspect directory: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(String::from("Refusing to delete non-directory or symbolic link"));
-    }
-
-    let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
-    for entry_res in entries {
-        let entry = entry_res.map_err(|e| format!("Failed to read directory entry: {e}"))?;
-        let path = entry.path();
-        let entry_meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("Failed to inspect entry metadata: {e}"))?;
-
-        if entry_meta.file_type().is_symlink() {
-            return Err(String::from("Refusing to delete directory containing symbolic links"));
-        }
-
-        if entry_meta.is_dir() {
-            remove_dir_recursive(&path, depth + 1)?;
+            walk_dir_for_removal(&path, depth + 1, delete)?;
         } else if entry_meta.is_file() {
-            fs::remove_file(&path).map_err(|e| format!("Failed to delete file: {e}"))?;
+            if delete {
+                fs::remove_file(&path).map_err(|e| format!("Failed to delete file: {e}"))?;
+            }
         } else {
             return Err(String::from("Refusing to delete directory containing unsupported entries"));
         }
     }
 
-    fs::remove_dir(dir).map_err(|e| format!("Failed to remove directory: {e}"))
+    if delete {
+        fs::remove_dir(dir).map_err(|e| format!("Failed to remove directory: {e}"))?;
+    }
+
+    Ok(())
+}
+
+fn validate_dir_for_removal(dir: &Path, depth: usize) -> Result<(), String> {
+    walk_dir_for_removal(dir, depth, false)
 }
 
 fn remove_dir_safe(dir: &Path, depth: usize) -> Result<(), String> {
-    validate_dir_for_removal(dir, depth)?;
-    remove_dir_recursive(dir, depth)
+    walk_dir_for_removal(dir, depth, false)?;
+    walk_dir_for_removal(dir, depth, true)
+}
+
+fn activate_vault(
+    app: &AppHandle,
+    state: &AppState,
+    canonical: PathBuf,
+) -> Result<VaultInfo, String> {
+    let info = VaultInfo {
+        name: vault_name_from_path(&canonical),
+    };
+    state.self_writes.clear();
+    start_vault_watcher(app, state, &canonical);
+    let mut guard = state.lock_vault_root()?;
+    *guard = Some(canonical);
+    Ok(info)
+}
+
+fn deactivate_vault(state: &AppState) -> Result<(), String> {
+    state.stop_watcher();
+    state.self_writes.clear();
+    let mut guard = state.lock_vault_root()?;
+    *guard = None;
+    Ok(())
 }
 
 #[tauri::command]
 pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Option<VaultInfo>, String> {
     let settings = load_app_settings(&app).unwrap_or_default();
     let Some(last_path) = settings.last_vault_path else {
-        state.stop_watcher();
-        state.self_writes.clear();
-        let mut guard = state.lock_vault_root()?;
-        *guard = None;
+        deactivate_vault(&state)?;
         return Ok(None);
     };
 
-    let candidate = PathBuf::from(&last_path);
-    let Ok(canonical) = canonicalize_vault_dir(&candidate) else {
-        state.stop_watcher();
-        state.self_writes.clear();
-        let mut guard = state.lock_vault_root()?;
-        *guard = None;
+    let Ok(canonical) = canonicalize_vault_dir(Path::new(&last_path)) else {
+        deactivate_vault(&state)?;
         return Ok(None);
     };
 
@@ -391,14 +378,7 @@ pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
         let _ = persist_last_vault_path(&app, &state, Some(canonical_str));
     }
 
-    let info = VaultInfo {
-        name: vault_name_from_path(&canonical),
-    };
-    state.self_writes.clear();
-    start_vault_watcher(&app, &state, &canonical);
-    let mut guard = state.lock_vault_root()?;
-    *guard = Some(canonical);
-    Ok(Some(info))
+    Ok(Some(activate_vault(&app, &state, canonical)?))
 }
 
 #[tauri::command]
@@ -422,9 +402,6 @@ pub async fn pick_and_open_vault(
         .into_path()
         .map_err(|e| format!("Selected path is not accessible on local filesystem: {e}"))?;
     let canonical = canonicalize_vault_dir(&selected_path)?;
-    let info = VaultInfo {
-        name: vault_name_from_path(&canonical),
-    };
 
     persist_last_vault_path(
         &app,
@@ -432,25 +409,13 @@ pub async fn pick_and_open_vault(
         Some(canonical.to_string_lossy().into_owned()),
     )?;
 
-    state.self_writes.clear();
-    start_vault_watcher(&app, &state, &canonical);
-
-    {
-        let mut guard = state.lock_vault_root()?;
-        *guard = Some(canonical);
-    }
-
-    Ok(Some(info))
+    Ok(Some(activate_vault(&app, &state, canonical)?))
 }
 
 #[tauri::command]
 pub fn close_vault(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     persist_last_vault_path(&app, &state, None)?;
-    state.stop_watcher();
-    state.self_writes.clear();
-    let mut guard = state.lock_vault_root()?;
-    *guard = None;
-    Ok(())
+    deactivate_vault(&state)
 }
 
 #[tauri::command]
@@ -482,24 +447,13 @@ pub fn open_recent_vault(
         }
     };
 
-    let info = VaultInfo {
-        name: vault_name_from_path(&canonical),
-    };
     persist_last_vault_path(
         &app,
         &state,
         Some(canonical.to_string_lossy().into_owned()),
     )?;
 
-    state.self_writes.clear();
-    start_vault_watcher(&app, &state, &canonical);
-
-    {
-        let mut guard = state.lock_vault_root()?;
-        *guard = Some(canonical);
-    }
-
-    Ok(info)
+    activate_vault(&app, &state, canonical)
 }
 
 #[tauri::command]
@@ -639,6 +593,23 @@ pub fn read_note(state: State<'_, AppState>, relative_path: String) -> Result<No
     })
 }
 
+fn commit_note_write(
+    target: &Path,
+    content: &str,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<WriteNoteResult, String> {
+    let next_hash = sha256_hex(content.as_bytes());
+    if let Some(registry) = self_writes {
+        registry.record(target.to_path_buf(), next_hash.clone());
+    }
+    atomic_write_file(target, content.as_bytes())?;
+    Ok(WriteNoteResult {
+        hash: next_hash,
+        modified_ms: file_modified_ms(target),
+        conflict: false,
+    })
+}
+
 fn write_note_in_vault(
     vault_root: &Path,
     relative_path: &str,
@@ -665,17 +636,7 @@ fn write_note_in_vault(
         }
     }
 
-    let next_hash = sha256_hex(content.as_bytes());
-    if let Some(registry) = self_writes {
-        registry.record(target.clone(), next_hash.clone());
-    }
-    atomic_write_file(&target, content.as_bytes())?;
-
-    Ok(WriteNoteResult {
-        hash: next_hash,
-        modified_ms: file_modified_ms(&target),
-        conflict: false,
-    })
+    commit_note_write(&target, content, self_writes)
 }
 
 #[tauri::command]
@@ -722,17 +683,7 @@ fn recreate_note_in_vault(
         }
     };
 
-    let next_hash = sha256_hex(content.as_bytes());
-    if let Some(registry) = self_writes {
-        registry.record(target.clone(), next_hash.clone());
-    }
-    atomic_write_file(&target, content.as_bytes())?;
-
-    Ok(WriteNoteResult {
-        hash: next_hash,
-        modified_ms: file_modified_ms(&target),
-        conflict: false,
-    })
+    commit_note_write(&target, content, self_writes)
 }
 
 #[tauri::command]
@@ -977,61 +928,27 @@ fn move_entry_in_vault(
     target_dir_rel_path: &str,
 ) -> Result<String, String> {
     let source_segments = parse_safe_relative_components(source_rel_path)?;
-    let src = resolve_existing_path(vault_root, source_rel_path)?;
     let source_name = source_segments
         .last()
         .cloned()
         .ok_or_else(|| String::from("Invalid source path"))?;
 
     let target_trimmed = target_dir_rel_path.trim();
-    let (dst_parent, target_segments) = if target_trimmed.is_empty() {
-        (vault_root.to_path_buf(), Vec::new())
+    let mut to_segments = if target_trimmed.is_empty() {
+        Vec::new()
     } else {
-        let segs = parse_safe_relative_components(target_trimmed)?;
-        let dir = resolve_existing_path(vault_root, target_trimmed)?;
-        let meta = fs::symlink_metadata(&dir)
-            .map_err(|e| format!("Failed to inspect target directory: {e}"))?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(String::from("Target path is not a valid directory"));
-        }
-        (dir, segs)
+        parse_safe_relative_components(target_trimmed)?
     };
-
-    if target_segments.len() >= source_segments.len()
-        && target_segments[..source_segments.len()] == source_segments[..]
-    {
-        return Err(String::from("Cannot move a directory into itself"));
-    }
-
-    let mut to_segments = target_segments;
     to_segments.push(source_name);
     let to_rel_path = format_rel_path(&to_segments);
-    // Validate constructed destination path as well (e.g., moving a nested `.vaultn` to vault root).
-    let _ = parse_safe_relative_components(&to_rel_path)?;
 
-    let dst = dst_parent.join(
-        to_segments
-            .last()
-            .ok_or_else(|| String::from("Invalid destination path"))?,
-    );
-    if !dst.starts_with(vault_root) || dst == vault_root {
-        return Err(String::from("Target escapes vault boundary"));
-    }
-    if dst == src {
-        return Err(String::from("Entry is already in the target folder"));
-    }
-    if dst.starts_with(&src) {
-        return Err(String::from("Cannot move a directory into itself"));
-    }
-
-    match fs::symlink_metadata(&dst) {
-        Ok(_) => return Err(String::from("Target already exists")),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(format!("Failed to inspect destination: {err}")),
-    }
-
-    fs::rename(&src, &dst).map_err(|e| format!("Failed to move entry: {e}"))?;
-    Ok(to_rel_path)
+    rename_entry_in_vault(vault_root, source_rel_path, &to_rel_path).map_err(|err| {
+        if err == "Source and destination paths are identical" {
+            String::from("Entry is already in the target folder")
+        } else {
+            err
+        }
+    })
 }
 
 #[tauri::command]
@@ -1137,7 +1054,7 @@ fn os_trash_restore(expected_original_path: &Path, deleted_at_sec: i64) -> Resul
     let best = items
         .into_iter()
         .filter(|item| item.original_path() == expected_original_path)
-        .min_by_key(|item| (item.time_deleted - deleted_at_sec).abs())
+        .min_by_key(|item| item.time_deleted.abs_diff(deleted_at_sec))
         .ok_or_else(|| String::from("Trashed item could not be found in system trash"))?;
     trash::os_limited::restore_all([best])
         .map_err(|err| format!("Could not restore item from system trash: {err}"))

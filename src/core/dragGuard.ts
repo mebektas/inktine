@@ -48,10 +48,6 @@ export class DragGuard {
     this.active = null;
   }
 
-  getActive(): ActiveDragLock | null {
-    return this.active;
-  }
-
   isActive(kind?: DragKind): boolean {
     if (this.active === null) {
       return false;

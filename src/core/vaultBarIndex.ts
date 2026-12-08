@@ -3,7 +3,11 @@ import {
   isSameOrDescendantPath,
   remapRenamedPath,
 } from "../lib/relativePath";
-import type { SpotlightFileEntry, VaultSpotlightIndex } from "../types/vault";
+import type {
+  SpotlightFileEntry,
+  TreeNode,
+  VaultSpotlightIndex,
+} from "../types/vault";
 
 export type VaultBarMode = "files" | "commands" | "settings" | "tags";
 
@@ -204,6 +208,34 @@ export function filterFilesByTag(
       fuzzyScore(query, file.relativePath) !== null
     );
   });
+}
+
+export function applyIndexEntryCreated(
+  index: VaultSpotlightIndex,
+  node: Pick<TreeNode, "kind" | "relativePath" | "name" | "modifiedMs">,
+): VaultSpotlightIndex {
+  if (node.kind === "folder") {
+    if (index.folders.includes(node.relativePath)) {
+      return index;
+    }
+    return {
+      ...index,
+      folders: [...index.folders, node.relativePath].sort(),
+    };
+  }
+  if (index.files.some((file) => file.relativePath === node.relativePath)) {
+    return index;
+  }
+  const nextFiles = [
+    ...index.files,
+    {
+      relativePath: node.relativePath,
+      name: node.name || baseNameFromRelativePath(node.relativePath),
+      modifiedMs: node.modifiedMs ?? Date.now(),
+      tags: [],
+    },
+  ].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  return { ...index, files: nextFiles };
 }
 
 export function applyIndexFileTagsUpdate(

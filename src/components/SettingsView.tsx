@@ -1,8 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   UNBOUND_SHORTCUT,
   captureShortcutFromKeyEvent,
   formatShortcutTokens,
+  getModifierTokensFromEvent,
   type CommandDescriptor,
   type ShortcutConflict,
 } from "../core/commandRegistry";
@@ -30,7 +38,7 @@ import {
   rgbToHex,
   sanitizeHexColor,
 } from "../core/themeEngine";
-import { isMacOS } from "../lib/platform";
+import { isMacOS, isTauriRuntime } from "../lib/platform";
 import type {
   AppSettings,
   CssSnippet,
@@ -42,6 +50,7 @@ import type {
   VaultTheme,
 } from "../types/vault";
 import { CloseIcon, ResetIcon, SearchIcon, VaultIcon } from "./Icons";
+import { ShortcutBadges } from "./ShortcutBadges";
 
 export interface SettingNavigationTarget {
   id: number;
@@ -106,28 +115,44 @@ const THEME_MODES: { value: ThemeMode; label: string }[] = [
   { value: "system", label: "System" },
 ];
 
-function ShortcutBadges({
-  shortcut,
-  isMac,
-  emptyLabel = "Unbound",
+const RGB_CHANNELS: readonly { key: "r" | "g" | "b"; label: string }[] = [
+  { key: "r", label: "R" },
+  { key: "g", label: "G" },
+  { key: "b", label: "B" },
+];
+
+function SettingRow({
+  settingId,
+  highlighted,
+  label,
+  htmlFor,
+  hint,
+  children,
 }: {
-  shortcut: string | null;
-  isMac: boolean;
-  emptyLabel?: string;
+  settingId: string;
+  highlighted: boolean;
+  label: string;
+  htmlFor?: string;
+  hint: ReactNode;
+  children: ReactNode;
 }) {
-  const tokens = formatShortcutTokens(shortcut, isMac);
-  if (tokens.length === 0) {
-    return <span className="kbd-empty">{emptyLabel}</span>;
-  }
   return (
-    <span className="kbd-group">
-      {tokens.map((token, idx) => (
-        <span key={`${token}-${idx}`} className="kbd-part">
-          {idx > 0 && <span className="kbd-plus">+</span>}
-          <kbd className="kbd">{token}</kbd>
-        </span>
-      ))}
-    </span>
+    <div
+      data-setting-id={settingId}
+      className={`settings-row${highlighted ? " is-setting-highlighted" : ""}`}
+    >
+      <div className="settings-row-info">
+        {htmlFor ? (
+          <label htmlFor={htmlFor} className="settings-row-label">
+            {label}
+          </label>
+        ) : (
+          <span className="settings-row-label">{label}</span>
+        )}
+        <span className="settings-row-hint">{hint}</span>
+      </div>
+      <div className="settings-control">{children}</div>
+    </div>
   );
 }
 
@@ -166,10 +191,7 @@ function detectPlatformLabel(): string {
 }
 
 function detectRuntimeLabel(): string {
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    return "Tauri Desktop Runtime";
-  }
-  return "Web Preview Runtime";
+  return isTauriRuntime() ? "Tauri Desktop Runtime" : "Web Preview Runtime";
 }
 
 export function SettingsView({
@@ -235,42 +257,38 @@ export function SettingsView({
   const emergencySnippetShortcut =
     getEffectiveShortcut("snippets.emergencyDisable") ?? "Mod+Shift+Alt+KeyC";
 
-  // Jump to and highlight a specific setting when triggered via `navigateToSetting`
-  // (e.g. from Vaultbar `,` mode or global settings search).
-  useEffect(() => {
-    if (!navigationTarget) {
-      return;
-    }
-    const entry = findSettingById(navigationTarget.settingId);
+  const focusSettingCard = useCallback((settingId: string) => {
+    const entry = findSettingById(settingId);
     if (!entry) {
       return;
+    }
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
     }
     setSearchQuery("");
     setSection(entry.section);
     setHighlightedSettingId(entry.settingId);
-
-    const frame = requestAnimationFrame(() => {
-      const container = contentRef.current;
-      if (!container) {
-        return;
-      }
-      const targetEl = container.querySelector<HTMLElement>(
+    requestAnimationFrame(() => {
+      const targetEl = contentRef.current?.querySelector<HTMLElement>(
         `[data-setting-id="${entry.settingId}"]`,
       );
       targetEl?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
-
-    const timer = setTimeout(() => {
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
       setHighlightedSettingId((prev) =>
         prev === entry.settingId ? null : prev,
       );
     }, 1500);
+  }, []);
 
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  }, [navigationTarget]);
+  // Jump to and highlight a specific setting when triggered via `navigateToSetting`
+  // (e.g. from Vaultbar `,` mode or global settings search).
+  useEffect(() => {
+    if (navigationTarget) {
+      focusSettingCard(navigationTarget.settingId);
+    }
+  }, [focusSettingCard, navigationTarget]);
 
   // Suspend global command shortcuts while recording a hotkey so pressed keys
   // never trigger unrelated actions.
@@ -327,19 +345,7 @@ export function SettingsView({
     };
 
     const onKeyUp = (event: KeyboardEvent) => {
-      const tokens: string[] = [];
-      if (isMac) {
-        if (event.ctrlKey) tokens.push("Ctrl");
-        if (event.altKey) tokens.push("Option");
-        if (event.shiftKey) tokens.push("Shift");
-        if (event.metaKey) tokens.push("\u2318");
-      } else {
-        if (event.ctrlKey) tokens.push("Ctrl");
-        if (event.metaKey) tokens.push("Super");
-        if (event.altKey) tokens.push("Alt");
-        if (event.shiftKey) tokens.push("Shift");
-      }
-      setLiveModifierTokens(tokens);
+      setLiveModifierTokens(getModifierTokensFromEvent(event, isMac));
     };
 
     const onBlur = () => {
@@ -466,31 +472,6 @@ export function SettingsView({
     );
   };
 
-  const jumpToCatalogEntry = (settingId: string) => {
-    const entry = findSettingById(settingId);
-    if (!entry) {
-      return;
-    }
-    if (highlightTimerRef.current !== null) {
-      clearTimeout(highlightTimerRef.current);
-    }
-    setSearchQuery("");
-    setSection(entry.section);
-    setHighlightedSettingId(entry.settingId);
-    requestAnimationFrame(() => {
-      const el = contentRef.current?.querySelector<HTMLElement>(
-        `[data-setting-id="${entry.settingId}"]`,
-      );
-      el?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
-    highlightTimerRef.current = setTimeout(() => {
-      highlightTimerRef.current = null;
-      setHighlightedSettingId((prev) =>
-        prev === entry.settingId ? null : prev,
-      );
-    }, 1500);
-  };
-
   const rowHighlightClass = (settingId: string): string =>
     highlightedSettingId === settingId ? " is-setting-highlighted" : "";
 
@@ -583,7 +564,7 @@ export function SettingsView({
                     type="button"
                     role="listitem"
                     className="settings-search-card"
-                    onClick={() => jumpToCatalogEntry(entry.settingId)}
+                    onClick={() => focusSettingCard(entry.settingId)}
                   >
                     <div className="settings-row-info">
                       <span className="settings-row-label">{entry.title}</span>
@@ -611,189 +592,126 @@ export function SettingsView({
                 </header>
 
                 <div className="settings-group">
-                  <div
-                    data-setting-id="general.zoomLevel"
-                    className={`settings-row${rowHighlightClass("general.zoomLevel")}`}
+                  <SettingRow
+                    settingId="general.zoomLevel"
+                    highlighted={highlightedSettingId === "general.zoomLevel"}
+                    label="Window Zoom"
+                    hint={`Scale the entire interface (${formatZoomPercent(MIN_ZOOM)} to ${formatZoomPercent(MAX_ZOOM)}).`}
                   >
-                    <div className="settings-row-info">
-                      <span className="settings-row-label">Window Zoom</span>
-                      <span className="settings-row-hint">
-                        Scale the entire interface ({formatZoomPercent(MIN_ZOOM)} to {formatZoomPercent(MAX_ZOOM)}).
-                      </span>
-                    </div>
-                    <div className="settings-control">
-                      <button
-                        type="button"
-                        className="btn btn-icon-square"
-                        disabled={appSettings.zoomLevel <= MIN_ZOOM}
-                        onClick={() => onAdjustZoom("out")}
-                        aria-label="Zoom out"
-                      >
-                        -
-                      </button>
-                      <span className="settings-zoom-readout">
-                        {formatZoomPercent(appSettings.zoomLevel)}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-icon-square"
-                        disabled={appSettings.zoomLevel >= MAX_ZOOM}
-                        onClick={() => onAdjustZoom("in")}
-                        aria-label="Zoom in"
-                      >
-                        +
-                      </button>
-                      <SettingResetButton
-                        disabled={appSettings.zoomLevel === DEFAULT_ZOOM}
-                        label="Window Zoom"
-                        onClick={() => onAdjustZoom("reset")}
-                      />
-                    </div>
-                  </div>
+                    <button
+                      type="button"
+                      className="btn btn-icon-square"
+                      disabled={appSettings.zoomLevel <= MIN_ZOOM}
+                      onClick={() => onAdjustZoom("out")}
+                      aria-label="Zoom out"
+                    >
+                      -
+                    </button>
+                    <span className="settings-zoom-readout">
+                      {formatZoomPercent(appSettings.zoomLevel)}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-icon-square"
+                      disabled={appSettings.zoomLevel >= MAX_ZOOM}
+                      onClick={() => onAdjustZoom("in")}
+                      aria-label="Zoom in"
+                    >
+                      +
+                    </button>
+                    <SettingResetButton
+                      disabled={appSettings.zoomLevel === DEFAULT_ZOOM}
+                      label="Window Zoom"
+                      onClick={() => onAdjustZoom("reset")}
+                    />
+                  </SettingRow>
 
-                  <div
-                    data-setting-id="general.swapSidebars"
-                    className={`settings-row${rowHighlightClass("general.swapSidebars")}`}
-                  >
-                    <div className="settings-row-info">
-                      <label htmlFor="swap-sidebars-switch" className="settings-row-label">
-                        Swap Sidebars
-                      </label>
-                      <span className="settings-row-hint">
-                        Place the primary sidebar on the right and secondary sidebar on the left.
-                      </span>
-                    </div>
-                    <div className="settings-control">
+                  {(
+                    [
+                      {
+                        key: "swapSidebars",
+                        settingId: "general.swapSidebars",
+                        switchId: "swap-sidebars-switch",
+                        label: "Swap Sidebars",
+                        hint: "Place the primary sidebar on the right and secondary sidebar on the left.",
+                        onToggle: onSwapSidebars,
+                      },
+                      {
+                        key: "sidebarOpen",
+                        settingId: "general.sidebarOpen",
+                        switchId: "show-sidebar-switch",
+                        label: "Primary Sidebar Visible",
+                        hint: "Show or hide the primary sidebar dock.",
+                        onToggle: onToggleSidebar,
+                      },
+                      {
+                        key: "rightPanelOpen",
+                        settingId: "general.rightPanelOpen",
+                        switchId: "show-right-panel-switch",
+                        label: "Secondary Sidebar Visible",
+                        hint: "Show or hide the secondary sidebar dock.",
+                        onToggle: onToggleRightPanel,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <SettingRow
+                      key={item.key}
+                      settingId={item.settingId}
+                      highlighted={highlightedSettingId === item.settingId}
+                      label={item.label}
+                      htmlFor={item.switchId}
+                      hint={item.hint}
+                    >
                       <button
-                        id="swap-sidebars-switch"
+                        id={item.switchId}
                         type="button"
                         role="switch"
-                        aria-checked={appSettings.swapSidebars}
+                        aria-checked={appSettings[item.key]}
                         className="settings-switch"
-                        onClick={onSwapSidebars}
+                        onClick={item.onToggle}
                       />
                       <SettingResetButton
-                        disabled={appSettings.swapSidebars === DEFAULT_APP_SETTINGS.swapSidebars}
-                        label="Swap Sidebars"
+                        disabled={appSettings[item.key] === DEFAULT_APP_SETTINGS[item.key]}
+                        label={item.label}
                         onClick={() =>
                           onUpdateAppSettings(
                             (prev) => ({
                               ...prev,
-                              swapSidebars: DEFAULT_APP_SETTINGS.swapSidebars,
+                              [item.key]: DEFAULT_APP_SETTINGS[item.key],
                             }),
-                            { label: "Reset Swap Sidebars" },
+                            { label: `Reset ${item.label}` },
                           )
                         }
                       />
-                    </div>
-                  </div>
+                    </SettingRow>
+                  ))}
 
-                  <div
-                    data-setting-id="general.sidebarOpen"
-                    className={`settings-row${rowHighlightClass("general.sidebarOpen")}`}
+                  <SettingRow
+                    settingId="general.panelWidths"
+                    highlighted={highlightedSettingId === "general.panelWidths"}
+                    label="Panel Widths"
+                    hint={`Primary: ${appSettings.leftSidebarWidth}px, Secondary: ${appSettings.rightPanelWidth}px.`}
                   >
-                    <div className="settings-row-info">
-                      <label htmlFor="show-sidebar-switch" className="settings-row-label">
-                        Primary Sidebar Visible
-                      </label>
-                      <span className="settings-row-hint">
-                        Show or hide the primary sidebar dock.
-                      </span>
-                    </div>
-                    <div className="settings-control">
-                      <button
-                        id="show-sidebar-switch"
-                        type="button"
-                        role="switch"
-                        aria-checked={appSettings.sidebarOpen}
-                        className="settings-switch"
-                        onClick={onToggleSidebar}
-                      />
-                      <SettingResetButton
-                        disabled={appSettings.sidebarOpen === DEFAULT_APP_SETTINGS.sidebarOpen}
-                        label="Primary Sidebar Visible"
-                        onClick={() =>
-                          onUpdateAppSettings(
-                            (prev) => ({
-                              ...prev,
-                              sidebarOpen: DEFAULT_APP_SETTINGS.sidebarOpen,
-                            }),
-                            { label: "Reset Primary Sidebar Visible" },
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div
-                    data-setting-id="general.rightPanelOpen"
-                    className={`settings-row${rowHighlightClass("general.rightPanelOpen")}`}
-                  >
-                    <div className="settings-row-info">
-                      <label htmlFor="show-right-panel-switch" className="settings-row-label">
-                        Secondary Sidebar Visible
-                      </label>
-                      <span className="settings-row-hint">
-                        Show or hide the secondary sidebar dock.
-                      </span>
-                    </div>
-                    <div className="settings-control">
-                      <button
-                        id="show-right-panel-switch"
-                        type="button"
-                        role="switch"
-                        aria-checked={appSettings.rightPanelOpen}
-                        className="settings-switch"
-                        onClick={onToggleRightPanel}
-                      />
-                      <SettingResetButton
-                        disabled={appSettings.rightPanelOpen === DEFAULT_APP_SETTINGS.rightPanelOpen}
-                        label="Secondary Sidebar Visible"
-                        onClick={() =>
-                          onUpdateAppSettings(
-                            (prev) => ({
-                              ...prev,
-                              rightPanelOpen: DEFAULT_APP_SETTINGS.rightPanelOpen,
-                            }),
-                            { label: "Reset Secondary Sidebar Visible" },
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div
-                    data-setting-id="general.panelWidths"
-                    className={`settings-row${rowHighlightClass("general.panelWidths")}`}
-                  >
-                    <div className="settings-row-info">
-                      <span className="settings-row-label">Panel Widths</span>
-                      <span className="settings-row-hint">
-                        Primary: {appSettings.leftSidebarWidth}px, Secondary: {appSettings.rightPanelWidth}px.
-                      </span>
-                    </div>
-                    <div className="settings-control">
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={
-                          appSettings.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
-                          appSettings.rightPanelWidth === DEFAULT_PANEL_WIDTH
-                        }
-                        onClick={onResetPanelWidths}
-                      >
-                        Reset to {DEFAULT_PANEL_WIDTH}px
-                      </button>
-                      <SettingResetButton
-                        disabled={
-                          appSettings.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
-                          appSettings.rightPanelWidth === DEFAULT_PANEL_WIDTH
-                        }
-                        label="Panel Widths"
-                        onClick={onResetPanelWidths}
-                      />
-                    </div>
-                  </div>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={
+                        appSettings.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
+                        appSettings.rightPanelWidth === DEFAULT_PANEL_WIDTH
+                      }
+                      onClick={onResetPanelWidths}
+                    >
+                      Reset to {DEFAULT_PANEL_WIDTH}px
+                    </button>
+                    <SettingResetButton
+                      disabled={
+                        appSettings.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
+                        appSettings.rightPanelWidth === DEFAULT_PANEL_WIDTH
+                      }
+                      label="Panel Widths"
+                      onClick={onResetPanelWidths}
+                    />
+                  </SettingRow>
                 </div>
               </section>
             )}
@@ -836,99 +754,86 @@ export function SettingsView({
                   </div>
                 ) : (
                   <div className="settings-group">
-                    <div
-                      data-setting-id="appearance.mode"
-                      className={`settings-row${rowHighlightClass("appearance.mode")}`}
+                    <SettingRow
+                      settingId="appearance.mode"
+                      highlighted={highlightedSettingId === "appearance.mode"}
+                      label="Color Mode"
+                      hint="Switch between dark, light, or your OS preference."
                     >
-                      <div className="settings-row-info">
-                        <span className="settings-row-label">Color Mode</span>
-                        <span className="settings-row-hint">
-                          Switch between dark, light, or your OS preference.
-                        </span>
+                      <div className="settings-segmented" role="radiogroup" aria-label="Color Mode">
+                        {THEME_MODES.map((option) => (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={vaultTheme.mode === option.value}
+                            className={`settings-segmented-btn${
+                              vaultTheme.mode === option.value ? " is-active" : ""
+                            }`}
+                            onClick={() =>
+                              onUpdateVaultTheme(
+                                (prev) => ({ ...prev, mode: option.value }),
+                                { label: `Color mode (${option.label})` },
+                              )
+                            }
+                          >
+                            {option.label}
+                          </button>
+                        ))}
                       </div>
-                      <div className="settings-control">
-                        <div className="settings-segmented" role="radiogroup" aria-label="Color Mode">
-                          {THEME_MODES.map((option) => (
-                            <button
-                              key={option.value}
-                              type="button"
-                              role="radio"
-                              aria-checked={vaultTheme.mode === option.value}
-                              className={`settings-segmented-btn${
-                                vaultTheme.mode === option.value ? " is-active" : ""
-                              }`}
-                              onClick={() =>
-                                onUpdateVaultTheme(
-                                  (prev) => ({ ...prev, mode: option.value }),
-                                  { label: `Color mode (${option.label})` },
-                                )
-                              }
-                            >
-                              {option.label}
-                            </button>
-                          ))}
-                        </div>
-                        <SettingResetButton
-                          disabled={vaultTheme.mode === DEFAULT_VAULT_THEME.mode}
-                          label="Color Mode"
-                          onClick={() =>
-                            onUpdateVaultTheme(
-                              (prev) => ({ ...prev, mode: DEFAULT_VAULT_THEME.mode }),
-                              { label: "Reset Color Mode" },
-                            )
-                          }
-                        />
-                      </div>
-                    </div>
+                      <SettingResetButton
+                        disabled={vaultTheme.mode === DEFAULT_VAULT_THEME.mode}
+                        label="Color Mode"
+                        onClick={() =>
+                          onUpdateVaultTheme(
+                            (prev) => ({ ...prev, mode: DEFAULT_VAULT_THEME.mode }),
+                            { label: "Reset Color Mode" },
+                          )
+                        }
+                      />
+                    </SettingRow>
 
-                    <div
-                      data-setting-id="appearance.useCustomAccent"
-                      className={`settings-row${rowHighlightClass("appearance.useCustomAccent")}`}
+                    <SettingRow
+                      settingId="appearance.useCustomAccent"
+                      highlighted={highlightedSettingId === "appearance.useCustomAccent"}
+                      label="Theme Accent Color"
+                      htmlFor="custom-theme-color-switch"
+                      hint="Override the default accent color for buttons, active tabs, and focus outlines."
                     >
-                      <div className="settings-row-info">
-                        <label htmlFor="custom-theme-color-switch" className="settings-row-label">
-                          Theme Accent Color
-                        </label>
-                        <span className="settings-row-hint">
-                          Override the default accent color for buttons, active tabs, and focus outlines.
-                        </span>
-                      </div>
-                      <div className="settings-control">
-                        <span className="settings-accent-swatch" aria-hidden="true" />
-                        <button
-                          id="custom-theme-color-switch"
-                          type="button"
-                          role="switch"
-                          aria-checked={vaultTheme.useCustomAccent}
-                          className="settings-switch"
-                          onClick={() =>
-                            onUpdateVaultTheme(
-                              (prev) => ({
-                                ...prev,
-                                useCustomAccent: !prev.useCustomAccent,
-                              }),
-                              { label: "Toggle custom accent color" },
-                            )
-                          }
-                        />
-                        <SettingResetButton
-                          disabled={
-                            vaultTheme.useCustomAccent ===
-                            DEFAULT_VAULT_THEME.useCustomAccent
-                          }
-                          label="Theme Accent Color"
-                          onClick={() =>
-                            onUpdateVaultTheme(
-                              (prev) => ({
-                                ...prev,
-                                useCustomAccent: DEFAULT_VAULT_THEME.useCustomAccent,
-                              }),
-                              { label: "Reset Theme Accent Color" },
-                            )
-                          }
-                        />
-                      </div>
-                    </div>
+                      <span className="settings-accent-swatch" aria-hidden="true" />
+                      <button
+                        id="custom-theme-color-switch"
+                        type="button"
+                        role="switch"
+                        aria-checked={vaultTheme.useCustomAccent}
+                        className="settings-switch"
+                        onClick={() =>
+                          onUpdateVaultTheme(
+                            (prev) => ({
+                              ...prev,
+                              useCustomAccent: !prev.useCustomAccent,
+                            }),
+                            { label: "Toggle custom accent color" },
+                          )
+                        }
+                      />
+                      <SettingResetButton
+                        disabled={
+                          vaultTheme.useCustomAccent ===
+                          DEFAULT_VAULT_THEME.useCustomAccent
+                        }
+                        label="Theme Accent Color"
+                        onClick={() =>
+                          onUpdateVaultTheme(
+                            (prev) => ({
+                              ...prev,
+                              useCustomAccent: DEFAULT_VAULT_THEME.useCustomAccent,
+                            }),
+                            { label: "Reset Theme Accent Color" },
+                          )
+                        }
+                      />
+                    </SettingRow>
 
                     {vaultTheme.useCustomAccent && (
                       <div
@@ -984,116 +889,79 @@ export function SettingsView({
                         </div>
 
                         <div className="settings-rgb-stack">
-                          <div className="settings-rgb-channel">
-                            <label htmlFor="theme-rgb-r" className="settings-rgb-label">
-                              R
-                            </label>
-                            <input
-                              id="theme-rgb-r"
-                              className="settings-slider"
-                              type="range"
-                              min={0}
-                              max={255}
-                              step={1}
-                              value={currentRgb.r}
-                              onChange={(e) => updateRgbChannel("r", Number(e.target.value))}
-                            />
-                            <span className="settings-value-readout">{currentRgb.r}</span>
-                          </div>
-                          <div className="settings-rgb-channel">
-                            <label htmlFor="theme-rgb-g" className="settings-rgb-label">
-                              G
-                            </label>
-                            <input
-                              id="theme-rgb-g"
-                              className="settings-slider"
-                              type="range"
-                              min={0}
-                              max={255}
-                              step={1}
-                              value={currentRgb.g}
-                              onChange={(e) => updateRgbChannel("g", Number(e.target.value))}
-                            />
-                            <span className="settings-value-readout">{currentRgb.g}</span>
-                          </div>
-                          <div className="settings-rgb-channel">
-                            <label htmlFor="theme-rgb-b" className="settings-rgb-label">
-                              B
-                            </label>
-                            <input
-                              id="theme-rgb-b"
-                              className="settings-slider"
-                              type="range"
-                              min={0}
-                              max={255}
-                              step={1}
-                              value={currentRgb.b}
-                              onChange={(e) => updateRgbChannel("b", Number(e.target.value))}
-                            />
-                            <span className="settings-value-readout">{currentRgb.b}</span>
-                          </div>
+                          {RGB_CHANNELS.map(({ key, label }) => (
+                            <div key={key} className="settings-rgb-channel">
+                              <label htmlFor={`theme-rgb-${key}`} className="settings-rgb-label">
+                                {label}
+                              </label>
+                              <input
+                                id={`theme-rgb-${key}`}
+                                className="settings-slider"
+                                type="range"
+                                min={0}
+                                max={255}
+                                step={1}
+                                value={currentRgb[key]}
+                                onChange={(e) => updateRgbChannel(key, Number(e.target.value))}
+                              />
+                              <span className="settings-value-readout">{currentRgb[key]}</span>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}
 
-                    <div
-                      data-setting-id="appearance.editorFontSize"
-                      className={`settings-row${rowHighlightClass("appearance.editorFontSize")}`}
+                    <SettingRow
+                      settingId="appearance.editorFontSize"
+                      highlighted={highlightedSettingId === "appearance.editorFontSize"}
+                      label="Editor Font Size"
+                      htmlFor="editor-font-slider"
+                      hint={`Font size for the Markdown editor (${MIN_EDITOR_FONT_SIZE}px to ${MAX_EDITOR_FONT_SIZE}px).`}
                     >
-                      <div className="settings-row-info">
-                        <label htmlFor="editor-font-slider" className="settings-row-label">
-                          Editor Font Size
-                        </label>
-                        <span className="settings-row-hint">
-                          Font size for the Markdown editor ({MIN_EDITOR_FONT_SIZE}px to {MAX_EDITOR_FONT_SIZE}px).
-                        </span>
-                      </div>
-                      <div className="settings-control">
-                        <div className="settings-slider-group">
-                          <input
-                            id="editor-font-slider"
-                            className="settings-slider"
-                            type="range"
-                            min={MIN_EDITOR_FONT_SIZE}
-                            max={MAX_EDITOR_FONT_SIZE}
-                            step={1}
-                            value={vaultTheme.editorFontSize}
-                            onChange={(e) => {
-                              const nextSize = Number(e.target.value);
-                              onUpdateVaultTheme(
-                                (prev) => ({
-                                  ...prev,
-                                  editorFontSize: nextSize,
-                                }),
-                                {
-                                  label: `Editor font size (${nextSize}px)`,
-                                  coalesceKey: "theme.editorFontSize",
-                                },
-                              );
-                            }}
-                          />
-                          <span className="settings-value-readout">
-                            {vaultTheme.editorFontSize}px
-                          </span>
-                        </div>
-                        <SettingResetButton
-                          disabled={
-                            vaultTheme.editorFontSize ===
-                            DEFAULT_VAULT_THEME.editorFontSize
-                          }
-                          label="Editor Font Size"
-                          onClick={() =>
+                      <div className="settings-slider-group">
+                        <input
+                          id="editor-font-slider"
+                          className="settings-slider"
+                          type="range"
+                          min={MIN_EDITOR_FONT_SIZE}
+                          max={MAX_EDITOR_FONT_SIZE}
+                          step={1}
+                          value={vaultTheme.editorFontSize}
+                          onChange={(e) => {
+                            const nextSize = Number(e.target.value);
                             onUpdateVaultTheme(
                               (prev) => ({
                                 ...prev,
-                                editorFontSize: DEFAULT_VAULT_THEME.editorFontSize,
+                                editorFontSize: nextSize,
                               }),
-                              { label: "Reset Editor Font Size" },
-                            )
-                          }
+                              {
+                                label: `Editor font size (${nextSize}px)`,
+                                coalesceKey: "theme.editorFontSize",
+                              },
+                            );
+                          }}
                         />
+                        <span className="settings-value-readout">
+                          {vaultTheme.editorFontSize}px
+                        </span>
                       </div>
-                    </div>
+                      <SettingResetButton
+                        disabled={
+                          vaultTheme.editorFontSize ===
+                          DEFAULT_VAULT_THEME.editorFontSize
+                        }
+                        label="Editor Font Size"
+                        onClick={() =>
+                          onUpdateVaultTheme(
+                            (prev) => ({
+                              ...prev,
+                              editorFontSize: DEFAULT_VAULT_THEME.editorFontSize,
+                            }),
+                            { label: "Reset Editor Font Size" },
+                          )
+                        }
+                      />
+                    </SettingRow>
                   </div>
                 )}
 
@@ -1222,137 +1090,120 @@ export function SettingsView({
                   </div>
                 ) : (
                   <div className="settings-group">
-                    <div
-                      data-setting-id="vault.defaultNoteExtension"
-                      className={`settings-row${rowHighlightClass("vault.defaultNoteExtension")}`}
+                    <SettingRow
+                      settingId="vault.defaultNoteExtension"
+                      highlighted={highlightedSettingId === "vault.defaultNoteExtension"}
+                      label="Default Note Extension"
+                      htmlFor="default-ext-select"
+                      hint="Extension appended when creating a note without one."
                     >
-                      <div className="settings-row-info">
-                        <label htmlFor="default-ext-select" className="settings-row-label">
-                          Default Note Extension
-                        </label>
-                        <span className="settings-row-hint">
-                          Extension appended when creating a note without one.
-                        </span>
-                      </div>
-                      <div className="settings-control">
-                        <select
-                          id="default-ext-select"
-                          className="settings-select"
-                          value={vaultSettings.defaultNoteExtension}
-                          onChange={(e) => {
-                            void onUpdateVaultSettings(
-                              {
-                                ...vaultSettings,
-                                defaultNoteExtension: e.target.value,
-                              },
-                              { label: `Default extension (.${e.target.value})` },
-                            );
-                          }}
-                        >
-                          <option value="md">.md</option>
-                          <option value="markdown">.markdown</option>
-                          <option value="txt">.txt</option>
-                        </select>
-                        <SettingResetButton
-                          disabled={vaultSettings.defaultNoteExtension === "md"}
-                          label="Default Note Extension"
-                          onClick={() => {
-                            void onUpdateVaultSettings(
-                              { ...vaultSettings, defaultNoteExtension: "md" },
-                              { label: "Reset Default Note Extension" },
-                            );
-                          }}
-                        />
-                      </div>
-                    </div>
+                      <select
+                        id="default-ext-select"
+                        className="settings-select"
+                        value={vaultSettings.defaultNoteExtension}
+                        onChange={(e) => {
+                          void onUpdateVaultSettings(
+                            {
+                              ...vaultSettings,
+                              defaultNoteExtension: e.target.value,
+                            },
+                            { label: `Default extension (.${e.target.value})` },
+                          );
+                        }}
+                      >
+                        <option value="md">.md</option>
+                        <option value="markdown">.markdown</option>
+                        <option value="txt">.txt</option>
+                      </select>
+                      <SettingResetButton
+                        disabled={vaultSettings.defaultNoteExtension === "md"}
+                        label="Default Note Extension"
+                        onClick={() => {
+                          void onUpdateVaultSettings(
+                            { ...vaultSettings, defaultNoteExtension: "md" },
+                            { label: "Reset Default Note Extension" },
+                          );
+                        }}
+                      />
+                    </SettingRow>
 
-                    <div
-                      data-setting-id="vault.sortOrder"
-                      className={`settings-row${rowHighlightClass("vault.sortOrder")}`}
+                    <SettingRow
+                      settingId="vault.sortOrder"
+                      highlighted={highlightedSettingId === "vault.sortOrder"}
+                      label="File Tree Sort Order"
+                      htmlFor="sort-order-select"
+                      hint="Controls how files and folders are ordered in the Explorer."
                     >
-                      <div className="settings-row-info">
-                        <label htmlFor="sort-order-select" className="settings-row-label">
-                          File Tree Sort Order
-                        </label>
-                        <span className="settings-row-hint">
-                          Controls how files and folders are ordered in the Explorer.
-                        </span>
-                      </div>
-                      <div className="settings-control">
-                        <select
-                          id="sort-order-select"
-                          className="settings-select"
-                          value={vaultSettings.sortOrder}
-                          onChange={(e) => {
-                            const nextOrder = e.target.value as SortOrder;
-                            void onUpdateVaultSettings(
-                              {
-                                ...vaultSettings,
-                                sortOrder: nextOrder,
-                              },
-                              { label: "File tree sort order" },
-                            );
-                          }}
-                        >
-                          <option value="nameAsc">Name (A-Z)</option>
-                          <option value="nameDesc">Name (Z-A)</option>
-                          <option value="modifiedDesc">Modified (Newest)</option>
-                          <option value="modifiedAsc">Modified (Oldest)</option>
-                        </select>
-                        <SettingResetButton
-                          disabled={vaultSettings.sortOrder === "nameAsc"}
-                          label="File Tree Sort Order"
-                          onClick={() => {
-                            void onUpdateVaultSettings(
-                              { ...vaultSettings, sortOrder: "nameAsc" },
-                              { label: "Reset File Tree Sort Order" },
-                            );
-                          }}
-                        />
-                      </div>
-                    </div>
+                      <select
+                        id="sort-order-select"
+                        className="settings-select"
+                        value={vaultSettings.sortOrder}
+                        onChange={(e) => {
+                          const nextOrder = e.target.value as SortOrder;
+                          void onUpdateVaultSettings(
+                            {
+                              ...vaultSettings,
+                              sortOrder: nextOrder,
+                            },
+                            { label: "File tree sort order" },
+                          );
+                        }}
+                      >
+                        <option value="nameAsc">Name (A-Z)</option>
+                        <option value="nameDesc">Name (Z-A)</option>
+                        <option value="modifiedDesc">Modified (Newest)</option>
+                        <option value="modifiedAsc">Modified (Oldest)</option>
+                      </select>
+                      <SettingResetButton
+                        disabled={vaultSettings.sortOrder === "nameAsc"}
+                        label="File Tree Sort Order"
+                        onClick={() => {
+                          void onUpdateVaultSettings(
+                            { ...vaultSettings, sortOrder: "nameAsc" },
+                            { label: "Reset File Tree Sort Order" },
+                          );
+                        }}
+                      />
+                    </SettingRow>
 
-                    <div
-                      data-setting-id="vault.showHiddenFiles"
-                      className={`settings-row${rowHighlightClass("vault.showHiddenFiles")}`}
-                    >
-                      <div className="settings-row-info">
-                        <label htmlFor="show-hidden-files-switch" className="settings-row-label">
-                          Show Hidden Files
-                        </label>
-                        <span className="settings-row-hint">
+                    <SettingRow
+                      settingId="vault.showHiddenFiles"
+                      highlighted={highlightedSettingId === "vault.showHiddenFiles"}
+                      label="Show Hidden Files"
+                      htmlFor="show-hidden-files-switch"
+                      hint={
+                        <>
                           Show dotfiles and hidden folders in Explorer. The internal <code>.vaultn</code> directory always stays hidden.
-                        </span>
-                      </div>
-                      <div className="settings-control">
-                        <button
-                          id="show-hidden-files-switch"
-                          type="button"
-                          role="switch"
-                          aria-checked={vaultSettings.showHiddenFiles}
-                          className="settings-switch"
-                          onClick={() => {
-                            void onUpdateVaultSettings(
-                              {
-                                ...vaultSettings,
-                                showHiddenFiles: !vaultSettings.showHiddenFiles,
-                              },
-                              { label: "Toggle Show Hidden Files" },
-                            );
-                          }}
-                        />
-                        <SettingResetButton
-                          disabled={vaultSettings.showHiddenFiles === false}
-                          label="Show Hidden Files"
-                          onClick={() => {
-                            void onUpdateVaultSettings(
-                              { ...vaultSettings, showHiddenFiles: false },
-                              { label: "Reset Show Hidden Files" },
-                            );
-                          }}
-                        />
-                      </div>
-                    </div>
+                        </>
+                      }
+                    >
+                      <button
+                        id="show-hidden-files-switch"
+                        type="button"
+                        role="switch"
+                        aria-checked={vaultSettings.showHiddenFiles}
+                        className="settings-switch"
+                        onClick={() => {
+                          void onUpdateVaultSettings(
+                            {
+                              ...vaultSettings,
+                              showHiddenFiles: !vaultSettings.showHiddenFiles,
+                            },
+                            { label: "Toggle Show Hidden Files" },
+                          );
+                        }}
+                      />
+                      <SettingResetButton
+                        disabled={vaultSettings.showHiddenFiles === false}
+                        label="Show Hidden Files"
+                        onClick={() => {
+                          void onUpdateVaultSettings(
+                            { ...vaultSettings, showHiddenFiles: false },
+                            { label: "Reset Show Hidden Files" },
+                          );
+                        }}
+                      />
+                    </SettingRow>
 
                     <div
                       data-setting-id="vault.excludedFolders"

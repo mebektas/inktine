@@ -31,7 +31,6 @@ pub const BOOKMARKS_SCHEMA_VERSION: u32 = 2;
 pub const MAX_BOOKMARKS: usize = 512;
 pub const MAX_BOOKMARK_DEPTH: usize = 6;
 pub const MAX_BOOKMARK_TITLE_CHARS: usize = 120;
-pub const MAX_BOOKMARK_ID_CHARS: usize = 64;
 pub const MAX_LAYOUT_DEPTH: usize = 8;
 pub const MAX_LAYOUT_CHILDREN: usize = 12;
 pub const MAX_TABS_PER_PANE: usize = 64;
@@ -203,28 +202,6 @@ fn sanitize_group_title(raw: &str) -> String {
         .unwrap_or_else(|| String::from("Folder"))
 }
 
-fn alloc_unique_group_id(
-    raw: &str,
-    seq: &mut usize,
-    seen_ids: &mut HashSet<String>,
-) -> String {
-    let trimmed = raw.trim();
-    if !trimmed.is_empty()
-        && trimmed.chars().count() <= MAX_BOOKMARK_ID_CHARS
-        && !trimmed.chars().any(char::is_control)
-        && seen_ids.insert(trimmed.to_owned())
-    {
-        return trimmed.to_owned();
-    }
-    loop {
-        *seq += 1;
-        let fallback = format!("bm-group-{}", *seq);
-        if seen_ids.insert(fallback.clone()) {
-            return fallback;
-        }
-    }
-}
-
 fn sanitize_bookmark_list(
     items: Vec<BookmarkItem>,
     depth: usize,
@@ -238,36 +215,27 @@ fn sanitize_bookmark_list(
         if *total_count >= MAX_BOOKMARKS {
             break;
         }
+        let is_file = matches!(item, BookmarkItem::File { .. });
         match item {
-            BookmarkItem::File {
-                relative_path,
-                title,
-            } => {
+            BookmarkItem::File { relative_path, title }
+            | BookmarkItem::Folder { relative_path, title } => {
                 let Ok(segments) = parse_safe_relative_components(&relative_path) else {
                     continue;
                 };
                 let normalized = segments.join("/");
                 if seen_paths.insert(normalized.clone()) {
                     *total_count += 1;
-                    clean.push(BookmarkItem::File {
-                        relative_path: normalized,
-                        title: sanitize_optional_bookmark_title(title),
-                    });
-                }
-            }
-            BookmarkItem::Folder {
-                relative_path,
-                title,
-            } => {
-                let Ok(segments) = parse_safe_relative_components(&relative_path) else {
-                    continue;
-                };
-                let normalized = segments.join("/");
-                if seen_paths.insert(normalized.clone()) {
-                    *total_count += 1;
-                    clean.push(BookmarkItem::Folder {
-                        relative_path: normalized,
-                        title: sanitize_optional_bookmark_title(title),
+                    let clean_title = sanitize_optional_bookmark_title(title);
+                    clean.push(if is_file {
+                        BookmarkItem::File {
+                            relative_path: normalized,
+                            title: clean_title,
+                        }
+                    } else {
+                        BookmarkItem::Folder {
+                            relative_path: normalized,
+                            title: clean_title,
+                        }
                     });
                 }
             }
@@ -276,7 +244,7 @@ fn sanitize_bookmark_list(
                     continue;
                 }
                 *total_count += 1;
-                let clean_id = alloc_unique_group_id(&id, group_seq, seen_group_ids);
+                let clean_id = alloc_unique_id(&id, "bm-group", group_seq, seen_group_ids);
                 let clean_title = sanitize_group_title(&title);
                 let clean_children = sanitize_bookmark_list(
                     items,

@@ -161,8 +161,11 @@ export function TabBar({
     window.addEventListener("blur", onWindowClearDrag);
     return () => {
       window.removeEventListener("blur", onWindowClearDrag);
+      if (activeDraggedTab?.paneId === paneId) {
+        clearActiveDraggedTab();
+      }
     };
-  }, []);
+  }, [paneId]);
 
   if (!isMultiPane && tabs.length === 0) {
     return null;

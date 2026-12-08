@@ -1,9 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  dragGuard,
-  hasExceededDragThreshold,
-} from "../core/dragGuard";
+import type { ReactNode } from "react";
 import type { SidebarViewDescriptor } from "../core/sidebarRegistry";
+import { usePointerDrag } from "../lib/usePointerDrag";
 
 export interface PanelDragState {
   panelId: string;
@@ -42,84 +39,89 @@ export function SidebarDock<THost>({
   onMovePanel,
   footer,
 }: SidebarDockProps<THost>) {
-  const ghostRef = useRef<HTMLDivElement | null>(null);
-  const ghostPosRef = useRef<{ x: number; y: number }>({ x: -9999, y: -9999 });
-  const [draggingLocal, setDraggingLocal] = useState<{
-    panelId: string;
-    title: string;
-  } | null>(null);
-  const suppressClickRef = useRef(false);
-  const onPanelDragChangeRef = useRef(onPanelDragChange);
-  onPanelDragChangeRef.current = onPanelDragChange;
-  const dragSessionRef = useRef<{
-    ownerId: string;
-    pointerId: number;
-    captureEl: HTMLButtonElement;
-    panelId: string;
-    panelTitle: string;
-    startX: number;
-    startY: number;
-    active: boolean;
-    targetSide: "left" | "right" | null;
-    targetIndex: number | undefined;
-    targetTabId: string | null;
-    targetEdge: "before" | "after" | null;
-  } | null>(null);
+  const {
+    draggingPayload: draggingLocal,
+    suppressClickRef,
+    ghostRefCallback,
+    startPointerDown,
+    handlePointerMove: handleTabPointerMove,
+    handlePointerUp: handleTabPointerUp,
+  } = usePointerDrag<
+    { panelId: string; title: string },
+    { targetSide: "left" | "right" | null; targetIndex: number | undefined },
+    HTMLButtonElement
+  >({
+    kind: "sidebar-panel",
+    getOwnerId: (payload, pointerId) =>
+      `sidebar-panel:${payload.panelId}:${pointerId}`,
+    initialTarget: { targetSide: null, targetIndex: undefined },
+    onMove: (payload, clientX, clientY) => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const tabEl = hit?.closest<HTMLElement>("[data-sidebar-panel-tab]");
+      if (tabEl) {
+        const targetSideRaw = tabEl.dataset.sidebarLogicalSide;
+        const targetTabId = tabEl.dataset.sidebarPanelTab ?? null;
+        const targetIdxRaw = Number.parseInt(
+          tabEl.dataset.sidebarPanelIndex ?? "",
+          10,
+        );
+        if (
+          (targetSideRaw === "left" || targetSideRaw === "right") &&
+          targetTabId &&
+          Number.isFinite(targetIdxRaw)
+        ) {
+          const rect = tabEl.getBoundingClientRect();
+          const edge = clientX < rect.left + rect.width / 2 ? "before" : "after";
+          let insertIdx = edge === "after" ? targetIdxRaw + 1 : targetIdxRaw;
+          // Adjust index when moving rightward within the same dock
+          if (targetSideRaw === logicalSide) {
+            const fromIdx = views.findIndex((v) => v.id === payload.panelId);
+            if (fromIdx !== -1 && fromIdx < insertIdx) {
+              insertIdx -= 1;
+            }
+          }
+          onPanelDragChange({
+            panelId: payload.panelId,
+            panelTitle: payload.title,
+            targetSide: targetSideRaw,
+            targetTabId,
+            targetEdge: edge,
+          });
+          return { targetSide: targetSideRaw, targetIndex: insertIdx };
+        }
+      }
 
-  const cleanupDrag = () => {
-    const session = dragSessionRef.current;
-    if (!session) {
-      return;
-    }
-    if (session.captureEl.hasPointerCapture(session.pointerId)) {
-      session.captureEl.releasePointerCapture(session.pointerId);
-    }
-    dragGuard.release(session.ownerId);
-    dragSessionRef.current = null;
-    setDraggingLocal(null);
-    onPanelDragChangeRef.current(null);
-    document.body.classList.remove("is-dragging-item");
-  };
+      const dockEl = hit?.closest<HTMLElement>("[data-sidebar-dock-side]");
+      const dockSideRaw = dockEl?.dataset.sidebarDockSide;
+      if (dockSideRaw === "left" || dockSideRaw === "right") {
+        onPanelDragChange({
+          panelId: payload.panelId,
+          panelTitle: payload.title,
+          targetSide: dockSideRaw,
+          targetTabId: null,
+          targetEdge: null,
+        });
+        return { targetSide: dockSideRaw, targetIndex: undefined };
+      }
 
-  const cleanupDragRef = useRef(cleanupDrag);
-  cleanupDragRef.current = cleanupDrag;
-
-  useEffect(() => {
-    const onCancelGlobal = () => {
-      if (dragSessionRef.current?.active) {
-        cleanupDragRef.current();
-      } else {
-        dragSessionRef.current = null;
+      onPanelDragChange({
+        panelId: payload.panelId,
+        panelTitle: payload.title,
+        targetSide: null,
+        targetTabId: null,
+        targetEdge: null,
+      });
+      return { targetSide: null, targetIndex: undefined };
+    },
+    onDrop: (payload, target) => {
+      if (target.targetSide !== null) {
+        onMovePanel(payload.panelId, target.targetSide, target.targetIndex);
       }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dragSessionRef.current) {
-        event.preventDefault();
-        cleanupDragRef.current();
-      }
-    };
-    const onWindowPointerEnd = (event: PointerEvent) => {
-      const session = dragSessionRef.current;
-      if (session && session.pointerId === event.pointerId) {
-        cleanupDragRef.current();
-      }
-    };
-    window.addEventListener("blur", onCancelGlobal);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointerup", onWindowPointerEnd);
-    window.addEventListener("pointercancel", onWindowPointerEnd);
-    return () => {
-      window.removeEventListener("blur", onCancelGlobal);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("pointerup", onWindowPointerEnd);
-      window.removeEventListener("pointercancel", onWindowPointerEnd);
-      if (dragSessionRef.current) {
-        dragGuard.release(dragSessionRef.current.ownerId);
-        dragSessionRef.current = null;
-        document.body.classList.remove("is-dragging-item");
-      }
-    };
-  }, []);
+    },
+    onCleanup: () => {
+      onPanelDragChange(null);
+    },
+  });
 
   const resolvedActive =
     views.find((view) => view.id === activeViewId) ?? views[0] ?? null;
@@ -133,147 +135,7 @@ export function SidebarDock<THost>({
     view: SidebarViewDescriptor<THost>,
     event: React.PointerEvent<HTMLButtonElement>,
   ) => {
-    if (event.button !== 0 || dragGuard.isActive()) {
-      return;
-    }
-    dragSessionRef.current = {
-      ownerId: `sidebar-panel:${view.id}:${event.pointerId}`,
-      pointerId: event.pointerId,
-      captureEl: event.currentTarget,
-      panelId: view.id,
-      panelTitle: view.title,
-      startX: event.clientX,
-      startY: event.clientY,
-      active: false,
-      targetSide: null,
-      targetIndex: undefined,
-      targetTabId: null,
-      targetEdge: null,
-    };
-  };
-
-  const handleTabPointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) {
-      return;
-    }
-
-    if (!session.active) {
-      if (
-        !hasExceededDragThreshold(
-          session.startX,
-          session.startY,
-          event.clientX,
-          event.clientY,
-        )
-      ) {
-        return;
-      }
-      if (!dragGuard.tryAcquire("sidebar-panel", session.ownerId)) {
-        dragSessionRef.current = null;
-        return;
-      }
-      session.active = true;
-      suppressClickRef.current = true;
-      window.getSelection()?.removeAllRanges();
-      session.captureEl.setPointerCapture(event.pointerId);
-      document.body.classList.add("is-dragging-item");
-      setDraggingLocal({ panelId: session.panelId, title: session.panelTitle });
-    }
-
-    const gx = Math.round(event.clientX + 12);
-    const gy = Math.round(event.clientY + 12);
-    ghostPosRef.current = { x: gx, y: gy };
-    if (ghostRef.current) {
-      ghostRef.current.style.setProperty("--drag-x", `${gx}px`);
-      ghostRef.current.style.setProperty("--drag-y", `${gy}px`);
-    }
-
-    const hit = document.elementFromPoint(event.clientX, event.clientY);
-    const tabEl = hit?.closest<HTMLElement>("[data-sidebar-panel-tab]");
-    if (tabEl) {
-      const targetSideRaw = tabEl.dataset.sidebarLogicalSide;
-      const targetTabId = tabEl.dataset.sidebarPanelTab ?? null;
-      const targetIdxRaw = Number.parseInt(tabEl.dataset.sidebarPanelIndex ?? "", 10);
-      if (
-        (targetSideRaw === "left" || targetSideRaw === "right") &&
-        targetTabId &&
-        Number.isFinite(targetIdxRaw)
-      ) {
-        const rect = tabEl.getBoundingClientRect();
-        const edge = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
-        let insertIdx = edge === "after" ? targetIdxRaw + 1 : targetIdxRaw;
-        // Adjust index when moving rightward within the same dock
-        if (targetSideRaw === logicalSide) {
-          const fromIdx = views.findIndex((v) => v.id === session.panelId);
-          if (fromIdx !== -1 && fromIdx < insertIdx) {
-            insertIdx -= 1;
-          }
-        }
-        session.targetSide = targetSideRaw;
-        session.targetIndex = insertIdx;
-        session.targetTabId = targetTabId;
-        session.targetEdge = edge;
-        onPanelDragChange({
-          panelId: session.panelId,
-          panelTitle: session.panelTitle,
-          targetSide: targetSideRaw,
-          targetTabId,
-          targetEdge: edge,
-        });
-        return;
-      }
-    }
-
-    const dockEl = hit?.closest<HTMLElement>("[data-sidebar-dock-side]");
-    const dockSideRaw = dockEl?.dataset.sidebarDockSide;
-    if (dockSideRaw === "left" || dockSideRaw === "right") {
-      session.targetSide = dockSideRaw;
-      session.targetIndex = undefined;
-      session.targetTabId = null;
-      session.targetEdge = null;
-      onPanelDragChange({
-        panelId: session.panelId,
-        panelTitle: session.panelTitle,
-        targetSide: dockSideRaw,
-        targetTabId: null,
-        targetEdge: null,
-      });
-      return;
-    }
-
-    session.targetSide = null;
-    session.targetIndex = undefined;
-    session.targetTabId = null;
-    session.targetEdge = null;
-    onPanelDragChange({
-      panelId: session.panelId,
-      panelTitle: session.panelTitle,
-      targetSide: null,
-      targetTabId: null,
-      targetEdge: null,
-    });
-  };
-
-  const handleTabPointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) {
-      return;
-    }
-    const wasActive = session.active;
-    const panelId = session.panelId;
-    const targetSide = session.targetSide;
-    const targetIndex = session.targetIndex;
-    cleanupDrag();
-
-    if (wasActive && targetSide !== null) {
-      onMovePanel(panelId, targetSide, targetIndex);
-    }
-    if (wasActive) {
-      requestAnimationFrame(() => {
-        suppressClickRef.current = false;
-      });
-    }
+    startPointerDown({ panelId: view.id, title: view.title }, event);
   };
 
   return (
@@ -347,17 +209,7 @@ export function SidebarDock<THost>({
       {footer}
 
       {draggingLocal && (
-        <div
-          ref={(el) => {
-            ghostRef.current = el;
-            if (el) {
-              el.style.setProperty("--drag-x", `${ghostPosRef.current.x}px`);
-              el.style.setProperty("--drag-y", `${ghostPosRef.current.y}px`);
-            }
-          }}
-          className="drag-ghost"
-          aria-hidden="true"
-        >
+        <div ref={ghostRefCallback} className="drag-ghost" aria-hidden="true">
           {draggingLocal.title}
         </div>
       )}

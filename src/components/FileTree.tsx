@@ -2,17 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import {
   AUTO_EXPAND_HOVER_MS,
   canDropExplorerEntry,
-  dragGuard,
-  hasExceededDragThreshold,
 } from "../core/dragGuard";
+import { usePointerDrag } from "../lib/usePointerDrag";
 import type { TreeNode } from "../types/vault";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  EditIcon,
   FileIcon,
   FolderIcon,
-  TrashIcon,
 } from "./Icons";
 
 export interface OpenFileOptions {
@@ -102,10 +99,10 @@ export function createInlineNameHandlers(
   };
 }
 
-function InlineNameForm({
+export function InlineNameForm({
   initialValue,
   placeholder,
-  selectStemOnly,
+  selectStemOnly = false,
   onSubmit,
   onCancel,
 }: InlineNameFormProps) {
@@ -281,6 +278,16 @@ function TreeBranch({
                   } else if (e.key === "F2") {
                     e.preventDefault();
                     onStartRename(node.relativePath);
+                  } else if (
+                    e.key === "Delete" &&
+                    !e.repeat &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.metaKey &&
+                    !e.shiftKey
+                  ) {
+                    e.preventDefault();
+                    onTrashEntry(node.relativePath);
                   }
                 }}
               >
@@ -298,32 +305,6 @@ function TreeBranch({
                 </span>
                 <span className="tree-label" title={node.relativePath}>
                   {node.name}
-                </span>
-
-                <span
-                  className="tree-row-actions"
-                  onClick={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="Rename (F2)"
-                    aria-label={`Rename ${node.name}`}
-                    onClick={() => onStartRename(node.relativePath)}
-                  >
-                    <EditIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn icon-btn-danger"
-                    title="Move to Trash"
-                    aria-label={`Move ${node.name} to Trash`}
-                    onClick={() => onTrashEntry(node.relativePath)}
-                  >
-                    <TrashIcon />
-                  </button>
                 </span>
               </div>
             )}
@@ -367,31 +348,11 @@ function TreeBranch({
 
 export function FileTree(props: FileTreeProps) {
   const treeRef = useRef<HTMLDivElement | null>(null);
-  const ghostRef = useRef<HTMLDivElement | null>(null);
-  const ghostPosRef = useRef<{ x: number; y: number }>({ x: -9999, y: -9999 });
-  const suppressClickRef = useRef(false);
-  const expandedRef = useRef(props.expandedFolders);
-  expandedRef.current = props.expandedFolders;
-  const onRootDropStateChangeRef = useRef(props.onRootDropStateChange);
-  onRootDropStateChangeRef.current = props.onRootDropStateChange;
-
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null);
-  const [draggingNode, setDraggingNode] = useState<TreeNode | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
 
   const hoverExpandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverExpandDirRef = useRef<string | null>(null);
-
-  const dragSessionRef = useRef<{
-    ownerId: string;
-    pointerId: number;
-    captureEl: HTMLDivElement;
-    node: TreeNode;
-    startX: number;
-    startY: number;
-    active: boolean;
-    dropDir: string | null;
-  } | null>(null);
 
   const clearHoverExpandTimer = () => {
     if (hoverExpandTimerRef.current !== null) {
@@ -401,63 +362,63 @@ export function FileTree(props: FileTreeProps) {
     hoverExpandDirRef.current = null;
   };
 
-  const cleanupDrag = () => {
-    clearHoverExpandTimer();
-    const session = dragSessionRef.current;
-    if (!session) {
-      return;
-    }
-    if (session.captureEl.hasPointerCapture(session.pointerId)) {
-      session.captureEl.releasePointerCapture(session.pointerId);
-    }
-    dragGuard.release(session.ownerId);
-    dragSessionRef.current = null;
-    setDraggingNode(null);
-    setDropTargetDir(null);
-    onRootDropStateChangeRef.current?.(false);
-    document.body.classList.remove("is-dragging-item");
-  };
+  const {
+    draggingPayload: draggingNode,
+    suppressClickRef,
+    ghostRefCallback,
+    startPointerDown: handleRowPointerDown,
+    handlePointerMove: handleRowPointerMove,
+    handlePointerUp: handleRowPointerUp,
+  } = usePointerDrag<TreeNode, string | null, HTMLDivElement>({
+    kind: "explorer-entry",
+    getOwnerId: (node, pointerId) =>
+      `explorer-entry:${node.relativePath}:${pointerId}`,
+    initialTarget: null,
+    onMove: (node, clientX, clientY) => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const dropZone = hit?.closest<HTMLElement>("[data-tree-drop-dir]");
+      const rawTargetDir = dropZone?.dataset.treeDropDir;
 
-  const cleanupDragRef = useRef(cleanupDrag);
-  cleanupDragRef.current = cleanupDrag;
+      if (
+        rawTargetDir !== undefined &&
+        canDropExplorerEntry(node.relativePath, node.kind, rawTargetDir)
+      ) {
+        setDropTargetDir(rawTargetDir);
+        props.onRootDropStateChange?.(rawTargetDir === "");
 
-  useEffect(() => {
-    const onBlur = () => {
-      if (dragSessionRef.current?.active) {
-        cleanupDragRef.current();
-      } else {
-        dragSessionRef.current = null;
+        // Auto-expand collapsed folder after ~500ms hover
+        if (rawTargetDir !== "" && !props.expandedFolders[rawTargetDir]) {
+          if (hoverExpandDirRef.current !== rawTargetDir) {
+            clearHoverExpandTimer();
+            hoverExpandDirRef.current = rawTargetDir;
+            hoverExpandTimerRef.current = setTimeout(() => {
+              hoverExpandTimerRef.current = null;
+              hoverExpandDirRef.current = null;
+              props.onExpandFolder(rawTargetDir);
+            }, AUTO_EXPAND_HOVER_MS);
+          }
+        } else {
+          clearHoverExpandTimer();
+        }
+        return rawTargetDir;
       }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dragSessionRef.current) {
-        event.preventDefault();
-        cleanupDragRef.current();
-      }
-    };
-    const onWindowPointerEnd = (event: PointerEvent) => {
-      const session = dragSessionRef.current;
-      if (session && session.pointerId === event.pointerId) {
-        cleanupDragRef.current();
-      }
-    };
-    window.addEventListener("blur", onBlur);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointerup", onWindowPointerEnd);
-    window.addEventListener("pointercancel", onWindowPointerEnd);
-    return () => {
-      window.removeEventListener("blur", onBlur);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("pointerup", onWindowPointerEnd);
-      window.removeEventListener("pointercancel", onWindowPointerEnd);
+
       clearHoverExpandTimer();
-      if (dragSessionRef.current) {
-        dragGuard.release(dragSessionRef.current.ownerId);
-        dragSessionRef.current = null;
-        document.body.classList.remove("is-dragging-item");
+      setDropTargetDir(null);
+      props.onRootDropStateChange?.(false);
+      return null;
+    },
+    onDrop: (node, targetDir) => {
+      if (targetDir !== null) {
+        void props.onMoveEntry(node.relativePath, targetDir);
       }
-    };
-  }, []);
+    },
+    onCleanup: () => {
+      clearHoverExpandTimer();
+      setDropTargetDir(null);
+      props.onRootDropStateChange?.(false);
+    },
+  });
 
   useEffect(() => {
     const target = props.revealTarget;
@@ -489,117 +450,6 @@ export function FileTree(props: FileTreeProps) {
       clearTimeout(timer);
     };
   }, [props.revealTarget]);
-
-  const handleRowPointerDown = (
-    node: TreeNode,
-    event: React.PointerEvent<HTMLDivElement>,
-  ) => {
-    if (event.button !== 0 || dragGuard.isActive()) {
-      return;
-    }
-    dragSessionRef.current = {
-      ownerId: `explorer-entry:${node.relativePath}:${event.pointerId}`,
-      pointerId: event.pointerId,
-      captureEl: event.currentTarget,
-      node,
-      startX: event.clientX,
-      startY: event.clientY,
-      active: false,
-      dropDir: null,
-    };
-  };
-
-  const handleRowPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) {
-      return;
-    }
-
-    if (!session.active) {
-      if (
-        !hasExceededDragThreshold(
-          session.startX,
-          session.startY,
-          event.clientX,
-          event.clientY,
-        )
-      ) {
-        return;
-      }
-      if (!dragGuard.tryAcquire("explorer-entry", session.ownerId)) {
-        dragSessionRef.current = null;
-        return;
-      }
-      session.active = true;
-      suppressClickRef.current = true;
-      window.getSelection()?.removeAllRanges();
-      session.captureEl.setPointerCapture(event.pointerId);
-      document.body.classList.add("is-dragging-item");
-      setDraggingNode(session.node);
-    }
-
-    const gx = Math.round(event.clientX + 12);
-    const gy = Math.round(event.clientY + 12);
-    ghostPosRef.current = { x: gx, y: gy };
-    if (ghostRef.current) {
-      ghostRef.current.style.setProperty("--drag-x", `${gx}px`);
-      ghostRef.current.style.setProperty("--drag-y", `${gy}px`);
-    }
-
-    const hit = document.elementFromPoint(event.clientX, event.clientY);
-    const dropZone = hit?.closest<HTMLElement>("[data-tree-drop-dir]");
-    const rawTargetDir = dropZone?.dataset.treeDropDir;
-
-    if (
-      rawTargetDir !== undefined &&
-      canDropExplorerEntry(session.node.relativePath, session.node.kind, rawTargetDir)
-    ) {
-      session.dropDir = rawTargetDir;
-      setDropTargetDir(rawTargetDir);
-      props.onRootDropStateChange?.(rawTargetDir === "");
-
-      // Auto-expand collapsed folder after ~500ms hover
-      if (rawTargetDir !== "" && !expandedRef.current[rawTargetDir]) {
-        if (hoverExpandDirRef.current !== rawTargetDir) {
-          clearHoverExpandTimer();
-          hoverExpandDirRef.current = rawTargetDir;
-          hoverExpandTimerRef.current = setTimeout(() => {
-            hoverExpandTimerRef.current = null;
-            hoverExpandDirRef.current = null;
-            props.onExpandFolder(rawTargetDir);
-          }, AUTO_EXPAND_HOVER_MS);
-        }
-      } else {
-        clearHoverExpandTimer();
-      }
-      return;
-    }
-
-    clearHoverExpandTimer();
-    session.dropDir = null;
-    setDropTargetDir(null);
-    props.onRootDropStateChange?.(false);
-  };
-
-  const handleRowPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) {
-      return;
-    }
-    const wasActive = session.active;
-    const sourcePath = session.node.relativePath;
-    const targetDir = session.dropDir;
-    cleanupDrag();
-
-    if (wasActive && targetDir !== null) {
-      void props.onMoveEntry(sourcePath, targetDir);
-    }
-    if (wasActive) {
-      requestAnimationFrame(() => {
-        suppressClickRef.current = false;
-      });
-    }
-  };
 
   const handleCommitRename = async (relativePath: string, newName: string) => {
     props.onCancelRename();
@@ -636,17 +486,7 @@ export function FileTree(props: FileTreeProps) {
       />
 
       {draggingNode && (
-        <div
-          ref={(el) => {
-            ghostRef.current = el;
-            if (el) {
-              el.style.setProperty("--drag-x", `${ghostPosRef.current.x}px`);
-              el.style.setProperty("--drag-y", `${ghostPosRef.current.y}px`);
-            }
-          }}
-          className="drag-ghost"
-          aria-hidden="true"
-        >
+        <div ref={ghostRefCallback} className="drag-ghost" aria-hidden="true">
           {draggingNode.kind === "folder" ? <FolderIcon /> : <FileIcon />}
           <span>{draggingNode.name}</span>
         </div>

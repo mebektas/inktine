@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyIndexEntryCreated,
   applyIndexEntryDeleted,
   applyIndexEntryMoved,
   applyIndexFileTagsUpdate,
@@ -74,9 +75,22 @@ describe("VaultBarIndex", () => {
     ]);
   });
 
-  it("applies incremental watcher updates for file edits, moves, and deletions", () => {
-    let next = applyIndexFileTagsUpdate(
-      SAMPLE_INDEX,
+  it("applies incremental watcher updates for file creation, edits, moves, and deletions", () => {
+    let next = applyIndexEntryCreated(SAMPLE_INDEX, {
+      kind: "file",
+      relativePath: "journal/new.md",
+      name: "new.md",
+    });
+    next = applyIndexEntryCreated(next, {
+      kind: "folder",
+      relativePath: "journal/drafts",
+      name: "drafts",
+    });
+    expect(next.files.some((f) => f.relativePath === "journal/new.md")).toBe(true);
+    expect(next.folders).toContain("journal/drafts");
+
+    next = applyIndexFileTagsUpdate(
+      next,
       "journal/2026-12-06.md",
       ["daily", "release"],
     );
@@ -91,7 +105,10 @@ describe("VaultBarIndex", () => {
     ).toBe(true);
 
     next = applyIndexEntryDeleted(next, "archive/docs");
-    expect(next.files.map((f) => f.relativePath)).toEqual(["journal/2026-12-06.md"]);
-    expect(next.folders).toEqual(["journal"]);
+    expect(next.files.map((f) => f.relativePath)).toEqual([
+      "journal/2026-12-06.md",
+      "journal/new.md",
+    ]);
+    expect(next.folders).toEqual(["journal", "journal/drafts"]);
   });
 });

@@ -490,46 +490,7 @@ export function closePane(root: LayoutNode, paneId: string): LayoutNode {
     };
   }
 
-  const remove = (node: LayoutNode): LayoutNode | null => {
-    if (node.kind === "leaf") {
-      return node.id === paneId ? null : node;
-    }
-
-    let changed = false;
-    const keptChildren: LayoutNode[] = [];
-    const keptSizes: number[] = [];
-
-    for (let i = 0; i < node.children.length; i += 1) {
-      const child = node.children[i];
-      const next = remove(child);
-      if (next !== child) {
-        changed = true;
-      }
-      if (next !== null) {
-        keptChildren.push(next);
-        keptSizes.push(node.sizes[i] ?? 1 / node.children.length);
-      }
-    }
-
-    if (!changed) {
-      return node;
-    }
-    if (keptChildren.length === 0) {
-      return null;
-    }
-    if (keptChildren.length === 1) {
-      return keptChildren[0];
-    }
-
-    return flattenAndNormalizeSplit(
-      node.id,
-      node.direction,
-      keptChildren,
-      keptSizes,
-    );
-  };
-
-  const result = remove(root);
+  const result = pruneCollapsedLeaves(root, new Set([paneId]));
   if (result !== null) {
     return result;
   }
@@ -1169,8 +1130,7 @@ export function restoreLayout(
   const seenSingletons = new Set<string>();
   const seenNodeIds = new Set<string>();
   const collapsedLeafIds = new Set<string>();
-  let paneSeq = 0;
-  let splitSeq = 0;
+  const seq = { pane: 0, split: 0 };
 
   const allocUniqueNodeId = (raw: string, prefix: "pane" | "split"): string => {
     const trimmed = raw.trim();
@@ -1179,20 +1139,11 @@ export function restoreLayout(
       return trimmed;
     }
     while (true) {
-      if (prefix === "pane") {
-        paneSeq += 1;
-        const candidate = `pane-${paneSeq}`;
-        if (!seenNodeIds.has(candidate)) {
-          seenNodeIds.add(candidate);
-          return candidate;
-        }
-      } else {
-        splitSeq += 1;
-        const candidate = `split-${splitSeq}`;
-        if (!seenNodeIds.has(candidate)) {
-          seenNodeIds.add(candidate);
-          return candidate;
-        }
+      seq[prefix] += 1;
+      const candidate = `${prefix}-${seq[prefix]}`;
+      if (!seenNodeIds.has(candidate)) {
+        seenNodeIds.add(candidate);
+        return candidate;
       }
     }
   };

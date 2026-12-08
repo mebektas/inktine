@@ -3,7 +3,6 @@ import {
   DEFAULT_LEFT_SIDEBAR_PANELS,
   DEFAULT_RIGHT_SIDEBAR_PANELS,
 } from "./dragGuard";
-import { createAsyncPersister, type AsyncPersister } from "./themeEngine";
 
 export const DEFAULT_PANEL_WIDTH = 260;
 export const MIN_PANEL_WIDTH = 180;
@@ -89,17 +88,4 @@ export function applyPanelWidthCssVar(
 export function applyAllPanelWidthCssVars(settings: AppSettings): void {
   applyPanelWidthCssVar("--sidebar-width", settings.leftSidebarWidth);
   applyPanelWidthCssVar("--right-panel-width", settings.rightPanelWidth);
-}
-
-export type SettingsPersister = AsyncPersister<AppSettings>;
-
-/**
- * Serializes `AppSettings` writes and coalesces rapid updates so only the latest
- * snapshot is persisted after an in-flight write completes.
- */
-export function createSettingsPersister(
-  write: (settings: AppSettings) => Promise<AppSettings>,
-  onError: (err: unknown) => void,
-): SettingsPersister {
-  return createAsyncPersister(write, onError);
 }

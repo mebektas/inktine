@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { baseNameFromRelativePath } from "../lib/relativePath";
+import { useEscapeKey } from "../lib/useEscapeKey";
 
 export interface PermanentDeleteRequest {
   relativePath: string;
@@ -26,15 +27,9 @@ export function PermanentDeleteModal({
     requestAnimationFrame(() => {
       cancelBtnRef.current?.focus();
     });
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onCancel, request]);
+  }, [request]);
+
+  useEscapeKey(Boolean(request), onCancel);
 
   if (!request) {
     return null;

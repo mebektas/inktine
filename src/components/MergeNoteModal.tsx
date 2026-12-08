@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { baseNameFromRelativePath, parentRelativePath } from "../lib/relativePath";
+import { useEscapeKey } from "../lib/useEscapeKey";
 import type { TreeNode } from "../types/vault";
 import { CloseIcon, FileIcon } from "./Icons";
 
@@ -70,19 +71,7 @@ export function MergeNoteModal({
     activeItem?.scrollIntoView({ block: "nearest" });
   }, [selectedIndex, sourcePath]);
 
-  useEffect(() => {
-    if (!sourcePath) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onClose, sourcePath]);
+  useEscapeKey(Boolean(sourcePath), onClose);
 
   if (!sourcePath) {
     return null;

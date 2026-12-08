@@ -6,12 +6,9 @@ import {
   getBookmarkNodeKey,
   listBookmarkGroups,
 } from "../core/bookmarks";
-import {
-  AUTO_EXPAND_HOVER_MS,
-  dragGuard,
-  hasExceededDragThreshold,
-} from "../core/dragGuard";
+import { AUTO_EXPAND_HOVER_MS } from "../core/dragGuard";
 import { baseNameFromRelativePath, parentRelativePath } from "../lib/relativePath";
+import { usePointerDrag } from "../lib/usePointerDrag";
 import type {
   BookmarkGroupItem,
   BookmarkItem,
@@ -24,7 +21,7 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from "./ContextMenu";
-import { createInlineNameHandlers, type OpenFileOptions } from "./FileTree";
+import { InlineNameForm, type OpenFileOptions } from "./FileTree";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -51,61 +48,6 @@ export interface BookmarksPanelProps {
   onDeleteGroup: (groupId: string) => void;
   onReorderBookmarkNode: (nodeKey: string, direction: -1 | 1) => void;
   onMoveBookmarkNode: (nodeKey: string, targetGroupId: string | null) => void;
-}
-
-interface InlineFolderInputProps {
-  initialValue: string;
-  placeholder: string;
-  onSubmit: (value: string) => void;
-  onCancel: () => void;
-}
-
-function InlineFolderInput({
-  initialValue,
-  placeholder,
-  onSubmit,
-  onCancel,
-}: InlineFolderInputProps) {
-  const [value, setValue] = useState(initialValue);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const settledRef = useRef(false);
-  const handlers = createInlineNameHandlers(settledRef, onSubmit, onCancel);
-
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!input) {
-      return;
-    }
-    input.scrollIntoView({ block: "nearest" });
-    input.focus();
-    input.select();
-  }, []);
-
-  return (
-    <form
-      className="tree-inline-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        handlers.submit(value);
-      }}
-    >
-      <input
-        ref={inputRef}
-        type="text"
-        className="tree-inline-input"
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={() => handlers.blur(value, initialValue)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            handlers.cancel();
-          }
-        }}
-      />
-    </form>
-  );
 }
 
 interface BookmarkBranchProps {
@@ -183,9 +125,10 @@ function BookmarkBranch({
           return (
             <div key={nodeKey}>
               {isRenaming ? (
-                <InlineFolderInput
+                <InlineNameForm
                   initialValue={item.title}
                   placeholder="Folder name"
+                  selectStemOnly={false}
                   onSubmit={(nextTitle) => onCommitRenameGroup(item.id, nextTitle)}
                   onCancel={onCancelRenameGroup}
                 />
@@ -271,9 +214,10 @@ function BookmarkBranch({
                   data-bookmark-drop-group={item.id}
                 >
                   {creatingInGroupId === item.id && (
-                    <InlineFolderInput
+                    <InlineNameForm
                       initialValue=""
                       placeholder="New subfolder name"
+                      selectStemOnly={false}
                       onSubmit={(title) => onSubmitNewGroup(title, item.id)}
                       onCancel={onCancelNewGroup}
                     />
@@ -432,36 +376,11 @@ export function BookmarksPanel({
     string | null | undefined
   >(undefined);
 
-  const [draggingItem, setDraggingItem] = useState<{
-    key: string;
-    label: string;
-    kind: BookmarkItem["kind"];
-  } | null>(null);
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
   const [isRootDropTarget, setIsRootDropTarget] = useState(false);
 
-  const ghostRef = useRef<HTMLDivElement | null>(null);
-  const ghostPosRef = useRef<{ x: number; y: number }>({ x: -9999, y: -9999 });
-  const suppressClickRef = useRef(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverGroupRef = useRef<string | null>(null);
-  const bookmarksRef = useRef(bookmarks);
-  bookmarksRef.current = bookmarks;
-  const expandedGroupsRef = useRef(expandedGroups);
-  expandedGroupsRef.current = expandedGroups;
-
-  const dragSessionRef = useRef<{
-    ownerId: string;
-    pointerId: number;
-    captureEl: HTMLDivElement;
-    nodeKey: string;
-    label: string;
-    kind: BookmarkItem["kind"];
-    startX: number;
-    startY: number;
-    active: boolean;
-    targetGroupId: string | null | undefined;
-  } | null>(null);
 
   const closeMenu = useCallback(() => setContextMenu(null), []);
 
@@ -485,63 +404,65 @@ export function BookmarksPanel({
     hoverGroupRef.current = null;
   }, []);
 
-  const cleanupDrag = useCallback(() => {
-    const session = dragSessionRef.current;
-    if (!session) {
-      return;
-    }
-    clearHoverTimer();
-    if (session.captureEl.hasPointerCapture(session.pointerId)) {
-      session.captureEl.releasePointerCapture(session.pointerId);
-    }
-    dragGuard.release(session.ownerId);
-    dragSessionRef.current = null;
-    setDraggingItem(null);
-    setDropTargetGroupId(null);
-    setIsRootDropTarget(false);
-    document.body.classList.remove("is-dragging-item");
-  }, [clearHoverTimer]);
+  const {
+    draggingPayload: draggingItem,
+    suppressClickRef,
+    ghostRefCallback,
+    startPointerDown,
+    handlePointerMove: handleRowPointerMove,
+    handlePointerUp: handleRowPointerUp,
+  } = usePointerDrag<
+    { key: string; label: string; kind: BookmarkItem["kind"] },
+    string | null | undefined,
+    HTMLDivElement
+  >({
+    kind: "bookmark",
+    getOwnerId: (payload, pointerId) => `bookmark:${payload.key}:${pointerId}`,
+    initialTarget: undefined,
+    onMove: (payload, clientX, clientY) => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const dropZone = hit?.closest<HTMLElement>("[data-bookmark-drop-group]");
+      const rawGroup = dropZone?.dataset.bookmarkDropGroup;
 
-  const cleanupDragRef = useRef(cleanupDrag);
-  cleanupDragRef.current = cleanupDrag;
+      let validTarget: string | null | undefined = undefined;
+      if (rawGroup !== undefined) {
+        const candidateGroupId = rawGroup === "" ? null : rawGroup;
+        if (canMoveBookmarkNode(bookmarks, payload.key, candidateGroupId)) {
+          validTarget = candidateGroupId;
+        }
+      }
 
-  useEffect(() => {
-    const onCancelGlobal = () => {
-      if (dragSessionRef.current?.active) {
-        cleanupDragRef.current();
+      setDropTargetGroupId(typeof validTarget === "string" ? validTarget : null);
+      setIsRootDropTarget(validTarget === null);
+
+      if (typeof validTarget === "string" && !expandedGroups[validTarget]) {
+        if (hoverGroupRef.current !== validTarget) {
+          clearHoverTimer();
+          hoverGroupRef.current = validTarget;
+          hoverTimerRef.current = setTimeout(() => {
+            setExpandedGroups((prev) => ({ ...prev, [validTarget]: true }));
+            hoverTimerRef.current = null;
+          }, AUTO_EXPAND_HOVER_MS);
+        }
       } else {
-        dragSessionRef.current = null;
+        clearHoverTimer();
       }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dragSessionRef.current) {
-        event.preventDefault();
-        cleanupDragRef.current();
+      return validTarget;
+    },
+    onDrop: (payload, targetGroupId) => {
+      if (targetGroupId !== undefined) {
+        if (targetGroupId !== null) {
+          setExpandedGroups((prev) => ({ ...prev, [targetGroupId]: true }));
+        }
+        onMoveBookmarkNode(payload.key, targetGroupId);
       }
-    };
-    const onWindowPointerEnd = (event: PointerEvent) => {
-      const session = dragSessionRef.current;
-      if (session && session.pointerId === event.pointerId) {
-        cleanupDragRef.current();
-      }
-    };
-    window.addEventListener("blur", onCancelGlobal);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointerup", onWindowPointerEnd);
-    window.addEventListener("pointercancel", onWindowPointerEnd);
-    return () => {
-      window.removeEventListener("blur", onCancelGlobal);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("pointerup", onWindowPointerEnd);
-      window.removeEventListener("pointercancel", onWindowPointerEnd);
+    },
+    onCleanup: () => {
       clearHoverTimer();
-      if (dragSessionRef.current) {
-        dragGuard.release(dragSessionRef.current.ownerId);
-        dragSessionRef.current = null;
-        document.body.classList.remove("is-dragging-item");
-      }
-    };
-  }, [clearHoverTimer]);
+      setDropTargetGroupId(null);
+      setIsRootDropTarget(false);
+    },
+  });
 
   const handleToggleGroup = useCallback((groupId: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
@@ -726,116 +647,10 @@ export function BookmarksPanel({
     label: string,
     event: React.PointerEvent<HTMLDivElement>,
   ) => {
-    if (event.button !== 0 || dragGuard.isActive()) {
-      return;
-    }
-    const nodeKey = getBookmarkNodeKey(item);
-    dragSessionRef.current = {
-      ownerId: `bookmark:${nodeKey}:${event.pointerId}`,
-      pointerId: event.pointerId,
-      captureEl: event.currentTarget,
-      nodeKey,
-      label,
-      kind: item.kind,
-      startX: event.clientX,
-      startY: event.clientY,
-      active: false,
-      targetGroupId: undefined,
-    };
-  };
-
-  const handleRowPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) {
-      return;
-    }
-
-    if (!session.active) {
-      if (
-        !hasExceededDragThreshold(
-          session.startX,
-          session.startY,
-          event.clientX,
-          event.clientY,
-        )
-      ) {
-        return;
-      }
-      if (!dragGuard.tryAcquire("bookmark", session.ownerId)) {
-        dragSessionRef.current = null;
-        return;
-      }
-      session.active = true;
-      suppressClickRef.current = true;
-      window.getSelection()?.removeAllRanges();
-      session.captureEl.setPointerCapture(event.pointerId);
-      document.body.classList.add("is-dragging-item");
-      setDraggingItem({
-        key: session.nodeKey,
-        label: session.label,
-        kind: session.kind,
-      });
-    }
-
-    const gx = Math.round(event.clientX + 12);
-    const gy = Math.round(event.clientY + 12);
-    ghostPosRef.current = { x: gx, y: gy };
-    if (ghostRef.current) {
-      ghostRef.current.style.setProperty("--drag-x", `${gx}px`);
-      ghostRef.current.style.setProperty("--drag-y", `${gy}px`);
-    }
-
-    const hit = document.elementFromPoint(event.clientX, event.clientY);
-    const dropZone = hit?.closest<HTMLElement>("[data-bookmark-drop-group]");
-    const rawGroup = dropZone?.dataset.bookmarkDropGroup;
-
-    let validTarget: string | null | undefined = undefined;
-    if (rawGroup !== undefined) {
-      const candidateGroupId = rawGroup === "" ? null : rawGroup;
-      if (canMoveBookmarkNode(bookmarksRef.current, session.nodeKey, candidateGroupId)) {
-        validTarget = candidateGroupId;
-      }
-    }
-
-    session.targetGroupId = validTarget;
-    setDropTargetGroupId(typeof validTarget === "string" ? validTarget : null);
-    setIsRootDropTarget(validTarget === null);
-
-    if (typeof validTarget === "string" && !expandedGroupsRef.current[validTarget]) {
-      if (hoverGroupRef.current !== validTarget) {
-        clearHoverTimer();
-        hoverGroupRef.current = validTarget;
-        hoverTimerRef.current = setTimeout(() => {
-          setExpandedGroups((prev) => ({ ...prev, [validTarget]: true }));
-          hoverTimerRef.current = null;
-        }, AUTO_EXPAND_HOVER_MS);
-      }
-    } else {
-      clearHoverTimer();
-    }
-  };
-
-  const handleRowPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    const session = dragSessionRef.current;
-    if (!session || session.pointerId !== event.pointerId) {
-      return;
-    }
-
-    if (!session.active) {
-      dragSessionRef.current = null;
-      return;
-    }
-
-    const { nodeKey, targetGroupId } = session;
-    const shouldMove = event.type !== "pointercancel" && targetGroupId !== undefined;
-    cleanupDrag();
-
-    if (shouldMove) {
-      if (targetGroupId !== null) {
-        setExpandedGroups((prev) => ({ ...prev, [targetGroupId]: true }));
-      }
-      onMoveBookmarkNode(nodeKey, targetGroupId);
-    }
+    startPointerDown(
+      { key: getBookmarkNodeKey(item), label, kind: item.kind },
+      event,
+    );
   };
 
   return (
@@ -882,9 +697,10 @@ export function BookmarksPanel({
         ) : (
           <div className="bookmarks-list" role="tree" aria-label="Bookmarked items">
             {creatingTargetGroupId === null && (
-              <InlineFolderInput
+              <InlineNameForm
                 initialValue=""
                 placeholder="New folder name"
+                selectStemOnly={false}
                 onSubmit={(title) => handleSubmitNewFolder(title, null)}
                 onCancel={() => setCreatingTargetGroupId(undefined)}
               />
@@ -926,17 +742,7 @@ export function BookmarksPanel({
       </div>
 
       {draggingItem && (
-        <div
-          ref={(el) => {
-            ghostRef.current = el;
-            if (el) {
-              el.style.setProperty("--drag-x", `${ghostPosRef.current.x}px`);
-              el.style.setProperty("--drag-y", `${ghostPosRef.current.y}px`);
-            }
-          }}
-          className="drag-ghost"
-          aria-hidden="true"
-        >
+        <div ref={ghostRefCallback} className="drag-ghost" aria-hidden="true">
           <span className="drag-ghost-icon">
             {draggingItem.kind === "file" ? <FileIcon /> : <FolderIcon />}
           </span>

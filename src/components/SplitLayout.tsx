@@ -81,6 +81,7 @@ function SplitBranch({
   const dragStateRef = useRef<{
     ownerId: string;
     pointerId: number;
+    captureEl: HTMLDivElement;
     dividerIndex: number;
     startPos: number;
     startFirst: number;
@@ -94,6 +95,28 @@ function SplitBranch({
   const bodyResizeClass = isHorizontal ? "is-resizing-col" : "is-resizing-row";
   const normalizedSizes = normalizeSizes(split.sizes);
 
+  const cancelDrag = () => {
+    const drag = dragStateRef.current;
+    if (!drag) {
+      return;
+    }
+    if (drag.captureEl.hasPointerCapture(drag.pointerId)) {
+      drag.captureEl.releasePointerCapture(drag.pointerId);
+    }
+    applyPaneWeightVar(branchRefs.current[drag.dividerIndex] ?? null, drag.startFirst);
+    applyPaneWeightVar(
+      branchRefs.current[drag.dividerIndex + 1] ?? null,
+      drag.startSecond,
+    );
+    dragGuard.release(drag.ownerId);
+    dragStateRef.current = null;
+    setDraggingIndex(null);
+    document.body.classList.remove("is-resizing-col", "is-resizing-row");
+  };
+
+  const cancelDragRef = useRef(cancelDrag);
+  cancelDragRef.current = cancelDrag;
+
   useLayoutEffect(() => {
     branchRefs.current.length = split.children.length;
     if (dragStateRef.current) {
@@ -106,7 +129,18 @@ function SplitBranch({
   }, [split.sizes, split.children]);
 
   useEffect(() => {
+    const onBlur = () => cancelDragRef.current();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && dragStateRef.current) {
+        event.preventDefault();
+        cancelDragRef.current();
+      }
+    };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", onKeyDown, true);
       if (dragStateRef.current) {
         dragGuard.release(dragStateRef.current.ownerId);
         dragStateRef.current = null;
@@ -152,6 +186,7 @@ function SplitBranch({
     dragStateRef.current = {
       ownerId,
       pointerId: event.pointerId,
+      captureEl: event.currentTarget,
       dividerIndex,
       startPos: isHorizontal ? event.clientX : event.clientY,
       startFirst,
@@ -310,7 +345,7 @@ function SplitBranch({
                 onPointerDown={(e) => handlePointerDown(idx, e)}
                 onPointerMove={handlePointerMove}
                 onPointerUp={finishDrag}
-                onPointerCancel={finishDrag}
+                onPointerCancel={cancelDrag}
                 onDoubleClick={() => handleDoubleClick(idx)}
                 onKeyDown={(e) => handleKeyDown(idx, e)}
               />

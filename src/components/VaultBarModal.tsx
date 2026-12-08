@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  formatShortcutTokens,
-  type CommandDescriptor,
-} from "../core/commandRegistry";
+import type { CommandDescriptor } from "../core/commandRegistry";
 import {
   filterSettingsCatalog,
   type SettingCatalogEntry,
@@ -18,6 +15,7 @@ import {
 } from "../core/vaultBarIndex";
 import { isMacOS } from "../lib/platform";
 import { parentRelativePath } from "../lib/relativePath";
+import { useEscapeKey } from "../lib/useEscapeKey";
 import type {
   SpotlightFileEntry,
   VaultInfo,
@@ -32,6 +30,7 @@ import {
   SettingsIcon,
   TagIcon,
 } from "./Icons";
+import { ShortcutBadges } from "./ShortcutBadges";
 
 interface VaultBarModalProps {
   open: boolean;
@@ -190,20 +189,7 @@ export function VaultBarModal({
     activeEl?.scrollIntoView({ block: "nearest" });
   }, [open, selectedIndex]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onClose, open]);
+  useEscapeKey(open, onClose, { stopPropagation: true });
 
   if (!open) {
     return null;
@@ -427,10 +413,6 @@ export function VaultBarModal({
               }
 
               if (item.kind === "command") {
-                const tokens = formatShortcutTokens(
-                  getEffectiveShortcut(item.command.id),
-                  isMac,
-                );
                 return (
                   <button
                     key={`cmd:${item.command.id}`}
@@ -447,16 +429,12 @@ export function VaultBarModal({
                     <span className="vaultbar-item-title">
                       {item.displayTitle}
                     </span>
-                    {tokens.length > 0 && (
-                      <span className="kbd-group vaultbar-item-kbd">
-                        {tokens.map((token, tIdx) => (
-                          <span key={`${token}-${tIdx}`} className="kbd-part">
-                            {tIdx > 0 && <span className="kbd-plus">+</span>}
-                            <kbd className="kbd">{token}</kbd>
-                          </span>
-                        ))}
-                      </span>
-                    )}
+                    <ShortcutBadges
+                      shortcut={getEffectiveShortcut(item.command.id)}
+                      isMac={isMac}
+                      emptyLabel={null}
+                      className="vaultbar-item-kbd"
+                    />
                   </button>
                 );
               }

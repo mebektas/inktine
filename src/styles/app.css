@@ -81,8 +81,7 @@ input,
 textarea,
 [contenteditable="true"],
 .editor-textarea,
-.settings-rgb-code,
-.editor-error-text {
+.settings-rgb-code {
   user-select: text;
   -webkit-user-select: text;
 }

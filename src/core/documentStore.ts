@@ -1,3 +1,4 @@
+import { formatError } from "../lib/errors";
 import { isSameOrDescendantPath, remapRenamedPath } from "../lib/relativePath";
 import type { DocumentState } from "../types/vault";
 import type { VaultnEventBus } from "./eventBus";
@@ -5,12 +6,6 @@ import { Store } from "./store";
 import type { VaultService } from "./vaultService";
 
 const DEFAULT_AUTOSAVE_DELAY_MS = 350;
-
-function formatError(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err instanceof Error) return err.message;
-  return "Unexpected operation error";
-}
 
 interface OpenDocumentRecord {
   readonly docId: number;
@@ -236,7 +231,7 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     }
 
     if (record.state.externalConflict === "deleted") {
-      await this.recreateById(record.docId);
+      await this.saveById(record.docId, { force: true, recreate: true });
       return;
     }
 
@@ -482,59 +477,9 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     }
   }
 
-  private async recreateById(docId: number): Promise<void> {
-    const current = this.recordsById.get(docId);
-    if (!current || current.state.isLoading || current.state.loadFailed) {
-      return;
-    }
-    this.clearRecordTimer(current);
-
-    const savePath = current.relativePath;
-    const contentSnapshot = current.state.content;
-    current.state = {
-      ...current.state,
-      saveStatus: "saving",
-      errorMessage: null,
-    };
-    this.publishSnapshot();
-
-    try {
-      const result = await this.vaultService.recreateNote(savePath, contentSnapshot);
-      const latest = this.recordsById.get(docId);
-      if (!latest) {
-        return;
-      }
-      const unchanged = latest.state.content === contentSnapshot;
-      latest.state = {
-        ...latest.state,
-        savedContent: contentSnapshot,
-        lastKnownHash: result.hash,
-        lastKnownMtime: result.modifiedMs ?? null,
-        externalConflict: null,
-        saveStatus: unchanged ? "saved" : "dirty",
-        errorMessage: null,
-      };
-      this.publishSnapshot();
-      if (!unchanged && !latest.pendingClose && this.unsubscribers.length > 0) {
-        this.scheduleAutosave(latest);
-      }
-    } catch (err) {
-      const latest = this.recordsById.get(docId);
-      if (!latest) {
-        return;
-      }
-      latest.state = {
-        ...latest.state,
-        saveStatus: "error",
-        errorMessage: formatError(err),
-      };
-      this.publishSnapshot();
-    }
-  }
-
   private async saveById(
     docId: number,
-    options: { force?: boolean } = {},
+    options: { force?: boolean; recreate?: boolean } = {},
   ): Promise<void> {
     const initial = this.recordsById.get(docId);
     if (!initial) {
@@ -572,11 +517,13 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     let savePromise: Promise<void> | null = null;
     savePromise = (async () => {
       try {
-        const result = await this.vaultService.saveNote(
-          savePath,
-          contentSnapshot,
-          expectedHash,
-        );
+        const result = options.recreate
+          ? await this.vaultService.recreateNote(savePath, contentSnapshot)
+          : await this.vaultService.saveNote(
+              savePath,
+              contentSnapshot,
+              expectedHash,
+            );
         const latest = this.recordsById.get(docId);
         if (!latest) {
           return;

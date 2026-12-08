@@ -148,168 +148,127 @@ export function Sidebar({
 
   const handleNodeContextMenu = useCallback(
     (node: TreeNode, x: number, y: number) => {
+      const isFile = node.kind === "file";
       const bookmarked = isBookmarked(bookmarks, node.relativePath);
-      if (node.kind === "file") {
-        const items: ContextMenuEntry[] = [
-          {
-            kind: "item",
-            id: "open-new-tab",
-            label: "Open in New Tab",
-            onSelect: () => onOpenFile(node.relativePath, { openInNewTab: true }),
-          },
-          {
-            kind: "item",
-            id: "split-right",
-            label: "Split Right",
-            onSelect: () => onSplitFile(node.relativePath, "horizontal"),
-          },
-          {
-            kind: "item",
-            id: "split-down",
-            label: "Split Down",
-            onSelect: () => onSplitFile(node.relativePath, "vertical"),
-          },
-          { kind: "separator", id: "sep-edit" },
-          ...(bookmarked
-            ? ([
-                {
-                  kind: "item",
-                  id: "bookmark-edit",
-                  label: "Edit Bookmark...",
-                  onSelect: () => onRequestEditBookmark(node.relativePath),
-                },
-                {
-                  kind: "item",
-                  id: "bookmark-remove",
-                  label: "Remove Bookmark",
-                  onSelect: () => onRemoveBookmark(node.relativePath),
-                },
-              ] as ContextMenuEntry[])
-            : ([
-                {
-                  kind: "item",
-                  id: "bookmark-add",
-                  label: "Bookmark...",
-                  onSelect: () => onRequestAddBookmark(node.relativePath, "file"),
-                },
-              ] as ContextMenuEntry[])),
-          {
-            kind: "item",
-            id: "rename",
-            label: "Rename",
-            shortcut: "F2",
-            onSelect: () => onStartRename(node.relativePath),
-          },
-          {
-            kind: "item",
-            id: "duplicate",
-            label: "Duplicate",
-            onSelect: () => onDuplicateNote(node.relativePath),
-          },
-          {
-            kind: "item",
-            id: "merge",
-            label: "Merge with Note...",
-            onSelect: () => onRequestMergeNote(node.relativePath),
-          },
-          { kind: "separator", id: "sep-fs" },
-          {
-            kind: "item",
-            id: "reveal-fm",
-            label: "Reveal in File Manager",
-            onSelect: () => onRevealInFileManager(node.relativePath),
-          },
-          {
-            kind: "item",
-            id: "trash",
-            label: "Move to Trash",
-            danger: true,
-            onSelect: () => {
-              void onTrashEntry(node.relativePath);
+      const bookmarkItems: ContextMenuEntry[] = bookmarked
+        ? [
+            {
+              kind: "item",
+              id: "bookmark-edit",
+              label: "Edit Bookmark...",
+              onSelect: () => onRequestEditBookmark(node.relativePath),
             },
-          },
-        ];
-        setContextMenu({
-          x,
-          y,
-          label: `Actions for ${node.name}`,
-          items,
-        });
-        return;
-      }
+            {
+              kind: "item",
+              id: "bookmark-remove",
+              label: "Remove Bookmark",
+              onSelect: () => onRemoveBookmark(node.relativePath),
+            },
+          ]
+        : [
+            {
+              kind: "item",
+              id: "bookmark-add",
+              label: "Bookmark...",
+              onSelect: () => onRequestAddBookmark(node.relativePath, node.kind),
+            },
+          ];
 
-      const isExpanded = Boolean(expandedFolders[node.relativePath]);
+      const leadingItems: ContextMenuEntry[] = isFile
+        ? [
+            {
+              kind: "item",
+              id: "open-new-tab",
+              label: "Open in New Tab",
+              onSelect: () => onOpenFile(node.relativePath, { openInNewTab: true }),
+            },
+            {
+              kind: "item",
+              id: "split-right",
+              label: "Split Right",
+              onSelect: () => onSplitFile(node.relativePath, "horizontal"),
+            },
+            {
+              kind: "item",
+              id: "split-down",
+              label: "Split Down",
+              onSelect: () => onSplitFile(node.relativePath, "vertical"),
+            },
+          ]
+        : [
+            {
+              kind: "item",
+              id: "folder-new-note",
+              label: "New Note",
+              onSelect: () => onCreateSmartNote(node.relativePath),
+            },
+            {
+              kind: "item",
+              id: "folder-new-folder",
+              label: "New Folder",
+              onSelect: () => onCreateNewFolder(node.relativePath),
+            },
+          ];
+
+      const middleItems: ContextMenuEntry[] = isFile
+        ? [
+            {
+              kind: "item",
+              id: "duplicate",
+              label: "Duplicate",
+              onSelect: () => onDuplicateNote(node.relativePath),
+            },
+            {
+              kind: "item",
+              id: "merge",
+              label: "Merge with Note...",
+              onSelect: () => onRequestMergeNote(node.relativePath),
+            },
+          ]
+        : [
+            {
+              kind: "item",
+              id: "folder-toggle",
+              label: expandedFolders[node.relativePath] ? "Collapse" : "Expand",
+              onSelect: () => onToggleFolder(node.relativePath),
+            },
+          ];
+
       const items: ContextMenuEntry[] = [
+        ...leadingItems,
+        { kind: "separator", id: "sep-edit" },
+        ...bookmarkItems,
         {
           kind: "item",
-          id: "folder-new-note",
-          label: "New Note",
-          onSelect: () => onCreateSmartNote(node.relativePath),
-        },
-        {
-          kind: "item",
-          id: "folder-new-folder",
-          label: "New Folder",
-          onSelect: () => onCreateNewFolder(node.relativePath),
-        },
-        { kind: "separator", id: "sep-folder-edit" },
-        ...(bookmarked
-          ? ([
-              {
-                kind: "item",
-                id: "folder-bookmark-edit",
-                label: "Edit Bookmark...",
-                onSelect: () => onRequestEditBookmark(node.relativePath),
-              },
-              {
-                kind: "item",
-                id: "folder-bookmark-remove",
-                label: "Remove Bookmark",
-                onSelect: () => onRemoveBookmark(node.relativePath),
-              },
-            ] as ContextMenuEntry[])
-          : ([
-              {
-                kind: "item",
-                id: "folder-bookmark-add",
-                label: "Bookmark...",
-                onSelect: () => onRequestAddBookmark(node.relativePath, "folder"),
-              },
-            ] as ContextMenuEntry[])),
-        {
-          kind: "item",
-          id: "folder-rename",
+          id: "rename",
           label: "Rename",
           shortcut: "F2",
           onSelect: () => onStartRename(node.relativePath),
         },
+        ...middleItems,
+        { kind: "separator", id: "sep-fs" },
         {
           kind: "item",
-          id: "folder-toggle",
-          label: isExpanded ? "Collapse" : "Expand",
-          onSelect: () => onToggleFolder(node.relativePath),
-        },
-        { kind: "separator", id: "sep-folder-fs" },
-        {
-          kind: "item",
-          id: "folder-reveal",
+          id: "reveal-fm",
           label: "Reveal in File Manager",
           onSelect: () => onRevealInFileManager(node.relativePath),
         },
         {
           kind: "item",
-          id: "folder-trash",
+          id: "trash",
           label: "Move to Trash",
+          shortcut: "Del",
           danger: true,
           onSelect: () => {
             void onTrashEntry(node.relativePath);
           },
         },
       ];
+
       setContextMenu({
         x,
         y,
-        label: `Actions for folder ${node.name}`,
+        label: isFile ? `Actions for ${node.name}` : `Actions for folder ${node.name}`,
         items,
       });
     },

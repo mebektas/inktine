@@ -36,6 +36,24 @@ export function getSiblingNamesInTree(
   return siblings ? siblings.map((node) => node.name) : [];
 }
 
+function pickUniqueName(
+  existingNames: readonly string[],
+  firstCandidate: string,
+  numberedCandidate: (suffix: number) => string,
+): string {
+  const taken = new Set(existingNames.map((name) => name.toLowerCase()));
+  if (!taken.has(firstCandidate.toLowerCase())) {
+    return firstCandidate;
+  }
+  for (let suffix = 1; suffix <= 10_000; suffix += 1) {
+    const candidate = numberedCandidate(suffix);
+    if (!taken.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return numberedCandidate(Date.now());
+}
+
 /**
  * Generates a smart dated note filename (`YYYY-MM-DD.ext`, or `YYYY-MM-DD-1.ext`, ...)
  * avoiding case-insensitive collisions against `existingNames`.
@@ -46,39 +64,20 @@ export function computeSmartDatedNoteName(
   date: Date = new Date(),
 ): string {
   const cleanExt = defaultExtension.trim().replace(/^\.+/, "").toLowerCase() || "md";
-  const taken = new Set(existingNames.map((name) => name.toLowerCase()));
   const stamp = formatLocalDateStamp(date);
-
-  const first = `${stamp}.${cleanExt}`;
-  if (!taken.has(first.toLowerCase())) {
-    return first;
-  }
-
-  for (let suffix = 1; suffix <= 10_000; suffix += 1) {
-    const candidate = `${stamp}-${suffix}.${cleanExt}`;
-    if (!taken.has(candidate.toLowerCase())) {
-      return candidate;
-    }
-  }
-
-  return `${stamp}-${Date.now()}.${cleanExt}`;
+  return pickUniqueName(
+    existingNames,
+    `${stamp}.${cleanExt}`,
+    (suffix) => `${stamp}-${suffix}.${cleanExt}`,
+  );
 }
 
 export function computeNewFolderName(existingNames: readonly string[]): string {
-  const taken = new Set(existingNames.map((name) => name.toLowerCase()));
-  const base = "Untitled Folder";
-  if (!taken.has(base.toLowerCase())) {
-    return base;
-  }
-
-  for (let suffix = 1; suffix <= 10_000; suffix += 1) {
-    const candidate = `${base} ${suffix}`;
-    if (!taken.has(candidate.toLowerCase())) {
-      return candidate;
-    }
-  }
-
-  return `${base} ${Date.now()}`;
+  return pickUniqueName(
+    existingNames,
+    "Untitled Folder",
+    (suffix) => `Untitled Folder ${suffix}`,
+  );
 }
 
 export function getAncestorFolderPaths(relativePath: string): string[] {

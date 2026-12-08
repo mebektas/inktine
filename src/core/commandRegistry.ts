@@ -323,6 +323,25 @@ function resolveCanonicalCodeFromEvent(event: KeyEventLike): string | null {
   return normalizeCode(event.code);
 }
 
+export function getModifierTokensFromEvent(
+  event: Pick<KeyEventLike, "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+  isMac: boolean = isMacOS(),
+): string[] {
+  const tokens: string[] = [];
+  if (isMac) {
+    if (event.ctrlKey) tokens.push("Ctrl");
+    if (event.altKey) tokens.push("Option");
+    if (event.shiftKey) tokens.push("Shift");
+    if (event.metaKey) tokens.push("\u2318");
+  } else {
+    if (event.ctrlKey) tokens.push("Ctrl");
+    if (event.metaKey) tokens.push("Super");
+    if (event.altKey) tokens.push("Alt");
+    if (event.shiftKey) tokens.push("Shift");
+  }
+  return tokens;
+}
+
 /**
  * Process a keydown event during interactive hotkey recording.
  * Returns live modifier chips while modifiers are held, cancels on Escape,
@@ -340,19 +359,7 @@ export function captureShortcutFromKeyEvent(
   }
 
   if (MODIFIER_CODES.has(event.code) || (event.key && MODIFIER_KEYS.has(event.key))) {
-    const tokens: string[] = [];
-    if (isMac) {
-      if (event.ctrlKey) tokens.push("Ctrl");
-      if (event.altKey) tokens.push("Option");
-      if (event.shiftKey) tokens.push("Shift");
-      if (event.metaKey) tokens.push("\u2318");
-    } else {
-      if (event.ctrlKey) tokens.push("Ctrl");
-      if (event.metaKey) tokens.push("Super");
-      if (event.altKey) tokens.push("Alt");
-      if (event.shiftKey) tokens.push("Shift");
-    }
-    return { kind: "modifiers", tokens };
+    return { kind: "modifiers", tokens: getModifierTokensFromEvent(event, isMac) };
   }
 
   const code = resolveCanonicalCodeFromEvent(event);
@@ -493,10 +500,6 @@ export class CommandRegistry {
 
   setSuspended(suspended: boolean): void {
     this.suspended = suspended;
-  }
-
-  isSuspended(): boolean {
-    return this.suspended;
   }
 
   register(command: CommandDescriptor): () => void {

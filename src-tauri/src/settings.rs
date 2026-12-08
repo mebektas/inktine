@@ -55,20 +55,34 @@ fn write_config_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
     atomic_write_file(path, &json)
 }
 
-/// Read `.vaultn/<file>` as untrusted data. Missing files yield defaults; malformed JSON is an error.
-fn read_vault_json<T: DeserializeOwned + Default>(vault_root: &Path, file_name: &str) -> Result<T, String> {
+/// Read `.vaultn/<file>` as untrusted data. Missing files yield defaults; malformed JSON
+/// either falls back to defaults or returns an error depending on `fallback_on_malformed`.
+fn read_vault_json<T: DeserializeOwned + Default>(
+    vault_root: &Path,
+    file_name: &str,
+    fallback_on_malformed: bool,
+) -> Result<T, String> {
     let path = resolve_vault_meta_file(vault_root, file_name)?;
     match fs::symlink_metadata(&path) {
         Ok(_) => {
             let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-            serde_json::from_str::<T>(&raw).map_err(|e| format!("Invalid {file_name}: {e}"))
+            if fallback_on_malformed {
+                Ok(serde_json::from_str::<T>(&raw).unwrap_or_default())
+            } else {
+                serde_json::from_str::<T>(&raw).map_err(|e| format!("Invalid {file_name}: {e}"))
+            }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(err) => Err(format!("Failed to inspect {file_name}: {err}")),
     }
 }
 
-fn write_vault_json<T: Serialize>(vault_root: &Path, file_name: &str, value: &T) -> Result<(), String> {
+fn write_vault_json<T: Serialize>(
+    vault_root: &Path,
+    file_name: &str,
+    value: &T,
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<(), String> {
     let meta_dir = vault_root.join(VAULT_META_DIR);
     match fs::symlink_metadata(&meta_dir) {
         Ok(_) => {}
@@ -82,6 +96,9 @@ fn write_vault_json<T: Serialize>(vault_root: &Path, file_name: &str, value: &T)
     let path = resolve_vault_meta_file(vault_root, file_name)?;
     let json = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("Failed to serialize {file_name}: {e}"))?;
+    if let Some(registry) = self_writes {
+        registry.record(path.clone(), sha256_hex(&json));
+    }
     atomic_write_file(&path, &json)
 }
 
@@ -128,43 +145,34 @@ pub fn load_keybindings(app: &AppHandle) -> Result<KeybindingsMap, String> {
 }
 
 pub fn load_vault_settings(vault_root: &Path) -> Result<VaultSettings, String> {
-    Ok(read_vault_json::<VaultSettings>(vault_root, VAULT_SETTINGS_FILE)?.sanitized())
+    Ok(read_vault_json::<VaultSettings>(vault_root, VAULT_SETTINGS_FILE, false)?.sanitized())
 }
 
 pub fn save_vault_settings(vault_root: &Path, settings: &VaultSettings) -> Result<VaultSettings, String> {
     let sanitized = settings.clone().sanitized();
-    write_vault_json(vault_root, VAULT_SETTINGS_FILE, &sanitized)?;
+    write_vault_json(vault_root, VAULT_SETTINGS_FILE, &sanitized, None)?;
     Ok(sanitized)
 }
 
 pub fn load_vault_theme(vault_root: &Path) -> Result<VaultTheme, String> {
-    Ok(read_vault_json::<VaultTheme>(vault_root, VAULT_THEME_FILE)?.sanitized())
+    Ok(read_vault_json::<VaultTheme>(vault_root, VAULT_THEME_FILE, false)?.sanitized())
 }
 
 pub fn save_vault_theme(vault_root: &Path, theme: &VaultTheme) -> Result<VaultTheme, String> {
     let sanitized = theme.clone().sanitized();
-    write_vault_json(vault_root, VAULT_THEME_FILE, &sanitized)?;
+    write_vault_json(vault_root, VAULT_THEME_FILE, &sanitized, None)?;
     Ok(sanitized)
 }
 
 /// Load `.vaultn/layout.json`. Missing or malformed JSON safely falls back to the default layout,
 /// while symlinked `.vaultn` or `layout.json` entries are still rejected.
 pub fn load_vault_layout(vault_root: &Path) -> Result<VaultLayout, String> {
-    let path = resolve_vault_meta_file(vault_root, VAULT_LAYOUT_FILE)?;
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {
-            let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-            let parsed = serde_json::from_str::<VaultLayout>(&raw).unwrap_or_default();
-            Ok(parsed.sanitized())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(VaultLayout::default()),
-        Err(err) => Err(format!("Failed to inspect {VAULT_LAYOUT_FILE}: {err}")),
-    }
+    Ok(read_vault_json::<VaultLayout>(vault_root, VAULT_LAYOUT_FILE, true)?.sanitized())
 }
 
 pub fn save_vault_layout(vault_root: &Path, layout: &VaultLayout) -> Result<VaultLayout, String> {
     let sanitized = layout.clone().sanitized();
-    write_vault_json(vault_root, VAULT_LAYOUT_FILE, &sanitized)?;
+    write_vault_json(vault_root, VAULT_LAYOUT_FILE, &sanitized, None)?;
     Ok(sanitized)
 }
 
@@ -172,17 +180,8 @@ pub fn save_vault_layout(vault_root: &Path, layout: &VaultLayout) -> Result<Vaul
 /// Missing or malformed JSON safely falls back to an empty list; symlinked `.vaultn` or
 /// `bookmarks.json` files are rejected.
 pub fn load_vault_bookmarks(vault_root: &Path) -> Result<VaultBookmarks, String> {
-    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
-    let mut bookmarks = match fs::symlink_metadata(&path) {
-        Ok(_) => {
-            let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-            serde_json::from_str::<VaultBookmarks>(&raw)
-                .unwrap_or_default()
-                .sanitized()
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => VaultBookmarks::default(),
-        Err(err) => return Err(format!("Failed to inspect {VAULT_BOOKMARKS_FILE}: {err}")),
-    };
+    let mut bookmarks =
+        read_vault_json::<VaultBookmarks>(vault_root, VAULT_BOOKMARKS_FILE, true)?.sanitized();
     bookmarks.prune_missing_on_disk(vault_root);
     Ok(bookmarks)
 }
@@ -193,24 +192,31 @@ pub fn save_vault_bookmarks(
     self_writes: Option<&SelfWriteRegistry>,
 ) -> Result<VaultBookmarks, String> {
     let sanitized = bookmarks.clone().sanitized();
-    let meta_dir = vault_root.join(VAULT_META_DIR);
-    match fs::symlink_metadata(&meta_dir) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(&meta_dir)
-                .map_err(|e| format!("Failed to create .vaultn directory: {e}"))?;
-        }
-        Err(err) => return Err(format!("Failed to inspect .vaultn directory: {err}")),
-    }
-
-    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
-    let json = serde_json::to_vec_pretty(&sanitized)
-        .map_err(|e| format!("Failed to serialize {VAULT_BOOKMARKS_FILE}: {e}"))?;
-    if let Some(registry) = self_writes {
-        registry.record(path.clone(), sha256_hex(&json));
-    }
-    atomic_write_file(&path, &json)?;
+    write_vault_json(vault_root, VAULT_BOOKMARKS_FILE, &sanitized, self_writes)?;
     Ok(sanitized)
+}
+
+fn mutate_vault_bookmarks(
+    vault_root: &Path,
+    self_writes: Option<&SelfWriteRegistry>,
+    mutate: impl FnOnce(&mut VaultBookmarks) -> bool,
+) -> Result<bool, String> {
+    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
+    if matches!(
+        fs::symlink_metadata(&path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(false);
+    }
+    let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
+    let mut bookmarks = serde_json::from_str::<VaultBookmarks>(&raw)
+        .unwrap_or_default()
+        .sanitized();
+    if !mutate(&mut bookmarks) {
+        return Ok(false);
+    }
+    save_vault_bookmarks(vault_root, &bookmarks, self_writes)?;
+    Ok(true)
 }
 
 pub fn remap_vault_bookmarks(
@@ -219,22 +225,9 @@ pub fn remap_vault_bookmarks(
     to_path: &str,
     self_writes: Option<&SelfWriteRegistry>,
 ) -> Result<bool, String> {
-    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
-    if matches!(
-        fs::symlink_metadata(&path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    ) {
-        return Ok(false);
-    }
-    let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-    let mut bookmarks = serde_json::from_str::<VaultBookmarks>(&raw)
-        .unwrap_or_default()
-        .sanitized();
-    if !bookmarks.remap_path(from_path, to_path) {
-        return Ok(false);
-    }
-    save_vault_bookmarks(vault_root, &bookmarks, self_writes)?;
-    Ok(true)
+    mutate_vault_bookmarks(vault_root, self_writes, |bookmarks| {
+        bookmarks.remap_path(from_path, to_path)
+    })
 }
 
 pub fn prune_vault_bookmarks(
@@ -242,22 +235,9 @@ pub fn prune_vault_bookmarks(
     deleted_path: &str,
     self_writes: Option<&SelfWriteRegistry>,
 ) -> Result<bool, String> {
-    let path = resolve_vault_meta_file(vault_root, VAULT_BOOKMARKS_FILE)?;
-    if matches!(
-        fs::symlink_metadata(&path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    ) {
-        return Ok(false);
-    }
-    let raw = read_bounded_utf8(&path, MAX_SETTINGS_BYTES)?;
-    let mut bookmarks = serde_json::from_str::<VaultBookmarks>(&raw)
-        .unwrap_or_default()
-        .sanitized();
-    if !bookmarks.prune_deleted_prefix(deleted_path) {
-        return Ok(false);
-    }
-    save_vault_bookmarks(vault_root, &bookmarks, self_writes)?;
-    Ok(true)
+    mutate_vault_bookmarks(vault_root, self_writes, |bookmarks| {
+        bookmarks.prune_deleted_prefix(deleted_path)
+    })
 }
 
 #[cfg(test)]

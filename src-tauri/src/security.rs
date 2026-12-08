@@ -268,12 +268,17 @@ pub fn resolve_vault_meta_file(vault_root: &Path, filename: &str) -> Result<Path
     Ok(target)
 }
 
+pub fn metadata_modified_ms(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
+}
+
 pub fn file_modified_ms(path: &Path) -> Option<u64> {
     fs::symlink_metadata(path)
         .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
+        .and_then(|meta| metadata_modified_ms(&meta))
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 digest returned as lowercase 64-char hex.

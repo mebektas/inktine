@@ -46,29 +46,15 @@ function sanitizeBookmarkTitle(raw?: string): string | undefined {
   return trimmed.slice(0, MAX_BOOKMARK_TITLE_CHARS);
 }
 
-function findLeafRecursive(
-  items: readonly BookmarkItem[],
-  relativePath: string,
-  parentGroupId: string | null,
-): LocatedBookmark | null {
-  for (const item of items) {
-    if (item.kind === "group") {
-      const nested = findLeafRecursive(item.items, relativePath, item.id);
-      if (nested) {
-        return nested;
-      }
-    } else if (item.relativePath === relativePath) {
-      return { item, parentGroupId };
-    }
-  }
-  return null;
-}
-
 export function findBookmarkByPath(
   bookmarks: VaultBookmarks,
   relativePath: string,
 ): LocatedBookmark | null {
-  return findLeafRecursive(bookmarks.items, relativePath, null);
+  const located = findNodeAndParent(bookmarks.items, `path:${relativePath}`, null);
+  if (!located || located.item.kind === "group") {
+    return null;
+  }
+  return { item: located.item, parentGroupId: located.parentGroupId };
 }
 
 export function isBookmarked(
@@ -271,30 +257,6 @@ function insertIntoGroup(
   return { items: next, inserted };
 }
 
-function removeLeafRecursive(
-  items: readonly BookmarkItem[],
-  relativePath: string,
-): { items: BookmarkItem[]; removed: boolean } {
-  let removed = false;
-  const next: BookmarkItem[] = [];
-  for (const item of items) {
-    if (item.kind === "group") {
-      const child = removeLeafRecursive(item.items, relativePath);
-      if (child.removed) {
-        removed = true;
-        next.push({ ...item, items: child.items });
-      } else {
-        next.push(item);
-      }
-    } else if (item.relativePath === relativePath) {
-      removed = true;
-    } else {
-      next.push(item);
-    }
-  }
-  return { items: removed ? next : [...items], removed };
-}
-
 function removeNodeByKey(
   items: readonly BookmarkItem[],
   nodeKey: string,
@@ -337,7 +299,10 @@ export function addOrUpdateBookmark(
     ...(cleanTitle ? { title: cleanTitle } : {}),
   };
 
-  const withoutOld = removeLeafRecursive(bookmarks.items, options.relativePath).items;
+  const withoutOld = removeNodeByKey(
+    bookmarks.items,
+    `path:${options.relativePath}`,
+  ).items;
   const inserted = insertIntoGroup(withoutOld, options.parentGroupId, leaf);
   const finalItems = inserted.inserted
     ? inserted.items
@@ -353,7 +318,7 @@ export function removeBookmark(
   bookmarks: VaultBookmarks,
   relativePath: string,
 ): VaultBookmarks {
-  const result = removeLeafRecursive(bookmarks.items, relativePath);
+  const result = removeNodeByKey(bookmarks.items, `path:${relativePath}`);
   if (!result.removed) {
     return bookmarks;
   }

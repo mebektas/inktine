@@ -1,14 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-
-function hasTauriInternals(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    "__TAURI_INTERNALS__" in window
-  );
-}
+import { isTauriRuntime } from "./platform";
 
 export async function isWindowMaximized(): Promise<boolean> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return false;
   }
   try {
@@ -21,7 +15,7 @@ export async function isWindowMaximized(): Promise<boolean> {
 export async function subscribeWindowMaximized(
   onChange: (maximized: boolean) => void,
 ): Promise<() => void> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return () => {};
   }
   try {
@@ -36,21 +30,21 @@ export async function subscribeWindowMaximized(
 }
 
 export async function minimizeWindow(): Promise<void> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return;
   }
   await getCurrentWindow().minimize();
 }
 
 export async function toggleMaximizeWindow(): Promise<void> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return;
   }
   await getCurrentWindow().toggleMaximize();
 }
 
 export async function closeWindow(): Promise<void> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return;
   }
   await getCurrentWindow().close();
@@ -63,7 +57,7 @@ export async function closeWindow(): Promise<void> {
 export async function subscribeWindowCloseRequested(
   onBeforeClose: () => Promise<void>,
 ): Promise<() => void> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return () => {};
   }
   try {
@@ -100,7 +94,7 @@ export type WindowResizeDirection =
 export async function startWindowResizeDragging(
   direction: WindowResizeDirection,
 ): Promise<void> {
-  if (!hasTauriInternals()) {
+  if (!isTauriRuntime()) {
     return;
   }
   await getCurrentWindow().startResizeDragging(direction);

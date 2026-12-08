@@ -11,10 +11,10 @@ import {
   clampPanelWidth,
   clampZoomLevel,
   computeResizedWidth,
-  createSettingsPersister,
   formatZoomPercent,
   stepZoomLevel,
 } from "../layoutSettings";
+import { createAsyncPersister } from "../themeEngine";
 
 describe("layoutSettings helpers", () => {
   it("clamps panel widths cleanly and handles non-finite inputs", () => {
@@ -61,7 +61,7 @@ describe("layoutSettings helpers", () => {
     });
     const onError = vi.fn();
 
-    const persister = createSettingsPersister(write, onError);
+    const persister = createAsyncPersister(write, onError);
 
     const s1: AppSettings = { ...DEFAULT_APP_SETTINGS, leftSidebarWidth: 280 };
     const s2: AppSettings = { ...DEFAULT_APP_SETTINGS, leftSidebarWidth: 320 };
@@ -90,7 +90,7 @@ describe("layoutSettings helpers", () => {
       .mockRejectedValueOnce(new Error("disk busy"))
       .mockResolvedValueOnce(DEFAULT_APP_SETTINGS);
     const onError = vi.fn();
-    const persister = createSettingsPersister(write, onError);
+    const persister = createAsyncPersister(write, onError);
 
     persister.schedule({ ...DEFAULT_APP_SETTINGS, zoomLevel: 1.1 });
     await persister.flush();

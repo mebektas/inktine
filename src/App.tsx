@@ -59,6 +59,7 @@ import { EventBus, type VaultnEvents } from "./core/eventBus";
 import { UnifiedUndoManager } from "./core/unifiedUndoManager";
 import {
   EMPTY_SPOTLIGHT_INDEX,
+  applyIndexEntryCreated,
   applyIndexEntryDeleted,
   applyIndexEntryMoved,
   applyIndexFileTagsUpdate,
@@ -78,9 +79,7 @@ import {
   DEFAULT_ZOOM,
   applyAllPanelWidthCssVars,
   clampPanelWidth,
-  createSettingsPersister,
   stepZoomLevel,
-  type SettingsPersister,
 } from "./core/layoutSettings";
 import {
   closeAllTabs,
@@ -128,6 +127,7 @@ import {
   pruneExpandedFolders,
   remapExpandedFolders,
 } from "./core/workspaceState";
+import { formatError } from "./lib/errors";
 import { isMacOS } from "./lib/platform";
 import {
   isWindowMaximized,
@@ -235,12 +235,6 @@ function hasFocusedEditableNativeUndo(kind: "undo" | "redo"): boolean {
 
 const MAX_MERGE_UNDO_BYTES = 2 * 1024 * 1024;
 
-function formatError(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err instanceof Error) return err.message;
-  return "Unexpected operation error";
-}
-
 interface CoreRuntime {
   eventBus: EventBus<VaultnEvents>;
   vaultService: VaultService;
@@ -250,7 +244,7 @@ interface CoreRuntime {
   viewRegistry: ViewRegistry<MainViewHost>;
   sidebarRegistry: SidebarRegistry<SidebarViewHost>;
   snippetManager: SnippetManager;
-  settingsPersister: SettingsPersister;
+  settingsPersister: AsyncPersister<AppSettings>;
   themePersister: AsyncPersister<VaultTheme>;
   layoutPersister: AsyncPersister<VaultLayout>;
   bookmarksPersister: AsyncPersister<VaultBookmarks>;
@@ -265,7 +259,7 @@ function createCoreRuntime(): CoreRuntime {
   const viewRegistry = new ViewRegistry<MainViewHost>();
   const sidebarRegistry = new SidebarRegistry<SidebarViewHost>();
   const snippetManager = new SnippetManager(eventBus);
-  const settingsPersister = createSettingsPersister(
+  const settingsPersister = createAsyncPersister<AppSettings>(
     (next) => vaultService.writeAppSettings(next),
     (err) => {
       console.error("[settings] failed to persist AppSettings", err);
@@ -340,6 +334,7 @@ export default function App() {
   const [spotlightIndex, setSpotlightIndex] = useState<VaultSpotlightIndex>(
     EMPTY_SPOTLIGHT_INDEX,
   );
+  const [commandsVersion, setCommandsVersion] = useState(0);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   const [vaultSettings, setVaultSettings] = useState<VaultSettings>(
     DEFAULT_VAULT_SETTINGS,
@@ -793,6 +788,35 @@ export default function App() {
     core.themePersister,
   ]);
 
+  const refreshSpotlightIndex = useCallback(() => {
+    const seq = vaultLoadSeqRef.current;
+    void core.vaultService
+      .scanVaultSpotlightIndex()
+      .then((idx) => {
+        if (vaultLoadSeqRef.current === seq) {
+          setSpotlightIndex(idx);
+        }
+      })
+      .catch(() => {});
+  }, [core.vaultService]);
+
+  const refreshSpotlightFileTags = useCallback(
+    (relativePath: string) => {
+      const seq = vaultLoadSeqRef.current;
+      void core.vaultService
+        .scanSpotlightFileTags(relativePath)
+        .then((tags) => {
+          if (vaultLoadSeqRef.current === seq) {
+            setSpotlightIndex((prev) =>
+              applyIndexFileTagsUpdate(prev, relativePath, tags),
+            );
+          }
+        })
+        .catch(() => {});
+    },
+    [core.vaultService],
+  );
+
   const refreshVaultData = useCallback(
     async (restoreSavedLayout = false) => {
       const loadSeq = ++vaultLoadSeqRef.current;
@@ -849,23 +873,12 @@ export default function App() {
           commitLayout(restored.root, restored.focusedPaneId, {
             persist: false,
           });
-          const activeFilesToLoad = new Set<string>();
-          for (const leaf of listLeaves(restored.root)) {
-            const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
-            if (active && isFileBacked(active.viewType)) {
-              activeFilesToLoad.add(active.resourceId);
-            }
-          }
-          for (const path of activeFilesToLoad) {
-            void core.documentStore.open(path);
-          }
         }
         layoutLoadedRef.current = true;
       }
     },
     [
       commitLayout,
-      core.documentStore,
       core.snippetManager,
       core.vaultService,
       core.viewRegistry,
@@ -936,22 +949,26 @@ export default function App() {
     const isFileBacked = (viewType: string) =>
       core.viewRegistry.isFileBacked(viewType);
 
+    const resetTransientVaultUi = () => {
+      vaultLoadSeqRef.current += 1;
+      layoutLoadedRef.current = false;
+      core.undoManager.clearScope("vault");
+      setTabContextMenu(null);
+      setSidebarError(null);
+      setRenamingPath(null);
+      setRevealTarget(null);
+      setMergeSourcePath(null);
+      setPermanentDeleteRequest(null);
+      setBookmarkModalTarget(null);
+      setSelectedFolderPath(null);
+      setExpandedFolders({});
+      setSnippetsEmergencyDisabled(false);
+      core.snippetManager.clear();
+    };
+
     const unsubs = [
       core.eventBus.on("vault:opened", ({ vault: nextVault }) => {
-        vaultLoadSeqRef.current += 1;
-        layoutLoadedRef.current = false;
-        core.undoManager.clearScope("vault");
-        setTabContextMenu(null);
-        setSidebarError(null);
-        setRenamingPath(null);
-        setRevealTarget(null);
-        setMergeSourcePath(null);
-        setPermanentDeleteRequest(null);
-        setBookmarkModalTarget(null);
-        setSelectedFolderPath(null);
-        setExpandedFolders({});
-        setSnippetsEmergencyDisabled(false);
-        core.snippetManager.clear();
+        resetTransientVaultUi();
         vaultRef.current = nextVault;
         setVault(nextVault);
         commitLayout(createInitialLayout(), "pane-1", { persist: false });
@@ -971,20 +988,9 @@ export default function App() {
           .catch(() => {});
       }),
       core.eventBus.on("vault:closed", () => {
-        vaultLoadSeqRef.current += 1;
-        layoutLoadedRef.current = false;
-        core.undoManager.clearScope("vault");
-        setTabContextMenu(null);
-        setSidebarError(null);
-        setRenamingPath(null);
-        setRevealTarget(null);
-        setMergeSourcePath(null);
-        setPermanentDeleteRequest(null);
-        setBookmarkModalTarget(null);
+        resetTransientVaultUi();
         setVaultBarOpen(false);
         setSpotlightIndex(EMPTY_SPOTLIGHT_INDEX);
-        setSelectedFolderPath(null);
-        setExpandedFolders({});
         setVaultSettings(DEFAULT_VAULT_SETTINGS);
         bookmarksRef.current = DEFAULT_VAULT_BOOKMARKS;
         setBookmarks(DEFAULT_VAULT_BOOKMARKS);
@@ -993,8 +999,6 @@ export default function App() {
         applyVaultThemeToDocument(DEFAULT_VAULT_THEME);
         snippetsRef.current = [];
         setSnippets([]);
-        setSnippetsEmergencyDisabled(false);
-        core.snippetManager.clear();
         vaultRef.current = null;
         setVault(null);
         setTree([]);
@@ -1040,10 +1044,7 @@ export default function App() {
         void core.vaultService.refreshTree().catch((err) => {
           setSidebarError(formatError(err));
         });
-        void core.vaultService
-          .scanVaultSpotlightIndex()
-          .then((idx) => setSpotlightIndex(idx))
-          .catch(() => {});
+        refreshSpotlightIndex();
       }),
       core.eventBus.on("theme:changed", ({ theme }) => {
         // Ignore stale completions while a newer slider/theme update is queued.
@@ -1057,8 +1058,7 @@ export default function App() {
           cur.useCustomAccent === next.useCustomAccent &&
           cur.accentColor === next.accentColor &&
           cur.editorFontSize === next.editorFontSize &&
-          cur.disabledSnippets.length === next.disabledSnippets.length &&
-          cur.disabledSnippets.every((name, idx) => name === next.disabledSnippets[idx])
+          areStringArraysEqual(cur.disabledSnippets, next.disabledSnippets)
         ) {
           return;
         }
@@ -1082,20 +1082,10 @@ export default function App() {
         setBookmarks(nextBookmarks);
       }),
       core.eventBus.on("file:saved", ({ relativePath }) => {
-        void core.vaultService
-          .scanSpotlightFileTags(relativePath)
-          .then((tags) => {
-            setSpotlightIndex((prev) =>
-              applyIndexFileTagsUpdate(prev, relativePath, tags),
-            );
-          })
-          .catch(() => {});
+        refreshSpotlightFileTags(relativePath);
       }),
-      core.eventBus.on("file:created", () => {
-        void core.vaultService
-          .scanVaultSpotlightIndex()
-          .then((idx) => setSpotlightIndex(idx))
-          .catch(() => {});
+      core.eventBus.on("file:created", ({ node }) => {
+        setSpotlightIndex((prev) => applyIndexEntryCreated(prev, node));
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
         setSpotlightIndex((prev) => applyIndexEntryMoved(prev, fromPath, toPath));
@@ -1160,7 +1150,13 @@ export default function App() {
       core.documentStore.disconnect();
       core.snippetManager.clear();
     };
-  }, [commitLayout, core, refreshVaultData]);
+  }, [
+    commitLayout,
+    core,
+    refreshSpotlightFileTags,
+    refreshSpotlightIndex,
+    refreshVaultData,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1224,28 +1220,12 @@ export default function App() {
         }
         if (batch.treeChanged) {
           void core.vaultService.refreshTree().catch(() => {});
-          void core.vaultService
-            .scanVaultSpotlightIndex()
-            .then((idx) => {
-              if (active) {
-                setSpotlightIndex(idx);
-              }
-            })
-            .catch(() => {});
+          refreshSpotlightIndex();
         }
         for (const modifiedPath of batch.modifiedFiles) {
           void core.documentStore.handleExternalModified(modifiedPath);
           if (!batch.treeChanged) {
-            void core.vaultService
-              .scanSpotlightFileTags(modifiedPath)
-              .then((tags) => {
-                if (active) {
-                  setSpotlightIndex((prev) =>
-                    applyIndexFileTagsUpdate(prev, modifiedPath, tags),
-                  );
-                }
-              })
-              .catch(() => {});
+            refreshSpotlightFileTags(modifiedPath);
           }
         }
         for (const deletedPath of batch.deletedFiles) {
@@ -1284,7 +1264,7 @@ export default function App() {
       active = false;
       unlistenFs?.();
     };
-  }, [core, handleReloadSnippets]);
+  }, [core, handleReloadSnippets, refreshSpotlightFileTags, refreshSpotlightIndex]);
 
   const closeUnreferencedDocuments = useCallback(
     (prevRoot: LayoutNode, nextRoot: LayoutNode) => {
@@ -1720,6 +1700,7 @@ export default function App() {
         execute: handleEmergencyDisableSnippets,
       }),
     ];
+    setCommandsVersion((v) => v + 1);
 
     const onKeyDown = (event: KeyboardEvent) => {
       core.commandRegistry.handleKeyDown(event);
@@ -1889,8 +1870,8 @@ export default function App() {
     };
   }, [core.undoManager, handleOpenFile]);
 
-  const handleCreateSmartNote = useCallback(
-    async (parentPath: string | null) => {
+  const createUniqueVaultEntry = useCallback(
+    async (kind: NodeKind, parentPath: string | null) => {
       if (!vaultRef.current) return;
       setSidebarError(null);
       if (!appSettingsRef.current.sidebarOpen) {
@@ -1910,27 +1891,42 @@ export default function App() {
         const siblings = [...getSiblingNamesInTree(treeRef.current, parentPath)];
         let created: TreeNode | null = null;
         for (let attempt = 0; attempt < 32; attempt += 1) {
-          const fileName = computeSmartDatedNoteName(
-            siblings,
-            vaultSettingsRef.current.defaultNoteExtension,
-          );
-          const targetRelPath = joinRelativePath(parentPath, fileName);
+          const entryName =
+            kind === "file"
+              ? computeSmartDatedNoteName(
+                  siblings,
+                  vaultSettingsRef.current.defaultNoteExtension,
+                )
+              : computeNewFolderName(siblings);
+          const targetRelPath = joinRelativePath(parentPath, entryName);
           try {
-            created = await core.vaultService.createNote(targetRelPath);
+            created =
+              kind === "file"
+                ? await core.vaultService.createNote(targetRelPath)
+                : await core.vaultService.createFolder(targetRelPath);
             break;
           } catch (err) {
             if (formatError(err) === "Target already exists") {
-              siblings.push(fileName);
+              siblings.push(entryName);
               continue;
             }
             throw err;
           }
         }
         if (!created) {
-          throw new Error("Could not allocate a unique filename for the new note");
+          throw new Error(
+            kind === "file"
+              ? "Could not allocate a unique filename for the new note"
+              : "Could not allocate a unique name for the new folder",
+          );
+        }
+        if (kind === "folder") {
+          setSelectedFolderPath(created.relativePath);
         }
         await core.vaultService.refreshTree();
-        await handleOpenFile(created.relativePath);
+        if (kind === "file") {
+          await handleOpenFile(created.relativePath);
+        }
         setRenamingPath(created.relativePath);
       } catch (err) {
         setSidebarError(formatError(err));
@@ -1939,51 +1935,14 @@ export default function App() {
     [core.vaultService, handleOpenFile, updateAppSettings],
   );
 
+  const handleCreateSmartNote = useCallback(
+    (parentPath: string | null) => createUniqueVaultEntry("file", parentPath),
+    [createUniqueVaultEntry],
+  );
+
   const handleCreateNewFolder = useCallback(
-    async (parentPath: string | null) => {
-      if (!vaultRef.current) return;
-      setSidebarError(null);
-      if (!appSettingsRef.current.sidebarOpen) {
-        updateAppSettings((prev) => ({ ...prev, sidebarOpen: true }));
-      }
-      if (parentPath) {
-        const ancestors = [...getAncestorFolderPaths(parentPath), parentPath];
-        setExpandedFolders((prev) => {
-          const next = { ...prev };
-          for (const dir of ancestors) {
-            next[dir] = true;
-          }
-          return next;
-        });
-      }
-      try {
-        const siblings = [...getSiblingNamesInTree(treeRef.current, parentPath)];
-        let created: TreeNode | null = null;
-        for (let attempt = 0; attempt < 32; attempt += 1) {
-          const folderName = computeNewFolderName(siblings);
-          const targetRelPath = joinRelativePath(parentPath, folderName);
-          try {
-            created = await core.vaultService.createFolder(targetRelPath);
-            break;
-          } catch (err) {
-            if (formatError(err) === "Target already exists") {
-              siblings.push(folderName);
-              continue;
-            }
-            throw err;
-          }
-        }
-        if (!created) {
-          throw new Error("Could not allocate a unique name for the new folder");
-        }
-        setSelectedFolderPath(created.relativePath);
-        await core.vaultService.refreshTree();
-        setRenamingPath(created.relativePath);
-      } catch (err) {
-        setSidebarError(formatError(err));
-      }
-    },
-    [core.vaultService, updateAppSettings],
+    (parentPath: string | null) => createUniqueVaultEntry("folder", parentPath),
+    [createUniqueVaultEntry],
   );
 
   const handleChangeSortOrder = useCallback(
@@ -2039,6 +1998,7 @@ export default function App() {
       }
 
       try {
+        await core.documentStore.flushAll();
         const renamedTo = await core.vaultService.renameEntry(
           relativePath,
           nextRelativePath,
@@ -2074,10 +2034,7 @@ export default function App() {
         await core.documentStore.flush(relativePath);
         const duplicatedPath = await core.vaultService.duplicateNote(relativePath);
         await core.vaultService.refreshTree();
-        void core.vaultService
-          .scanVaultSpotlightIndex()
-          .then((idx) => setSpotlightIndex(idx))
-          .catch(() => {});
+        refreshSpotlightFileTags(duplicatedPath);
         await handleOpenFile(duplicatedPath, { openInNewTab: true });
         let trashedInfo: { relativePath: string; deletedAtSec: number } | null = null;
         core.undoManager.pushStep({
@@ -2097,17 +2054,20 @@ export default function App() {
               trashedInfo.deletedAtSec,
             );
             await core.vaultService.refreshTree();
-            void core.vaultService
-              .scanVaultSpotlightIndex()
-              .then((idx) => setSpotlightIndex(idx))
-              .catch(() => {});
+            refreshSpotlightFileTags(duplicatedPath);
           },
         });
       } catch (err) {
         setSidebarError(formatError(err));
       }
     },
-    [core.documentStore, core.undoManager, core.vaultService, handleOpenFile],
+    [
+      core.documentStore,
+      core.undoManager,
+      core.vaultService,
+      handleOpenFile,
+      refreshSpotlightFileTags,
+    ],
   );
 
   const handleConfirmMergeNote = useCallback(
@@ -2145,10 +2105,7 @@ export default function App() {
               setBookmarks(prevBookmarks);
               core.bookmarksPersister.schedule(prevBookmarks);
               await core.vaultService.refreshTree();
-              void core.vaultService
-                .scanVaultSpotlightIndex()
-                .then((idx) => setSpotlightIndex(idx))
-                .catch(() => {});
+              refreshSpotlightIndex();
             },
             redo: async () => {
               await Promise.all([
@@ -2173,6 +2130,7 @@ export default function App() {
       core.undoManager,
       core.vaultService,
       handleOpenFile,
+      refreshSpotlightIndex,
     ],
   );
 
@@ -2208,10 +2166,7 @@ export default function App() {
             setBookmarks(prevBookmarks);
             core.bookmarksPersister.schedule(prevBookmarks);
             await core.vaultService.refreshTree();
-            void core.vaultService
-              .scanVaultSpotlightIndex()
-              .then((idx) => setSpotlightIndex(idx))
-              .catch(() => {});
+            refreshSpotlightIndex();
           },
           redo: async () => {
             await core.documentStore.flush(trashed.relativePath);
@@ -2226,7 +2181,13 @@ export default function App() {
         });
       }
     },
-    [core.bookmarksPersister, core.documentStore, core.undoManager, core.vaultService],
+    [
+      core.bookmarksPersister,
+      core.documentStore,
+      core.undoManager,
+      core.vaultService,
+      refreshSpotlightIndex,
+    ],
   );
 
   const handleConfirmPermanentDelete = useCallback(
@@ -2578,6 +2539,15 @@ export default function App() {
       : null;
 
   const allNoteFiles = useMemo(() => listAllNoteFiles(tree), [tree]);
+  const registeredCommands = useMemo(() => {
+    void commandsVersion;
+    return core.commandRegistry.list();
+  }, [commandsVersion, core.commandRegistry]);
+  const shortcutConflicts = useMemo(() => {
+    void commandsVersion;
+    void userKeybindings;
+    return core.commandRegistry.findConflicts();
+  }, [commandsVersion, core.commandRegistry, userKeybindings]);
 
   const handleRevealActiveFile = useCallback(() => {
     if (!activeFilePath) {
@@ -2654,9 +2624,9 @@ export default function App() {
       vaultTheme,
       snippets,
       snippetsEmergencyDisabled,
-      commands: core.commandRegistry.list(),
+      commands: registeredCommands,
       userKeybindings,
-      shortcutConflicts: core.commandRegistry.findConflicts(),
+      shortcutConflicts,
       navigationTarget: settingNavTarget,
       getEffectiveShortcut: (commandId) =>
         core.commandRegistry.getShortcut(commandId),
@@ -2781,21 +2751,8 @@ export default function App() {
   );
 
   const renderPaneContent = (tab: PaneTab | null) => {
-    if (!tab) {
-      return (
-        <WelcomeView
-          vault={vault}
-          recentVaults={appSettings.recentVaults}
-          onOpenVault={mainViewHost.onOpenVault}
-          onOpenRecentVault={mainViewHost.onOpenRecentVault}
-          onRemoveRecentVault={mainViewHost.onRemoveRecentVault}
-          onNewNote={mainViewHost.onNewNote}
-        />
-      );
-    }
-
-    const descriptor = core.viewRegistry.getView(tab.viewType);
-    if (!descriptor) {
+    const descriptor = tab ? core.viewRegistry.getView(tab.viewType) : undefined;
+    if (!tab || !descriptor) {
       return (
         <WelcomeView
           vault={vault}
@@ -2988,7 +2945,7 @@ export default function App() {
         open={vaultBarOpen}
         vault={vault}
         index={spotlightIndex}
-        commands={core.commandRegistry.list()}
+        commands={registeredCommands}
         undoLabel={undoSnapshot.undoLabel}
         redoLabel={undoSnapshot.redoLabel}
         getEffectiveShortcut={(commandId) =>

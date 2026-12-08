@@ -28,13 +28,43 @@ export function ResizeHandle({
   const dragStateRef = useRef<{
     ownerId: string;
     pointerId: number;
+    captureEl: HTMLDivElement;
     startX: number;
     startWidth: number;
     latestWidth: number;
   } | null>(null);
 
+  const cancelDrag = () => {
+    const drag = dragStateRef.current;
+    if (!drag) {
+      return;
+    }
+    if (drag.captureEl.hasPointerCapture(drag.pointerId)) {
+      drag.captureEl.releasePointerCapture(drag.pointerId);
+    }
+    applyPanelWidthCssVar(cssVarName, drag.startWidth);
+    dragGuard.release(drag.ownerId);
+    dragStateRef.current = null;
+    setDragging(false);
+    document.body.classList.remove("is-resizing-col");
+  };
+
+  const cancelDragRef = useRef(cancelDrag);
+  cancelDragRef.current = cancelDrag;
+
   useEffect(() => {
+    const onBlur = () => cancelDragRef.current();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && dragStateRef.current) {
+        event.preventDefault();
+        cancelDragRef.current();
+      }
+    };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", onKeyDown, true);
       if (dragStateRef.current) {
         dragGuard.release(dragStateRef.current.ownerId);
         dragStateRef.current = null;
@@ -56,6 +86,7 @@ export function ResizeHandle({
     dragStateRef.current = {
       ownerId,
       pointerId: event.pointerId,
+      captureEl: event.currentTarget,
       startX: event.clientX,
       startWidth: currentWidth,
       latestWidth: currentWidth,
@@ -133,7 +164,7 @@ export function ResizeHandle({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
+      onPointerCancel={cancelDrag}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
     />
