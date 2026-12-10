@@ -548,4 +548,48 @@ describe("DocumentStore & VaultService", () => {
     store.dispose();
     vi.useRealTimers();
   });
+
+  it("keeps getErrorPaths snapshot referentially stable across normal edits", async () => {
+    let failNextSave = false;
+    const bus = new EventBus<VaultnEvents>();
+    const fs = createMockFs({
+      writeNote: vi.fn().mockImplementation((_p: string, content: string) => {
+        if (failNextSave) {
+          return Promise.reject(new Error("disk full"));
+        }
+        return Promise.resolve({
+          hash: `hash:${content}`,
+          modifiedMs: 200,
+          conflict: false,
+        });
+      }),
+    });
+    const service = new VaultService(fs, bus);
+    const store = new DocumentStore(service, bus, 350);
+
+    await store.open("note.md");
+    const initialErrors = store.getErrorPaths();
+    expect(initialErrors.size).toBe(0);
+
+    // Normal typing and saving must never allocate a new error Set reference.
+    store.updateContent("note.md", "hello");
+    store.updateContent("note.md", "hello world");
+    expect(store.getErrorPaths()).toBe(initialErrors);
+    await store.saveNow("note.md");
+    expect(store.getErrorPaths()).toBe(initialErrors);
+
+    // Entering error state emits a new Set containing the failed path.
+    failNextSave = true;
+    store.updateContent("note.md", "will fail");
+    await store.saveNow("note.md");
+    const errored = store.getErrorPaths();
+    expect(errored).not.toBe(initialErrors);
+    expect(errored.has("note.md")).toBe(true);
+
+    // Editing clears error status and updates the Set again.
+    store.updateContent("note.md", "retry");
+    expect(store.getErrorPaths().size).toBe(0);
+
+    store.dispose();
+  });
 });

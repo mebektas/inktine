@@ -68,6 +68,7 @@ export function usePointerDrag<
     if (!session) {
       return;
     }
+    const wasActive = session.active;
     if (session.captureEl.hasPointerCapture(session.pointerId)) {
       session.captureEl.releasePointerCapture(session.pointerId);
     }
@@ -76,6 +77,11 @@ export function usePointerDrag<
     setDraggingPayload(null);
     document.body.classList.remove("is-dragging-item");
     optionsRef.current.onCleanup?.();
+    if (wasActive) {
+      requestAnimationFrame(() => {
+        suppressClickRef.current = false;
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -198,9 +204,6 @@ export function usePointerDrag<
       if (!isCancelled) {
         optionsRef.current.onDrop(payload, target);
       }
-      requestAnimationFrame(() => {
-        suppressClickRef.current = false;
-      });
     },
     [cleanupDrag],
   );

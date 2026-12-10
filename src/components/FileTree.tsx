@@ -3,6 +3,7 @@ import {
   AUTO_EXPAND_HOVER_MS,
   canDropExplorerEntry,
 } from "../core/dragGuard";
+import { isMacOS } from "../lib/platform";
 import { usePointerDrag } from "../lib/usePointerDrag";
 import type { TreeNode } from "../types/vault";
 import {
@@ -279,12 +280,18 @@ function TreeBranch({
                     e.preventDefault();
                     onStartRename(node.relativePath);
                   } else if (
-                    e.key === "Delete" &&
                     !e.repeat &&
-                    !e.ctrlKey &&
-                    !e.altKey &&
-                    !e.metaKey &&
-                    !e.shiftKey
+                    ((e.key === "Delete" &&
+                      !e.ctrlKey &&
+                      !e.altKey &&
+                      !e.metaKey &&
+                      !e.shiftKey) ||
+                      (isMacOS() &&
+                        e.metaKey &&
+                        !e.ctrlKey &&
+                        !e.altKey &&
+                        !e.shiftKey &&
+                        e.key === "Backspace"))
                   ) {
                     e.preventDefault();
                     onTrashEntry(node.relativePath);

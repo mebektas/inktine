@@ -107,7 +107,7 @@ interface PendingConflictPrompt {
   conflicts: CommandDescriptor[];
 }
 
-const APP_VERSION = "0.2.5";
+const APP_VERSION = "0.2.6";
 
 const THEME_MODES: { value: ThemeMode; label: string }[] = [
   { value: "dark", label: "Dark" },

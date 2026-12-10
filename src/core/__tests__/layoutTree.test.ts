@@ -533,4 +533,17 @@ describe("layoutTree (N-ary Layout Tree)", () => {
       expect(restored.root.children[0].id).not.toBe(restored.root.children[1].id);
     }
   });
+
+  it("caps pane navigation history at 100 entries over long sessions", () => {
+    let root: LayoutNode = createInitialLayout([
+      mdTab("t1", "a.md"),
+      mdTab("t2", "b.md"),
+    ]);
+    for (let i = 0; i < 150; i += 1) {
+      root = selectTabInPane(root, "pane-1", i % 2 === 0 ? "t2" : "t1");
+    }
+    const leaf = findLeaf(root, "pane-1");
+    expect(leaf?.history.length).toBe(100);
+    expect(leaf?.historyIndex).toBe(99);
+  });
 });

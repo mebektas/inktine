@@ -21,7 +21,7 @@ import type { SettingNavigationTarget } from "./components/SettingsView";
 import { SidebarDock, type PanelDragState } from "./components/SidebarDock";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { SplitLayout } from "./components/SplitLayout";
-import type { TabDisplayMeta } from "./components/TabBar";
+import { isVaultnTabDrag, type TabDisplayMeta } from "./components/TabBar";
 import {
   TabContextMenu,
   type TabContextMenuState,
@@ -112,7 +112,6 @@ import {
 } from "./core/layoutTree";
 import { SidebarRegistry, type SidebarViewDescriptor } from "./core/sidebarRegistry";
 import { SnippetManager } from "./core/snippetManager";
-import { useStore } from "./core/store";
 import {
   DEFAULT_VAULT_THEME,
   applyVaultThemeToDocument,
@@ -305,7 +304,10 @@ function createCoreRuntime(): CoreRuntime {
 
 export default function App() {
   const core = useMemo(() => createCoreRuntime(), []);
-  const documents = useStore(core.documentStore);
+  const erroredDocumentPaths = useSyncExternalStore(
+    core.documentStore.subscribe,
+    core.documentStore.getErrorPaths,
+  );
   const undoSnapshot = useSyncExternalStore(
     core.undoManager.subscribe,
     core.undoManager.getSnapshot,
@@ -932,13 +934,22 @@ export default function App() {
     const onGlobalContextMenu = (event: MouseEvent) => {
       event.preventDefault();
     };
+    const onExternalDrag = (event: DragEvent) => {
+      if (!isVaultnTabDrag(event.dataTransfer)) {
+        event.preventDefault();
+      }
+    };
     window.addEventListener("blur", onWindowBlur);
     window.addEventListener("contextmenu", onGlobalContextMenu);
+    window.addEventListener("dragover", onExternalDrag);
+    window.addEventListener("drop", onExternalDrag);
 
     return () => {
       active = false;
       window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("contextmenu", onGlobalContextMenu);
+      window.removeEventListener("dragover", onExternalDrag);
+      window.removeEventListener("drop", onExternalDrag);
       unlistenResize?.();
       unlistenClose?.();
     };
@@ -2578,8 +2589,7 @@ export default function App() {
         ? descriptor.title(tab.resourceId)
         : tab.title || tab.resourceId;
       const isFileBacked = core.viewRegistry.isFileBacked(tab.viewType);
-      const doc = isFileBacked ? documents.get(tab.resourceId) : undefined;
-      const hasError = doc !== undefined && doc.saveStatus === "error";
+      const hasError = isFileBacked && erroredDocumentPaths.has(tab.resourceId);
 
       return {
         title,
@@ -2588,13 +2598,13 @@ export default function App() {
         icon: descriptor?.icon,
       };
     },
-    [core.viewRegistry, documents],
+    [core.viewRegistry, erroredDocumentPaths],
   );
 
   const mainViewHost: MainViewHost = {
     vault,
     recentVaults: appSettings.recentVaults,
-    getDocument: (relativePath) => documents.get(relativePath),
+    documentStore: core.documentStore,
     onOpenVault: () => {
       void handleOpenVault();
     },

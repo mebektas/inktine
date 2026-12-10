@@ -27,6 +27,7 @@ interface OpenDocumentRecord {
 export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
   private readonly recordsById = new Map<number, OpenDocumentRecord>();
   private readonly idByPath = new Map<string, number>();
+  private errorPathsSnapshot: ReadonlySet<string> = new Set();
   private nextDocId = 1;
   private nextLoadToken = 1;
   private readonly unsubscribers: (() => void)[] = [];
@@ -98,6 +99,13 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
   get(relativePath: string): DocumentState | undefined {
     return this.getSnapshot().get(relativePath);
   }
+
+  /**
+   * Stable snapshot of open document paths currently in `saveStatus === "error"`.
+   * Only emits a new Set reference when the set of errored paths actually changes,
+   * so tab chrome never re-renders on normal editor keystrokes.
+   */
+  getErrorPaths = (): ReadonlySet<string> => this.errorPathsSnapshot;
 
   async open(relativePath: string): Promise<void> {
     const existing = this.getRecordByPath(relativePath);
@@ -421,6 +429,9 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
     }
     this.recordsById.clear();
     this.idByPath.clear();
+    if (this.errorPathsSnapshot.size > 0) {
+      this.errorPathsSnapshot = new Set();
+    }
     if (this.getSnapshot().size > 0) {
       this.setState(new Map());
     }
@@ -654,8 +665,18 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
 
   private publishSnapshot(): void {
     const next = new Map<string, DocumentState>();
+    const nextErrors = new Set<string>();
     for (const record of this.recordsById.values()) {
       next.set(record.relativePath, record.state);
+      if (record.state.saveStatus === "error") {
+        nextErrors.add(record.relativePath);
+      }
+    }
+    if (
+      nextErrors.size !== this.errorPathsSnapshot.size ||
+      [...nextErrors].some((path) => !this.errorPathsSnapshot.has(path))
+    ) {
+      this.errorPathsSnapshot = nextErrors;
     }
     this.setState(next);
   }

@@ -16,6 +16,7 @@ use crate::security::{
 
 pub const SELF_WRITE_TTL: Duration = Duration::from_millis(1500);
 pub const WATCHER_DEBOUNCE_WINDOW: Duration = Duration::from_millis(120);
+pub const MAX_WATCHED_DIRS: usize = 4096;
 pub const VAULT_FS_CHANGED_EVENT: &str = "vault:fs-changed";
 const VAULT_BOOKMARKS_FILE: &str = "bookmarks.json";
 
@@ -38,6 +39,20 @@ impl SelfWriteRegistry {
             });
             guard.insert(path, (content_hash, now));
         }
+    }
+
+    pub fn has_pending(&self, path: &Path) -> bool {
+        self.has_pending_at(path, Instant::now())
+    }
+
+    pub fn has_pending_at(&self, path: &Path, now: Instant) -> bool {
+        let Ok(guard) = self.entries.lock() else {
+            return false;
+        };
+        matches!(
+            guard.get(path),
+            Some((_, recorded_at)) if now.saturating_duration_since(*recorded_at) <= SELF_WRITE_TTL
+        )
     }
 
     pub fn is_suppressed(&self, path: &Path, current_hash: &str) -> bool {
@@ -182,12 +197,29 @@ pub fn classify_vault_event_path(
     VaultEventTarget::VaultEntry(prefix)
 }
 
+fn watch_dir_bounded(
+    watcher: &mut RecommendedWatcher,
+    path: &Path,
+    watched_count: &mut usize,
+) -> bool {
+    if *watched_count >= MAX_WATCHED_DIRS {
+        return false;
+    }
+    if watcher.watch(path, RecursiveMode::NonRecursive).is_ok() {
+        *watched_count += 1;
+        true
+    } else {
+        false
+    }
+}
+
 fn watch_vault_directories(
     watcher: &mut RecommendedWatcher,
     vault_root: &Path,
     excluded_folders: &[String],
+    watched_count: &mut usize,
 ) {
-    let _ = watcher.watch(vault_root, RecursiveMode::NonRecursive);
+    watch_dir_bounded(watcher, vault_root, watched_count);
 
     // Watch `.vaultn` (non-recursive, for bookmarks.json) and `.vaultn/snippets` if present.
     let meta_dir = vault_root.join(VAULT_META_DIR);
@@ -195,17 +227,25 @@ fn watch_vault_directories(
         && !meta.file_type().is_symlink()
         && meta.is_dir()
     {
-        let _ = watcher.watch(&meta_dir, RecursiveMode::NonRecursive);
+        watch_dir_bounded(watcher, &meta_dir, watched_count);
         let snippets_dir = meta_dir.join(VAULT_SNIPPETS_DIR);
         if let Ok(snip_meta) = fs::symlink_metadata(&snippets_dir)
             && !snip_meta.file_type().is_symlink()
             && snip_meta.is_dir()
         {
-            let _ = watcher.watch(&snippets_dir, RecursiveMode::NonRecursive);
+            watch_dir_bounded(watcher, &snippets_dir, watched_count);
         }
     }
 
-    watch_subdirectories_recursive(watcher, vault_root, vault_root, &[], 0, excluded_folders);
+    watch_subdirectories_recursive(
+        watcher,
+        vault_root,
+        vault_root,
+        &[],
+        0,
+        excluded_folders,
+        watched_count,
+    );
 }
 
 fn watch_subdirectories_recursive(
@@ -215,8 +255,9 @@ fn watch_subdirectories_recursive(
     prefix_segments: &[String],
     depth: usize,
     excluded_folders: &[String],
+    watched_count: &mut usize,
 ) {
-    if depth >= MAX_TREE_DEPTH {
+    if depth >= MAX_TREE_DEPTH || *watched_count >= MAX_WATCHED_DIRS {
         return;
     }
 
@@ -225,6 +266,9 @@ fn watch_subdirectories_recursive(
     };
 
     for entry in entries.flatten() {
+        if *watched_count >= MAX_WATCHED_DIRS {
+            break;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -249,8 +293,7 @@ fn watch_subdirectories_recursive(
         }
 
         let sub_path = entry.path();
-        if sub_path.starts_with(vault_root) {
-            let _ = watcher.watch(&sub_path, RecursiveMode::NonRecursive);
+        if sub_path.starts_with(vault_root) && watch_dir_bounded(watcher, &sub_path, watched_count) {
             watch_subdirectories_recursive(
                 watcher,
                 vault_root,
@@ -258,6 +301,7 @@ fn watch_subdirectories_recursive(
                 &next_segments,
                 depth + 1,
                 excluded_folders,
+                watched_count,
             );
         }
     }
@@ -317,6 +361,7 @@ fn process_notify_event(
     excluded_folders: &[String],
     self_writes: &SelfWriteRegistry,
     acc: &mut BatchAccumulator,
+    watched_count: &mut usize,
 ) {
     if matches!(event.kind, EventKind::Access(_)) {
         return;
@@ -354,7 +399,8 @@ fn process_notify_event(
         match classify_vault_event_path(vault_root, &raw_path, excluded_folders) {
             VaultEventTarget::Ignored => {}
             VaultEventTarget::Bookmarks => {
-                if let Some(current_hash) = hash_regular_file(&raw_path)
+                if self_writes.has_pending(&raw_path)
+                    && let Some(current_hash) = hash_regular_file(&raw_path)
                     && self_writes.is_suppressed(&raw_path, &current_hash)
                 {
                     continue;
@@ -375,18 +421,21 @@ fn process_notify_event(
                             if let Ok(mut w) = watcher.lock() {
                                 let segments: Vec<String> =
                                     rel_path.split('/').map(str::to_owned).collect();
-                                let _ = w.watch(&raw_path, RecursiveMode::NonRecursive);
-                                watch_subdirectories_recursive(
-                                    &mut w,
-                                    vault_root,
-                                    &raw_path,
-                                    &segments,
-                                    segments.len(),
-                                    excluded_folders,
-                                );
+                                if watch_dir_bounded(&mut w, &raw_path, watched_count) {
+                                    watch_subdirectories_recursive(
+                                        &mut w,
+                                        vault_root,
+                                        &raw_path,
+                                        &segments,
+                                        segments.len(),
+                                        excluded_folders,
+                                        watched_count,
+                                    );
+                                }
                             }
                         } else if meta.is_file() {
-                            if let Some(current_hash) = hash_regular_file(&raw_path)
+                            if self_writes.has_pending(&raw_path)
+                                && let Some(current_hash) = hash_regular_file(&raw_path)
                                 && self_writes.is_suppressed(&raw_path, &current_hash)
                             {
                                 continue;
@@ -431,7 +480,7 @@ impl VaultWatcherHandle {
         let (tx, rx) = mpsc::channel::<WatcherMessage>();
         let event_tx = tx.clone();
 
-        let mut raw_watcher = RecommendedWatcher::new(
+        let raw_watcher = RecommendedWatcher::new(
             move |res| {
                 let _ = event_tx.send(WatcherMessage::FsEvent(res));
             },
@@ -439,11 +488,15 @@ impl VaultWatcherHandle {
         )
         .map_err(|e| format!("Failed to initialize filesystem watcher: {e}"))?;
 
-        watch_vault_directories(&mut raw_watcher, &vault_root, &excluded_folders);
         let shared_watcher = Arc::new(Mutex::new(raw_watcher));
         let worker_watcher = Arc::clone(&shared_watcher);
 
         let thread = thread::spawn(move || {
+            let mut watched_count = 0usize;
+            if let Ok(mut w) = worker_watcher.lock() {
+                watch_vault_directories(&mut w, &vault_root, &excluded_folders, &mut watched_count);
+            }
+
             let mut acc = BatchAccumulator::new();
             let mut window_start: Option<Instant> = None;
 
@@ -464,6 +517,7 @@ impl VaultWatcherHandle {
                             &excluded_folders,
                             &self_writes,
                             &mut acc,
+                            &mut watched_count,
                         );
                         if !acc.is_empty() && window_start.is_none() {
                             window_start = Some(Instant::now());
@@ -529,7 +583,13 @@ mod tests {
         let hash_v2 = sha256_hex(b"external change");
         let t0 = Instant::now();
 
+        assert!(!registry.has_pending_at(&path, t0));
         registry.record_at(path.clone(), hash_v1.clone(), t0);
+
+        // Pending check matches inside TTL and skips unknown paths.
+        assert!(registry.has_pending_at(&path, t0 + Duration::from_millis(250)));
+        assert!(!registry.has_pending_at(Path::new("/vault/notes/other.md"), t0));
+        assert!(!registry.has_pending_at(&path, t0 + SELF_WRITE_TTL + Duration::from_millis(1)));
 
         // Matching hash inside TTL is suppressed.
         assert!(registry.is_suppressed_at(&path, &hash_v1, t0 + Duration::from_millis(250)));

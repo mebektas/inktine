@@ -168,6 +168,9 @@ fn is_atx_heading(line: &str) -> bool {
 }
 
 fn scan_inline_tags(line: &str, out: &mut BTreeSet<String>) {
+    if !line.contains('#') {
+        return;
+    }
     let chars: Vec<char> = line.chars().collect();
     let len = chars.len();
     let mut i = 0;

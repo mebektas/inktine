@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { BookmarksPanel, type BookmarksPanelProps } from "../components/BookmarksPanel";
 import { EditorPane } from "../components/EditorPane";
 import {
@@ -13,14 +14,15 @@ import { SettingsView, type SettingsViewProps } from "../components/SettingsView
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
 import { baseNameFromRelativePath } from "../lib/relativePath";
-import type { DocumentState, RecentVaultInfo, VaultInfo } from "../types/vault";
+import type { RecentVaultInfo, VaultInfo } from "../types/vault";
+import type { DocumentStore } from "./documentStore";
 import type { SidebarRegistry } from "./sidebarRegistry";
 import type { ViewRegistry } from "./viewRegistry";
 
 export interface MainViewHost {
   vault: VaultInfo | null;
   recentVaults: RecentVaultInfo[];
-  getDocument: (relativePath: string) => DocumentState | undefined;
+  documentStore: DocumentStore;
   onOpenVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onRemoveRecentVault: (id: string) => void;
@@ -30,6 +32,42 @@ export interface MainViewHost {
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
   settingsProps: SettingsViewProps;
+}
+
+function MarkdownEditorView({
+  documentStore,
+  relativePath,
+  onChangeContent,
+  onReloadFromDisk,
+  onKeepMine,
+  onCloseExternallyDeleted,
+}: {
+  documentStore: DocumentStore;
+  relativePath: string;
+  onChangeContent: (relativePath: string, nextContent: string) => void;
+  onReloadFromDisk: (relativePath: string) => void;
+  onKeepMine: (relativePath: string) => void;
+  onCloseExternallyDeleted: (relativePath: string) => void;
+}) {
+  const doc = useSyncExternalStore(documentStore.subscribe, () =>
+    documentStore.get(relativePath),
+  );
+  if (!doc) {
+    return (
+      <div className="pane-host">
+        <div className="editor-loading">Loading {relativePath}...</div>
+      </div>
+    );
+  }
+  return (
+    <EditorPane
+      doc={doc}
+      onChangeContent={onChangeContent}
+      onReloadFromDisk={onReloadFromDisk}
+      onKeepMine={onKeepMine}
+      onCloseExternallyDeleted={onCloseExternallyDeleted}
+    />
+  );
 }
 
 export interface SidebarViewHost {
@@ -62,25 +100,16 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
     icon: FileIcon,
     allowMultiple: false,
     resourceKind: "file",
-    render: ({ host, view }) => {
-      const doc = host.getDocument(view.resourceId);
-      if (!doc) {
-        return (
-          <div className="pane-host">
-            <div className="editor-loading">Loading {view.resourceId}...</div>
-          </div>
-        );
-      }
-      return (
-        <EditorPane
-          doc={doc}
-          onChangeContent={host.onChangeContent}
-          onReloadFromDisk={host.onReloadFromDisk}
-          onKeepMine={host.onKeepMine}
-          onCloseExternallyDeleted={host.onCloseExternallyDeleted}
-        />
-      );
-    },
+    render: ({ host, view }) => (
+      <MarkdownEditorView
+        documentStore={host.documentStore}
+        relativePath={view.resourceId}
+        onChangeContent={host.onChangeContent}
+        onReloadFromDisk={host.onReloadFromDisk}
+        onKeepMine={host.onKeepMine}
+        onCloseExternallyDeleted={host.onCloseExternallyDeleted}
+      />
+    ),
   });
 
   registry.registerView({

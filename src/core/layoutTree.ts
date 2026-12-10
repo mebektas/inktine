@@ -131,6 +131,8 @@ function allocateNodeId(root: LayoutNode, prefix: "pane" | "split"): string {
   return `${prefix}-${seq}`;
 }
 
+const MAX_PANE_HISTORY = 100;
+
 function pushHistory(
   history: readonly string[],
   historyIndex: number,
@@ -144,7 +146,11 @@ function pushHistory(
   }
   const base = historyIndex >= 0 ? history.slice(0, historyIndex + 1) : [];
   const next = [...base, tabId];
-  return { history: next, historyIndex: next.length - 1 };
+  const trimmed =
+    next.length > MAX_PANE_HISTORY
+      ? next.slice(next.length - MAX_PANE_HISTORY)
+      : next;
+  return { history: trimmed, historyIndex: trimmed.length - 1 };
 }
 
 function reconcileHistory(

@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -164,38 +164,42 @@ fn persist_last_vault_path(
     )
 }
 
-fn cmp_node_name_asc(a: &TreeNode, b: &TreeNode) -> Ordering {
-    a.name
-        .to_lowercase()
-        .cmp(&b.name.to_lowercase())
-        .then_with(|| a.name.cmp(&b.name))
+fn node_kind_rank(kind: NodeKind) -> u8 {
+    match kind {
+        NodeKind::Folder => 0,
+        NodeKind::File => 1,
+    }
 }
 
 fn sort_tree_nodes(nodes: &mut [TreeNode], sort_order: SortOrder) {
-    nodes.sort_by(|a, b| {
-        let kind_ord = match (a.kind, b.kind) {
-            (NodeKind::Folder, NodeKind::File) => Ordering::Less,
-            (NodeKind::File, NodeKind::Folder) => Ordering::Greater,
-            _ => Ordering::Equal,
-        };
-        if kind_ord != Ordering::Equal {
-            return kind_ord;
-        }
-        match sort_order {
-            SortOrder::NameAsc => cmp_node_name_asc(a, b),
-            SortOrder::NameDesc => cmp_node_name_asc(b, a),
-            SortOrder::ModifiedDesc => b
-                .modified_ms
-                .unwrap_or(0)
-                .cmp(&a.modified_ms.unwrap_or(0))
-                .then_with(|| cmp_node_name_asc(a, b)),
-            SortOrder::ModifiedAsc => a
-                .modified_ms
-                .unwrap_or(0)
-                .cmp(&b.modified_ms.unwrap_or(0))
-                .then_with(|| cmp_node_name_asc(a, b)),
-        }
-    });
+    match sort_order {
+        SortOrder::NameAsc => nodes.sort_by_cached_key(|n| {
+            (node_kind_rank(n.kind), n.name.to_lowercase(), n.name.clone())
+        }),
+        SortOrder::NameDesc => nodes.sort_by_cached_key(|n| {
+            (
+                node_kind_rank(n.kind),
+                Reverse(n.name.to_lowercase()),
+                Reverse(n.name.clone()),
+            )
+        }),
+        SortOrder::ModifiedDesc => nodes.sort_by_cached_key(|n| {
+            (
+                node_kind_rank(n.kind),
+                Reverse(n.modified_ms.unwrap_or(0)),
+                n.name.to_lowercase(),
+                n.name.clone(),
+            )
+        }),
+        SortOrder::ModifiedAsc => nodes.sort_by_cached_key(|n| {
+            (
+                node_kind_rank(n.kind),
+                n.modified_ms.unwrap_or(0),
+                n.name.to_lowercase(),
+                n.name.clone(),
+            )
+        }),
+    }
 }
 
 fn collect_tree(
@@ -566,31 +570,42 @@ pub fn list_css_snippets(state: State<'_, AppState>) -> Result<Vec<CssSnippet>, 
 }
 
 #[tauri::command]
-pub fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>, String> {
+pub async fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>, String> {
     let vault_root = require_vault_root(&state)?;
-    let vault_settings = load_vault_settings(&vault_root).unwrap_or_default();
-    collect_tree(
-        &vault_root,
-        &[],
-        0,
-        vault_settings.sort_order,
-        vault_settings.show_hidden_files,
-        &vault_settings.excluded_folders,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let vault_settings = load_vault_settings(&vault_root).unwrap_or_default();
+        collect_tree(
+            &vault_root,
+            &[],
+            0,
+            vault_settings.sort_order,
+            vault_settings.show_hidden_files,
+            &vault_settings.excluded_folders,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to list vault tree: {e}"))?
 }
 
 #[tauri::command]
-pub fn read_note(state: State<'_, AppState>, relative_path: String) -> Result<NoteFileContent, String> {
+pub async fn read_note(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<NoteFileContent, String> {
     let vault_root = require_vault_root(&state)?;
-    let target = resolve_existing_path(&vault_root, &relative_path)?;
-    let content = read_bounded_utf8(&target, MAX_NOTE_BYTES)?;
-    let hash = sha256_hex(content.as_bytes());
-    let modified_ms = file_modified_ms(&target);
-    Ok(NoteFileContent {
-        content,
-        hash,
-        modified_ms,
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_existing_path(&vault_root, &relative_path)?;
+        let content = read_bounded_utf8(&target, MAX_NOTE_BYTES)?;
+        let hash = sha256_hex(content.as_bytes());
+        let modified_ms = file_modified_ms(&target);
+        Ok(NoteFileContent {
+            content,
+            hash,
+            modified_ms,
+        })
     })
+    .await
+    .map_err(|e| format!("Failed to read note: {e}"))?
 }
 
 fn commit_note_write(
@@ -640,20 +655,25 @@ fn write_note_in_vault(
 }
 
 #[tauri::command]
-pub fn write_note(
+pub async fn write_note(
     state: State<'_, AppState>,
     relative_path: String,
     content: String,
     expected_hash: Option<String>,
 ) -> Result<WriteNoteResult, String> {
     let vault_root = require_vault_root(&state)?;
-    write_note_in_vault(
-        &vault_root,
-        &relative_path,
-        &content,
-        expected_hash.as_deref(),
-        Some(&state.self_writes),
-    )
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        write_note_in_vault(
+            &vault_root,
+            &relative_path,
+            &content,
+            expected_hash.as_deref(),
+            Some(&self_writes),
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to write note: {e}"))?
 }
 
 fn recreate_note_in_vault(
@@ -687,13 +707,18 @@ fn recreate_note_in_vault(
 }
 
 #[tauri::command]
-pub fn recreate_note(
+pub async fn recreate_note(
     state: State<'_, AppState>,
     relative_path: String,
     content: String,
 ) -> Result<WriteNoteResult, String> {
     let vault_root = require_vault_root(&state)?;
-    recreate_note_in_vault(&vault_root, &relative_path, &content, Some(&state.self_writes))
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        recreate_note_in_vault(&vault_root, &relative_path, &content, Some(&self_writes))
+    })
+    .await
+    .map_err(|e| format!("Failed to recreate note: {e}"))?
 }
 
 #[tauri::command]
@@ -1442,21 +1467,29 @@ pub fn save_bookmarks(
 }
 
 #[tauri::command]
-pub fn scan_vault_spotlight_index(
+pub async fn scan_vault_spotlight_index(
     state: State<'_, AppState>,
 ) -> Result<VaultSpotlightIndex, String> {
     let vault_root = require_vault_root(&state)?;
-    let settings = load_vault_settings(&vault_root).unwrap_or_default();
-    Ok(scan_vault_spotlight_index_in_vault(&vault_root, &settings))
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        scan_vault_spotlight_index_in_vault(&vault_root, &settings)
+    })
+    .await
+    .map_err(|e| format!("Failed to scan vault spotlight index: {e}"))
 }
 
 #[tauri::command]
-pub fn scan_spotlight_file_tags(
+pub async fn scan_spotlight_file_tags(
     state: State<'_, AppState>,
     relative_path: String,
 ) -> Result<Vec<String>, String> {
     let vault_root = require_vault_root(&state)?;
-    scan_spotlight_file_tags_in_vault(&vault_root, &relative_path)
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_spotlight_file_tags_in_vault(&vault_root, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Failed to scan file tags: {e}"))?
 }
 
 #[cfg(test)]

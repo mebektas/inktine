@@ -17,9 +17,38 @@ const MAX_SNIPPET_NAME_CHARS: usize = 128;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// Validate and split a user-facing relative path into safe path segments.
 /// Rejects absolute paths, traversal (`..`), current-dir (`.`), backslashes,
-/// NUL/control characters, and direct access to `.vaultn`.
+/// NUL/control characters, Windows reserved device names, and direct access to `.vaultn`.
 pub fn parse_safe_relative_components(rel_path: &str) -> Result<Vec<String>, String> {
     if rel_path.is_empty() {
         return Err(String::from("Path cannot be empty"));
@@ -43,9 +72,14 @@ pub fn parse_safe_relative_components(rel_path: &str) -> Result<Vec<String>, Str
                 if segment.is_empty()
                     || segment == "."
                     || segment == ".."
+                    || segment.ends_with('.')
+                    || segment.ends_with(' ')
                     || segment.chars().any(|c| c.is_control())
                 {
                     return Err(String::from("Invalid path segment"));
+                }
+                if is_windows_reserved_name(segment) {
+                    return Err(String::from("Reserved system filename is not allowed"));
                 }
                 segments.push(segment.to_owned());
             }
@@ -493,6 +527,14 @@ mod tests {
         assert!(parse_safe_relative_components("folder\\note.md").is_err());
         assert!(parse_safe_relative_components(".vaultn/settings.json").is_err());
         assert!(parse_safe_relative_components(".VAULTN/settings.json").is_err());
+        assert!(parse_safe_relative_components("CON.md").is_err());
+        assert!(parse_safe_relative_components("notes/nul").is_err());
+        assert!(parse_safe_relative_components("notes/com1.txt").is_err());
+        assert!(parse_safe_relative_components("notes/trailing.").is_err());
+        assert!(parse_safe_relative_components("notes/trailing ").is_err());
+        assert!(parse_safe_relative_components("notes/console.md").is_ok());
+        assert!(parse_safe_relative_components("notes/com10.md").is_ok());
+        assert!(parse_safe_relative_components(".gitignore").is_ok());
         assert!(resolve_existing_path(&root, "../outside.md").is_err());
         let _ = fs::remove_dir_all(&root);
     }

@@ -47,15 +47,7 @@ export function parseVaultBarInput(raw: string): ParsedVaultBarQuery {
   return { mode: "files", query: raw.trim() };
 }
 
-/**
- * Fast, deterministic fuzzy subsequence scorer.
- * Returns `null` when `query` is not a subsequence of `target`.
- */
-export function fuzzyScore(query: string, target: string): number | null {
-  const q = query.trim().toLowerCase();
-  if (!q) {
-    return 1;
-  }
+function fuzzyScoreNormalized(q: string, target: string): number | null {
   const t = target.toLowerCase();
   if (t === q) {
     return 1000;
@@ -92,12 +84,25 @@ export function fuzzyScore(query: string, target: string): number | null {
   return Math.max(1, score - t.length * 0.05);
 }
 
+/**
+ * Fast, deterministic fuzzy subsequence scorer.
+ * Returns `null` when `query` is not a subsequence of `target`.
+ */
+export function fuzzyScore(query: string, target: string): number | null {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return 1;
+  }
+  return fuzzyScoreNormalized(q, target);
+}
+
 export function searchVaultBarEntries(
   index: VaultSpotlightIndex,
   query: string,
   folderScope: string | null,
   limit = 60,
 ): VaultBarEntryHit[] {
+  const q = query.trim().toLowerCase();
   const hits: VaultBarEntryHit[] = [];
 
   for (const file of index.files) {
@@ -108,15 +113,20 @@ export function searchVaultBarEntries(
     ) {
       continue;
     }
-    const nameScore = fuzzyScore(query, file.name);
-    const pathScore = fuzzyScore(query, file.relativePath);
-    if (nameScore === null && pathScore === null) {
-      continue;
+    let best: number;
+    if (!q) {
+      best = 121;
+    } else {
+      const nameScore = fuzzyScoreNormalized(q, file.name);
+      const pathScore = fuzzyScoreNormalized(q, file.relativePath);
+      if (nameScore === null && pathScore === null) {
+        continue;
+      }
+      best = Math.max(
+        nameScore !== null ? nameScore + 120 : -Infinity,
+        pathScore ?? -Infinity,
+      );
     }
-    const best = Math.max(
-      nameScore !== null ? nameScore + 120 : -Infinity,
-      pathScore ?? -Infinity,
-    );
     hits.push({
       kind: "file",
       relativePath: file.relativePath,
@@ -126,31 +136,38 @@ export function searchVaultBarEntries(
     });
   }
 
-  for (const folderPath of index.folders) {
-    if (
-      folderScope &&
-      (folderPath === folderScope ||
-        !isSameOrDescendantPath(folderPath, folderScope))
-    ) {
-      continue;
+  if (q || hits.length < limit) {
+    for (const folderPath of index.folders) {
+      if (
+        folderScope &&
+        (folderPath === folderScope ||
+          !isSameOrDescendantPath(folderPath, folderScope))
+      ) {
+        continue;
+      }
+      const name = baseNameFromRelativePath(folderPath);
+      let best: number;
+      if (!q) {
+        best = 61;
+      } else {
+        const nameScore = fuzzyScoreNormalized(q, name);
+        const pathScore = fuzzyScoreNormalized(q, folderPath);
+        if (nameScore === null && pathScore === null) {
+          continue;
+        }
+        best = Math.max(
+          nameScore !== null ? nameScore + 60 : -Infinity,
+          pathScore ?? -Infinity,
+        );
+      }
+      hits.push({
+        kind: "folder",
+        relativePath: folderPath,
+        name,
+        tags: [],
+        score: best,
+      });
     }
-    const name = baseNameFromRelativePath(folderPath);
-    const nameScore = fuzzyScore(query, name);
-    const pathScore = fuzzyScore(query, folderPath);
-    if (nameScore === null && pathScore === null) {
-      continue;
-    }
-    const best = Math.max(
-      nameScore !== null ? nameScore + 60 : -Infinity,
-      pathScore ?? -Infinity,
-    );
-    hits.push({
-      kind: "folder",
-      relativePath: folderPath,
-      name,
-      tags: [],
-      score: best,
-    });
   }
 
   hits.sort((a, b) => {
@@ -181,7 +198,7 @@ export function listVaultTags(
   const hits: VaultBarTagHit[] = [];
 
   for (const [tag, count] of counts.entries()) {
-    if (!needle || fuzzyScore(needle, tag) !== null) {
+    if (!needle || fuzzyScoreNormalized(needle, tag) !== null) {
       hits.push({ tag, count });
     }
   }
@@ -196,16 +213,17 @@ export function filterFilesByTag(
   query = "",
 ): SpotlightFileEntry[] {
   const normalized = tag.trim().replace(/^#/, "").toLowerCase();
+  const q = query.trim().toLowerCase();
   return index.files.filter((file) => {
     if (!file.tags.includes(normalized)) {
       return false;
     }
-    if (!query.trim()) {
+    if (!q) {
       return true;
     }
     return (
-      fuzzyScore(query, file.name) !== null ||
-      fuzzyScore(query, file.relativePath) !== null
+      fuzzyScoreNormalized(q, file.name) !== null ||
+      fuzzyScoreNormalized(q, file.relativePath) !== null
     );
   });
 }

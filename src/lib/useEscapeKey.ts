@@ -13,6 +13,12 @@ export function useEscapeKey(
     if (!active) {
       return;
     }
+    const previouslyFocused =
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -23,6 +29,15 @@ export function useEscapeKey(
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        (!document.activeElement || document.activeElement === document.body)
+      ) {
+        previouslyFocused.focus();
+      }
+    };
   }, [active, stopPropagation]);
 }
