@@ -391,3 +391,49 @@ export function TagIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function TextCursorIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M5.5 2.75H10.5M5.5 13.25H10.5M8 2.75V13.25"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function SourceCodeIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M5 4.5L2 8L5 11.5M11 4.5L14 8L11 11.5M9.2 3.5L6.8 12.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function BookOpenIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 4.2C2.2 3.65 2.65 3.2 3.2 3.2H6.4C7.28 3.2 8 3.92 8 4.8V12.8C8 12.14 7.46 11.6 6.8 11.6H3.2C2.65 11.6 2.2 11.15 2.2 10.6V4.2Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M13.8 4.2C13.8 3.65 13.35 3.2 12.8 3.2H9.6C8.72 3.2 8 3.92 8 4.8V12.8C8 12.14 8.54 11.6 9.2 11.6H12.8C13.35 11.6 13.8 11.15 13.8 10.6V4.2Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

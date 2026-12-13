@@ -1,0 +1,265 @@
+import { redo, undo } from "@codemirror/commands";
+import {
+  EditorState,
+  StateEffect,
+  Transaction,
+  type Extension,
+  type StateCommand,
+} from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import type { EditorMode } from "../editor/livePreview";
+import { externalSyncAnnotation } from "../editor/markdownExtensions";
+import { isSameOrDescendantPath, remapRenamedPath } from "../lib/relativePath";
+import type { VaultnEventBus } from "./eventBus";
+
+function remapPathMap<T>(map: Map<string, T>, fromPath: string, toPath: string): void {
+  const moved: [string, T][] = [];
+  for (const [path, value] of map.entries()) {
+    if (isSameOrDescendantPath(path, fromPath)) {
+      moved.push([path, value]);
+    }
+  }
+  for (const [oldPath] of moved) {
+    map.delete(oldPath);
+  }
+  for (const [oldPath, value] of moved) {
+    map.set(remapRenamedPath(oldPath, fromPath, toPath), value);
+  }
+}
+
+function deletePathMap<T>(map: Map<string, T>, relativePath: string): void {
+  for (const path of Array.from(map.keys())) {
+    if (isSameOrDescendantPath(path, relativePath)) {
+      map.delete(path);
+    }
+  }
+}
+
+/**
+ * Keeps per-document CodeMirror `EditorState` and view mode alive across tab
+ * switches, and tracks mounted `EditorView` instances so `UnifiedUndoManager`
+ * can replay native CodeMirror undo/redo steps chronologically even for
+ * off-screen or previously closed notes.
+ */
+export class EditorSessionStore {
+  private readonly statesByPath = new Map<string, EditorState>();
+  private readonly modesByPath = new Map<string, EditorMode>();
+  private readonly viewsByPath = new Map<string, Set<EditorView>>();
+  private readonly replayingPaths = new Set<string>();
+  private readonly unsubscribers: (() => void)[] = [];
+
+  constructor(private readonly eventBus: VaultnEventBus) {
+    this.connect();
+  }
+
+  connect(): void {
+    if (this.unsubscribers.length > 0) {
+      return;
+    }
+
+    this.unsubscribers.push(
+      this.eventBus.on("file:moved", ({ fromPath, toPath }) => {
+        this.handleMoved(fromPath, toPath);
+      }),
+      this.eventBus.on("file:deleted", ({ relativePath }) => {
+        this.handleDeleted(relativePath);
+      }),
+      this.eventBus.on("vault:opened", () => {
+        this.clearAll();
+      }),
+      this.eventBus.on("vault:closed", () => {
+        this.clearAll();
+      }),
+    );
+  }
+
+  disconnect(): void {
+    for (const unsubscribe of this.unsubscribers) {
+      unsubscribe();
+    }
+    this.unsubscribers.length = 0;
+  }
+
+  getState(relativePath: string): EditorState | undefined {
+    return this.statesByPath.get(relativePath);
+  }
+
+  getMode(relativePath: string): EditorMode {
+    return this.modesByPath.get(relativePath) ?? "live";
+  }
+
+  setMode(relativePath: string, mode: EditorMode): void {
+    this.modesByPath.set(relativePath, mode);
+  }
+
+  /**
+   * Returns an existing cached `EditorState` (synced to `content` without
+   * polluting history if disk content changed while unmounted) or creates a new one.
+   */
+  getOrCreateState(
+    relativePath: string,
+    content: string,
+    extensions: Extension[],
+  ): EditorState {
+    const existing = this.statesByPath.get(relativePath);
+    if (existing) {
+      const reconfigured = existing.update({
+        effects: StateEffect.reconfigure.of(extensions),
+        changes:
+          existing.doc.toString() === content
+            ? undefined
+            : { from: 0, to: existing.doc.length, insert: content },
+        annotations: [
+          Transaction.addToHistory.of(false),
+          externalSyncAnnotation.of(true),
+        ],
+      }).state;
+      this.statesByPath.set(relativePath, reconfigured);
+      return reconfigured;
+    }
+
+    const created = EditorState.create({
+      doc: content,
+      extensions,
+    });
+    this.statesByPath.set(relativePath, created);
+    return created;
+  }
+
+  saveState(relativePath: string, state: EditorState): void {
+    this.statesByPath.set(relativePath, state);
+  }
+
+  /**
+   * Persists a view's state unless it is a passive split-pane mirror receiving
+   * an external sync while another view for the same path owns the active history.
+   */
+  saveViewState(
+    relativePath: string,
+    view: EditorView,
+    state: EditorState,
+    isExternalSync: boolean,
+  ): void {
+    if (isExternalSync && !this.replayingPaths.has(relativePath)) {
+      const views = this.viewsByPath.get(relativePath);
+      if (views && views.size > 1 && !view.hasFocus) {
+        return;
+      }
+    }
+    this.statesByPath.set(relativePath, state);
+  }
+
+  registerView(relativePath: string, view: EditorView): () => void {
+    let set = this.viewsByPath.get(relativePath);
+    if (!set) {
+      set = new Set();
+      this.viewsByPath.set(relativePath, set);
+    }
+    set.add(view);
+    return () => {
+      const current = this.viewsByPath.get(relativePath);
+      if (!current) {
+        return;
+      }
+      current.delete(view);
+      if (current.size === 0) {
+        this.viewsByPath.delete(relativePath);
+      }
+    };
+  }
+
+  isReplaying(relativePath: string): boolean {
+    return this.replayingPaths.has(relativePath);
+  }
+
+  private runHistoryCommand(
+    relativePath: string,
+    command: StateCommand,
+    onContentSync: (relativePath: string, nextContent: string) => void,
+  ): boolean {
+    const views = this.viewsByPath.get(relativePath);
+    if (views && views.size > 0) {
+      let primaryView: EditorView | null = null;
+      for (const candidate of views) {
+        if (candidate.hasFocus) {
+          primaryView = candidate;
+          break;
+        }
+        if (!primaryView) {
+          primaryView = candidate;
+        }
+      }
+      if (primaryView) {
+        let applied = false;
+        this.replayingPaths.add(relativePath);
+        try {
+          const ran = command({
+            state: primaryView.state,
+            dispatch: (tr) => {
+              applied = true;
+              primaryView.dispatch(tr);
+            },
+          });
+          if (ran && applied) {
+            const nextState = primaryView.state;
+            this.statesByPath.set(relativePath, nextState);
+            onContentSync(relativePath, nextState.doc.toString());
+            return true;
+          }
+          return false;
+        } finally {
+          this.replayingPaths.delete(relativePath);
+        }
+      }
+    }
+
+    const cached = this.statesByPath.get(relativePath);
+    if (!cached) {
+      return false;
+    }
+
+    let nextState: EditorState | null = null;
+    const ran = command({
+      state: cached,
+      dispatch: (tr) => {
+        nextState = tr.state;
+      },
+    });
+    if (ran && nextState !== null) {
+      const resolvedState: EditorState = nextState;
+      this.statesByPath.set(relativePath, resolvedState);
+      onContentSync(relativePath, resolvedState.doc.toString());
+      return true;
+    }
+    return false;
+  }
+
+  undoDocument(
+    relativePath: string,
+    onContentSync: (relativePath: string, nextContent: string) => void,
+  ): boolean {
+    return this.runHistoryCommand(relativePath, undo, onContentSync);
+  }
+
+  redoDocument(
+    relativePath: string,
+    onContentSync: (relativePath: string, nextContent: string) => void,
+  ): boolean {
+    return this.runHistoryCommand(relativePath, redo, onContentSync);
+  }
+
+  private handleMoved(fromPath: string, toPath: string): void {
+    remapPathMap(this.statesByPath, fromPath, toPath);
+    remapPathMap(this.modesByPath, fromPath, toPath);
+  }
+
+  private handleDeleted(relativePath: string): void {
+    deletePathMap(this.statesByPath, relativePath);
+    deletePathMap(this.modesByPath, relativePath);
+  }
+
+  clearAll(): void {
+    this.statesByPath.clear();
+    this.modesByPath.clear();
+  }
+}

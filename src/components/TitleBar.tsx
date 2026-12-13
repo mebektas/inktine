@@ -73,11 +73,13 @@ export function TitleBar({
   return (
     <header className="titlebar" role="banner">
       <div className="titlebar-section titlebar-left">
-        <span className="titlebar-brand" data-tauri-drag-region>
+        <span
+          className="titlebar-brand"
+          title="vaultn"
+          aria-label="vaultn"
+          data-tauri-drag-region
+        >
           <VaultIcon className="titlebar-brand-icon" />
-          <span className="titlebar-brand-name" data-tauri-drag-region>
-            vaultn
-          </span>
         </span>
 
         <div className="titlebar-layout-controls" role="group" aria-label="Explorer controls">

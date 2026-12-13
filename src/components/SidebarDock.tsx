@@ -168,6 +168,7 @@ export function SidebarDock<THost>({
               type="button"
               role="tab"
               aria-selected={isActive}
+              aria-label={view.title}
               data-sidebar-panel-tab={view.id}
               data-sidebar-logical-side={logicalSide}
               data-sidebar-panel-index={idx}
@@ -190,7 +191,6 @@ export function SidebarDock<THost>({
               }}
             >
               {Icon && <Icon className="sidebar-dock-tab-icon" />}
-              <span className="sidebar-dock-tab-label">{view.title}</span>
             </button>
           );
         })}

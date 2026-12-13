@@ -16,18 +16,26 @@ import { WelcomeView } from "../components/WelcomeView";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import type { RecentVaultInfo, VaultInfo } from "../types/vault";
 import type { DocumentStore } from "./documentStore";
+import type { EditorSessionStore } from "./editorSessionStore";
 import type { SidebarRegistry } from "./sidebarRegistry";
+import type { UnifiedUndoManager } from "./unifiedUndoManager";
 import type { ViewRegistry } from "./viewRegistry";
 
 export interface MainViewHost {
   vault: VaultInfo | null;
   recentVaults: RecentVaultInfo[];
   documentStore: DocumentStore;
+  editorSessionStore: EditorSessionStore;
+  undoManager: UnifiedUndoManager;
   onOpenVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onRenameNote: (
+    relativePath: string,
+    newFileName: string,
+  ) => Promise<string | null>;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -36,15 +44,24 @@ export interface MainViewHost {
 
 function MarkdownEditorView({
   documentStore,
+  editorSessionStore,
+  undoManager,
   relativePath,
   onChangeContent,
+  onRenameNote,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
 }: {
   documentStore: DocumentStore;
+  editorSessionStore: EditorSessionStore;
+  undoManager: UnifiedUndoManager;
   relativePath: string;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onRenameNote: (
+    relativePath: string,
+    newFileName: string,
+  ) => Promise<string | null>;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -62,7 +79,10 @@ function MarkdownEditorView({
   return (
     <EditorPane
       doc={doc}
+      editorSessionStore={editorSessionStore}
+      undoManager={undoManager}
       onChangeContent={onChangeContent}
+      onRenameNote={onRenameNote}
       onReloadFromDisk={onReloadFromDisk}
       onKeepMine={onKeepMine}
       onCloseExternallyDeleted={onCloseExternallyDeleted}
@@ -103,8 +123,11 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
     render: ({ host, view }) => (
       <MarkdownEditorView
         documentStore={host.documentStore}
+        editorSessionStore={host.editorSessionStore}
+        undoManager={host.undoManager}
         relativePath={view.resourceId}
         onChangeContent={host.onChangeContent}
+        onRenameNote={host.onRenameNote}
         onReloadFromDisk={host.onReloadFromDisk}
         onKeepMine={host.onKeepMine}
         onCloseExternallyDeleted={host.onCloseExternallyDeleted}

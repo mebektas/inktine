@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from "react";
-
 type Listener = () => void;
 
 /** Minimal observable state container compatible with `useSyncExternalStore`. */
@@ -29,8 +27,4 @@ export class Store<T> {
       listener();
     }
   }
-}
-
-export function useStore<T>(store: Store<T>): T {
-  return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }

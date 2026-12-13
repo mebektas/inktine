@@ -54,6 +54,7 @@ import {
   UNBOUND_SHORTCUT,
 } from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
+import { EditorSessionStore } from "./core/editorSessionStore";
 import { moveSidebarPanel } from "./core/dragGuard";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
 import { UnifiedUndoManager } from "./core/unifiedUndoManager";
@@ -208,7 +209,7 @@ function areKeybindingsEqual(a: KeybindingsMap, b: KeybindingsMap): boolean {
   return keysA.every((key) => a[key] === b[key]);
 }
 
-function hasFocusedEditableNativeUndo(kind: "undo" | "redo"): boolean {
+function hasFocusedEditableNativeUndo(): boolean {
   if (typeof document === "undefined") {
     return false;
   }
@@ -216,18 +217,14 @@ function hasFocusedEditableNativeUndo(kind: "undo" | "redo"): boolean {
   if (!(active instanceof HTMLElement)) {
     return false;
   }
-  if (active.tagName === "INPUT") {
-    return true;
+  if (
+    active.dataset.cmEditor === "true" ||
+    active.closest("[data-cm-editor='true']")
+  ) {
+    return false;
   }
-  if (active.tagName === "TEXTAREA") {
-    if (!active.classList.contains("editor-textarea")) {
-      return true;
-    }
-    const raw =
-      kind === "undo"
-        ? active.dataset.nativeUndoDepth
-        : active.dataset.nativeRedoDepth;
-    return Number(raw ?? "0") > 0;
+  if (active.tagName === "INPUT" || active.tagName === "TEXTAREA") {
+    return true;
   }
   return active.isContentEditable;
 }
@@ -238,6 +235,7 @@ interface CoreRuntime {
   eventBus: EventBus<VaultnEvents>;
   vaultService: VaultService;
   documentStore: DocumentStore;
+  editorSessionStore: EditorSessionStore;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   viewRegistry: ViewRegistry<MainViewHost>;
@@ -253,6 +251,7 @@ function createCoreRuntime(): CoreRuntime {
   const eventBus = new EventBus<VaultnEvents>();
   const vaultService = new VaultService(vaultFs, eventBus);
   const documentStore = new DocumentStore(vaultService, eventBus);
+  const editorSessionStore = new EditorSessionStore(eventBus);
   const commandRegistry = new CommandRegistry();
   const undoManager = new UnifiedUndoManager();
   const viewRegistry = new ViewRegistry<MainViewHost>();
@@ -290,6 +289,7 @@ function createCoreRuntime(): CoreRuntime {
     eventBus,
     vaultService,
     documentStore,
+    editorSessionStore,
     commandRegistry,
     undoManager,
     viewRegistry,
@@ -957,6 +957,7 @@ export default function App() {
 
   useEffect(() => {
     core.documentStore.connect();
+    core.editorSessionStore.connect();
     const isFileBacked = (viewType: string) =>
       core.viewRegistry.isFileBacked(viewType);
 
@@ -1159,6 +1160,7 @@ export default function App() {
         unsub();
       }
       core.documentStore.disconnect();
+      core.editorSessionStore.disconnect();
       core.snippetManager.clear();
     };
   }, [
@@ -1558,7 +1560,7 @@ export default function App() {
         category: "Edit",
         defaultShortcut: "Mod+KeyZ",
         when: () =>
-          !hasFocusedEditableNativeUndo("undo") && core.undoManager.canUndo(),
+          !hasFocusedEditableNativeUndo() && core.undoManager.canUndo(),
         execute: () => core.undoManager.undo().then(() => undefined),
       }),
       core.commandRegistry.register({
@@ -1568,7 +1570,7 @@ export default function App() {
         defaultShortcut: "Mod+Shift+KeyZ",
         secondaryShortcuts: ["Mod+KeyY"],
         when: () =>
-          !hasFocusedEditableNativeUndo("redo") && core.undoManager.canRedo(),
+          !hasFocusedEditableNativeUndo() && core.undoManager.canRedo(),
         execute: () => core.undoManager.redo().then(() => undefined),
       }),
       core.commandRegistry.register({
@@ -1873,9 +1875,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    core.undoManager.setRevealHandler((path) => {
-      void handleOpenFile(path);
-    });
+    core.undoManager.setRevealHandler((path) => handleOpenFile(path));
     return () => {
       core.undoManager.setRevealHandler(undefined);
     };
@@ -1993,19 +1993,20 @@ export default function App() {
   );
 
   const handleRenameEntry = useCallback(
-    async (relativePath: string, newName: string) => {
+    async (relativePath: string, newName: string): Promise<string | null> => {
       setSidebarError(null);
       const trimmedName = newName.trim();
       if (!trimmedName) {
-        return;
+        return "Name cannot be empty.";
       }
       if (trimmedName.includes("/") || trimmedName.includes("\\")) {
-        setSidebarError("Name cannot contain '/' or '\\'.");
-        return;
+        const message = "Name cannot contain '/' or '\\'.";
+        setSidebarError(message);
+        return message;
       }
       const nextRelativePath = replaceBaseName(relativePath, trimmedName);
       if (nextRelativePath === relativePath) {
-        return;
+        return null;
       }
 
       try {
@@ -2031,8 +2032,11 @@ export default function App() {
             await core.vaultService.refreshTree();
           },
         });
+        return null;
       } catch (err) {
-        setSidebarError(formatError(err));
+        const message = formatError(err);
+        setSidebarError(message);
+        return message;
       }
     },
     [core.documentStore, core.undoManager, core.vaultService],
@@ -2605,6 +2609,8 @@ export default function App() {
     vault,
     recentVaults: appSettings.recentVaults,
     documentStore: core.documentStore,
+    editorSessionStore: core.editorSessionStore,
+    undoManager: core.undoManager,
     onOpenVault: () => {
       void handleOpenVault();
     },
@@ -2620,6 +2626,7 @@ export default function App() {
     onChangeContent: (relativePath, nextContent) => {
       core.documentStore.updateContent(relativePath, nextContent);
     },
+    onRenameNote: handleRenameEntry,
     onReloadFromDisk: (relativePath) => {
       void core.documentStore.resolveConflictReload(relativePath);
     },
@@ -2694,7 +2701,9 @@ export default function App() {
       onSplitFile: handleSplitFile,
       onStartRename: setRenamingPath,
       onCancelRename: () => setRenamingPath(null),
-      onRenameEntry: handleRenameEntry,
+      onRenameEntry: async (relativePath, newName) => {
+        await handleRenameEntry(relativePath, newName);
+      },
       onMoveEntry: handleMoveEntry,
       onRequestAddBookmark: handleRequestAddBookmark,
       onRequestEditBookmark: handleRequestEditBookmark,

@@ -21,6 +21,40 @@ export function baseNameFromRelativePath(relativePath: string): string {
   return idx === -1 ? relativePath : relativePath.slice(idx + 1);
 }
 
+export function splitNoteTitleAndExtension(relativePath: string): {
+  title: string;
+  extension: string;
+} {
+  const baseName = baseNameFromRelativePath(relativePath);
+  const dotIdx = baseName.lastIndexOf(".");
+  if (dotIdx <= 0) {
+    return { title: baseName, extension: "" };
+  }
+  return {
+    title: baseName.slice(0, dotIdx),
+    extension: baseName.slice(dotIdx),
+  };
+}
+
+export function composeRenamedNoteFileName(
+  currentRelativePath: string,
+  rawTitle: string,
+): string | null {
+  const trimmed = rawTitle.trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\")) {
+    return null;
+  }
+  const { extension } = splitNoteTitleAndExtension(currentRelativePath);
+  if (!extension) {
+    return trimmed;
+  }
+  if (trimmed.toLowerCase().endsWith(extension.toLowerCase())) {
+    const stem = trimmed.slice(0, trimmed.length - extension.length).trim();
+    return stem.length > 0 ? trimmed : null;
+  }
+  return `${trimmed}${extension}`;
+}
+
 export function replaceBaseName(relativePath: string, newName: string): string {
   return joinRelativePath(parentRelativePath(relativePath), newName);
 }

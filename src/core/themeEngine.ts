@@ -142,15 +142,11 @@ export function computeRgbThemeColorTokens(
   };
 }
 
-export function getSystemPrefersDark(): boolean {
+function getSystemPrefersLight(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return true;
+    return false;
   }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
-
-export function getSystemPrefersLight(): boolean {
-  return !getSystemPrefersDark();
+  return !window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
 export function watchSystemThemePreference(

@@ -36,7 +36,7 @@ export interface UnifiedUndoManagerOptions {
   maxSteps?: number;
   coalesceWindowMs?: number;
   now?: () => number;
-  onRevealResource?: (relativePath: string) => void;
+  onRevealResource?: (relativePath: string) => void | Promise<void>;
 }
 
 const DEFAULT_MAX_STEPS = 100;
@@ -62,7 +62,7 @@ export class UnifiedUndoManager {
   private readonly maxSteps: number;
   private readonly coalesceWindowMs: number;
   private readonly now: () => number;
-  private onRevealResource?: (relativePath: string) => void;
+  private onRevealResource?: (relativePath: string) => void | Promise<void>;
 
   constructor(options: UnifiedUndoManagerOptions = {}) {
     this.maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
@@ -72,7 +72,9 @@ export class UnifiedUndoManager {
     this.snapshot = this.computeSnapshot();
   }
 
-  setRevealHandler(handler: ((relativePath: string) => void) | undefined): void {
+  setRevealHandler(
+    handler: ((relativePath: string) => void | Promise<void>) | undefined,
+  ): void {
     this.onRevealResource = handler;
   }
 
@@ -160,7 +162,7 @@ export class UnifiedUndoManager {
 
     try {
       if (step.revealResourcePath && this.onRevealResource) {
-        this.onRevealResource(step.revealResourcePath);
+        await this.onRevealResource(step.revealResourcePath);
       }
       await (kind === "undo" ? step.undo() : step.redo());
       source.pop();

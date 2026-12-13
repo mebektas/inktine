@@ -1,0 +1,437 @@
+import { undoDepth } from "@codemirror/commands";
+import { insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
+import { describe, expect, it } from "vitest";
+import { buildMarkdownDecorationsFromState } from "../../editor/livePreview";
+import { createMarkdownExtensionBundle } from "../../editor/markdownExtensions";
+import {
+  composeRenamedNoteFileName,
+  splitNoteTitleAndExtension,
+} from "../../lib/relativePath";
+import { EditorSessionStore } from "../editorSessionStore";
+import { EventBus, type VaultnEvents } from "../eventBus";
+import { UnifiedUndoManager } from "../unifiedUndoManager";
+
+describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
+  it("preserves CodeMirror history across tab remounts (StateEffect.reconfigure)", () => {
+    const bus = new EventBus<VaultnEvents>();
+    const store = new EditorSessionStore(bus);
+    const bundle1 = createMarkdownExtensionBundle();
+
+    const s0 = store.getOrCreateState("notes/a.md", "Hello", bundle1.extensions);
+    const s1 = s0.update({
+      changes: { from: 5, to: 5, insert: " World" },
+      userEvent: "input.type",
+    }).state;
+    store.saveState("notes/a.md", s1);
+    expect(undoDepth(s1)).toBe(1);
+
+    // Simulate unmounting and remounting the tab with a fresh extension bundle
+    const bundle2 = createMarkdownExtensionBundle();
+    const restored = store.getOrCreateState(
+      "notes/a.md",
+      "Hello World",
+      bundle2.extensions,
+    );
+    expect(restored.doc.toString()).toBe("Hello World");
+    expect(undoDepth(restored)).toBe(1);
+  });
+
+  it("interleaves CodeMirror edits with UnifiedUndoManager chronologically", async () => {
+    const bus = new EventBus<VaultnEvents>();
+    const store = new EditorSessionStore(bus);
+    const revealed: string[] = [];
+    const undoManager = new UnifiedUndoManager({
+      onRevealResource: (path) => {
+        revealed.push(path);
+      },
+    });
+
+    const syncedHistory: { path: string; content: string }[] = [];
+    const syncContent = (path: string, content: string) => {
+      syncedHistory.push({ path, content });
+    };
+
+    const { extensions } = createMarkdownExtensionBundle();
+    const s0 = store.getOrCreateState("notes/todo.md", "Line 1", extensions);
+    const s1 = s0.update({
+      changes: { from: 6, to: 6, insert: "\nLine 2" },
+      userEvent: "input.type",
+    }).state;
+    store.saveState("notes/todo.md", s1);
+
+    expect(undoDepth(s1)).toBeGreaterThan(undoDepth(s0));
+    undoManager.pushExternalStep({
+      scope: "vault",
+      label: "Edit todo.md",
+      revealResourcePath: "notes/todo.md",
+      undo: () => {
+        store.undoDocument("notes/todo.md", syncContent);
+      },
+      redo: () => {
+        store.redoDocument("notes/todo.md", syncContent);
+      },
+    });
+
+    // Interleave a non-editor vault step
+    let flag = false;
+    undoManager.pushStep({
+      scope: "vault",
+      label: "Toggle bookmark",
+      undo: () => {
+        flag = false;
+      },
+      redo: () => {
+        flag = true;
+      },
+    });
+    flag = true;
+
+    // First undo reverses bookmark, not the note
+    expect(await undoManager.undo()).toBe(true);
+    expect(flag).toBe(false);
+    expect(store.getState("notes/todo.md")?.doc.toString()).toBe("Line 1\nLine 2");
+
+    // Second undo reveals and reverses the CodeMirror edit
+    expect(await undoManager.undo()).toBe(true);
+    expect(revealed).toEqual(["notes/todo.md"]);
+    expect(store.getState("notes/todo.md")?.doc.toString()).toBe("Line 1");
+    expect(syncedHistory[syncedHistory.length - 1]).toEqual({
+      path: "notes/todo.md",
+      content: "Line 1",
+    });
+
+    // Redo restores the CodeMirror edit
+    expect(await undoManager.redo()).toBe(true);
+    expect(store.getState("notes/todo.md")?.doc.toString()).toBe("Line 1\nLine 2");
+  });
+
+  it("remaps cached states on file:moved and clears on file:deleted and vault switch", () => {
+    const bus = new EventBus<VaultnEvents>();
+    const store = new EditorSessionStore(bus);
+    const { extensions } = createMarkdownExtensionBundle();
+
+    store.getOrCreateState("folder/note.md", "Alpha", extensions);
+    store.getOrCreateState("other.md", "Beta", extensions);
+
+    bus.emit("file:moved", { fromPath: "folder", toPath: "archive" });
+    expect(store.getState("folder/note.md")).toBeUndefined();
+    expect(store.getState("archive/note.md")?.doc.toString()).toBe("Alpha");
+
+    bus.emit("file:deleted", { relativePath: "archive/note.md" });
+    expect(store.getState("archive/note.md")).toBeUndefined();
+    expect(store.getState("other.md")?.doc.toString()).toBe("Beta");
+
+    bus.emit("vault:closed", {});
+    expect(store.getState("other.md")).toBeUndefined();
+  });
+
+  it("continues bullet and numbered lists on Enter via markdownKeymap", () => {
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+
+    let bulletState = EditorState.create({
+      doc: "- first item",
+      selection: { anchor: 12 },
+      extensions,
+    });
+    const bulletHandled = insertNewlineContinueMarkup({
+      state: bulletState,
+      dispatch: (tr) => {
+        bulletState = tr.state;
+      },
+    });
+    expect(bulletHandled).toBe(true);
+    expect(bulletState.doc.toString()).toBe("- first item\n- ");
+
+    let numberedState = EditorState.create({
+      doc: "1. first step",
+      selection: { anchor: 13 },
+      extensions,
+    });
+    const numberedHandled = insertNewlineContinueMarkup({
+      state: numberedState,
+      dispatch: (tr) => {
+        numberedState = tr.state;
+      },
+    });
+    expect(numberedHandled).toBe(true);
+    expect(numberedState.doc.toString()).toBe("1. first step\n2. ");
+  });
+
+  it("enforces readOnly in reading mode while keeping live and source editable", () => {
+    const liveBundle = createMarkdownExtensionBundle({ mode: "live" });
+    const sourceBundle = createMarkdownExtensionBundle({ mode: "source" });
+    const readingBundle = createMarkdownExtensionBundle({ mode: "reading" });
+
+    const liveState = EditorState.create({ doc: "# Hi", extensions: liveBundle.extensions });
+    const sourceState = EditorState.create({ doc: "# Hi", extensions: sourceBundle.extensions });
+    const readingState = EditorState.create({ doc: "# Hi", extensions: readingBundle.extensions });
+
+    expect(liveState.readOnly).toBe(false);
+    expect(sourceState.readOnly).toBe(false);
+    expect(readingState.readOnly).toBe(true);
+  });
+
+  it("hides inline formatting marks at token level rather than whole-line level", () => {
+    const doc = "**bold** normal *italic*";
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+
+    // Cursor inside "bold" -> bold marks stay visible, italic marks on same line hide
+    const stateOnBold = EditorState.create({
+      doc,
+      selection: { anchor: 4 },
+      extensions,
+    });
+    ensureSyntaxTree(stateOnBold, doc.length, 500);
+    const decosOnBold = buildMarkdownDecorationsFromState(
+      stateOnBold,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+    const hiddenOnBold: [number, number][] = [];
+    decosOnBold.between(0, doc.length, (from, to) => {
+      if (to > from) {
+        hiddenOnBold.push([from, to]);
+      }
+    });
+    expect(hiddenOnBold).toEqual([
+      [16, 17],
+      [23, 24],
+    ]);
+
+    // Cursor on "normal" -> both bold and italic marks hide immediately
+    const stateOnNormal = stateOnBold.update({
+      selection: { anchor: 11 },
+    }).state;
+    const decosOnNormal = buildMarkdownDecorationsFromState(
+      stateOnNormal,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+    const hiddenOnNormal: [number, number][] = [];
+    decosOnNormal.between(0, doc.length, (from, to) => {
+      if (to > from) {
+        hiddenOnNormal.push([from, to]);
+      }
+    });
+    expect(hiddenOnNormal).toEqual([
+      [0, 2],
+      [6, 8],
+      [16, 17],
+      [23, 24],
+    ]);
+  });
+
+  it("renders task checkbox widget and isolates fenced code blocks from following paragraphs", () => {
+    const doc = "- [ ] buy milk\n\n```ts\nconst x = 1;\n```\n\n**after**";
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: 10 }, // inside "buy milk", after "- [ ]"
+      extensions,
+    });
+    ensureSyntaxTree(state, doc.length, 500);
+
+    const decos = buildMarkdownDecorationsFromState(
+      state,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+    const ranges: [number, number][] = [];
+    decos.between(0, doc.length, (from, to) => {
+      if (to > from) {
+        ranges.push([from, to]);
+      }
+    });
+
+    // `- [ ]` (0..5) replaced with checkbox widget, and `**after**` marks hidden cleanly
+    const afterStart = doc.indexOf("**after**");
+    expect(ranges).toContainEqual([0, 5]);
+    expect(ranges).toContainEqual([afterStart, afterStart + 2]);
+    expect(ranges).toContainEqual([afterStart + 7, afterStart + 9]);
+  });
+
+  it("includes trailing empty line inside an unclosed fenced code block and exits once closed", () => {
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+
+    const openDoc = "```py\n";
+    const openState = EditorState.create({
+      doc: openDoc,
+      selection: { anchor: openDoc.length },
+      extensions,
+    });
+    ensureSyntaxTree(openState, openDoc.length, 500);
+    const openDecos = buildMarkdownDecorationsFromState(
+      openState,
+      [{ from: 0, to: openDoc.length }],
+      "live",
+    );
+    const openLineStarts: number[] = [];
+    openDecos.between(0, openDoc.length, (from, to) => {
+      if (from === to) {
+        openLineStarts.push(from);
+      }
+    });
+    // Both line 1 (offset 0) and trailing empty line 2 (offset 6) are styled as code block
+    expect(openLineStarts).toContain(0);
+    expect(openLineStarts).toContain(6);
+
+    const closedDoc = "```py\nprint(1)\n```\n";
+    const closedState = EditorState.create({
+      doc: closedDoc,
+      selection: { anchor: closedDoc.length },
+      extensions,
+    });
+    ensureSyntaxTree(closedState, closedDoc.length, 500);
+    const closedDecos = buildMarkdownDecorationsFromState(
+      closedState,
+      [{ from: 0, to: closedDoc.length }],
+      "live",
+    );
+    const closedLineStarts: number[] = [];
+    closedDecos.between(0, closedDoc.length, (from, to) => {
+      if (from === to) {
+        closedLineStarts.push(from);
+      }
+    });
+    // Lines 1..3 (0, 6, 15) are in the block; line 4 (offset 19) is outside
+    expect(closedLineStarts).toEqual([0, 6, 15]);
+    expect(closedLineStarts).not.toContain(19);
+  });
+
+  it("awaits async onRevealResource before running step.undo on closed notes", async () => {
+    const order: string[] = [];
+    const undoManager = new UnifiedUndoManager({
+      onRevealResource: async (path) => {
+        order.push(`reveal:start:${path}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        order.push(`reveal:done:${path}`);
+      },
+    });
+
+    undoManager.pushExternalStep({
+      scope: "vault",
+      label: "Edit closed.md",
+      revealResourcePath: "closed.md",
+      undo: () => {
+        order.push("undo:run");
+      },
+      redo: () => {
+        order.push("redo:run");
+      },
+    });
+
+    expect(await undoManager.undo()).toBe(true);
+    expect(order).toEqual([
+      "reveal:start:closed.md",
+      "reveal:done:closed.md",
+      "undo:run",
+    ]);
+  });
+
+  it("persists per-note editor modes independently and remaps them on move/delete", () => {
+    const bus = new EventBus<VaultnEvents>();
+    const store = new EditorSessionStore(bus);
+
+    expect(store.getMode("a.md")).toBe("live");
+    store.setMode("a.md", "reading");
+    expect(store.getMode("a.md")).toBe("reading");
+    expect(store.getMode("b.md")).toBe("live");
+
+    bus.emit("file:moved", { fromPath: "a.md", toPath: "archive/a.md" });
+    expect(store.getMode("a.md")).toBe("live");
+    expect(store.getMode("archive/a.md")).toBe("reading");
+
+    bus.emit("file:deleted", { relativePath: "archive/a.md" });
+    expect(store.getMode("archive/a.md")).toBe("live");
+  });
+
+  it("handles Setext headings, nested blockquotes, titled links, and single-line fences cleanly", () => {
+    const doc = [
+      "Setext Title",
+      "---",
+      "",
+      "> > nested quote",
+      "",
+      '[Docs](https://example.com "guide")',
+      "",
+      "```py",
+    ].join("\n");
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: 0 },
+      extensions,
+    });
+    ensureSyntaxTree(state, doc.length, 500);
+
+    const decos = buildMarkdownDecorationsFromState(
+      state,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+
+    const hiddenRanges: [number, number][] = [];
+    const lineClassesByOffset = new Map<number, string[]>();
+    decos.between(0, doc.length, (from, to, value) => {
+      if (from === to) {
+        const cls = (value.spec as { class?: string }).class;
+        if (cls) {
+          const list = lineClassesByOffset.get(from) ?? [];
+          list.push(cls);
+          lineClassesByOffset.set(from, list);
+        }
+      } else {
+        hiddenRanges.push([from, to]);
+      }
+    });
+
+    // Setext `---` mark (offsets 13..16) must NOT be hidden as an ATX HeaderMark
+    expect(hiddenRanges).not.toContainEqual([13, 16]);
+
+    // Nested blockquote line gets quoteLineDeco only once
+    const quoteLineOffset = doc.indexOf("> > nested quote");
+    expect(lineClassesByOffset.get(quoteLineOffset)).toEqual([
+      "cm-lp-quote-line",
+    ]);
+
+    // Titled link `[Docs](https://example.com "guide")` hides `[` and `](...)`
+    const linkStart = doc.indexOf("[Docs]");
+    const linkEnd = linkStart + '[Docs](https://example.com "guide")'.length;
+    expect(hiddenRanges).toContainEqual([linkStart, linkStart + 1]);
+    expect(hiddenRanges).toContainEqual([linkStart + 5, linkEnd]);
+
+    // Single-line fence gets both first and last border/radius classes
+    const fenceOffset = doc.indexOf("```py");
+    expect(lineClassesByOffset.get(fenceOffset)).toEqual([
+      "cm-lp-codeblock-line cm-lp-codeblock-first cm-lp-codeblock-last",
+    ]);
+  });
+
+  it("splits and recomposes inline note titles while preserving extensions", () => {
+    expect(splitNoteTitleAndExtension("notes/2026-12-13.md")).toEqual({
+      title: "2026-12-13",
+      extension: ".md",
+    });
+    expect(splitNoteTitleAndExtension("notes/v0.3.0.md")).toEqual({
+      title: "v0.3.0",
+      extension: ".md",
+    });
+    expect(splitNoteTitleAndExtension("README")).toEqual({
+      title: "README",
+      extension: "",
+    });
+
+    expect(composeRenamedNoteFileName("notes/2026-12-13.md", "Project Plan")).toBe(
+      "Project Plan.md",
+    );
+    expect(
+      composeRenamedNoteFileName("notes/2026-12-13.md", "Project Plan.md"),
+    ).toBe("Project Plan.md");
+    expect(composeRenamedNoteFileName("README", "CHANGELOG")).toBe("CHANGELOG");
+    expect(composeRenamedNoteFileName("notes/a.md", "   ")).toBeNull();
+    expect(composeRenamedNoteFileName("notes/a.md", ".md")).toBeNull();
+    expect(composeRenamedNoteFileName("notes/a.md", "sub/name")).toBeNull();
+  });
+});

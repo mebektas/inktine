@@ -13,7 +13,9 @@ describe("UnifiedUndoManager", () => {
     const manager = new UnifiedUndoManager({
       coalesceWindowMs: 500,
       now: () => clock,
-      onRevealResource: (path) => revealed.push(path),
+      onRevealResource: (path) => {
+        revealed.push(path);
+      },
     });
 
     let zoom = 1.0;
