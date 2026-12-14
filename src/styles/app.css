@@ -1429,6 +1429,7 @@ textarea,
   background-color: var(--bg-elevated);
   padding: var(--space-5) var(--space-6) 0;
   flex-shrink: 0;
+  width: 100%;
 }
 
 .editor-inline-title {
@@ -1439,7 +1440,7 @@ textarea,
   padding: 0;
   margin: 0;
   color: var(--text-bright);
-  font-family: var(--font-sans);
+  font-family: var(--editor-font-family);
   font-size: calc(var(--editor-font-size) * 1.85);
   font-weight: 700;
   line-height: 1.25;
@@ -1459,6 +1460,23 @@ textarea,
   margin-top: 4px;
   font-size: var(--text-xs);
   color: var(--danger);
+}
+
+:root[data-readable-width="true"] .editor-inline-title-wrap {
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+:root[data-readable-width="true"] .editor-cm-host .cm-content {
+  max-width: 760px;
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.editor-cm-host.is-no-inline-title .cm-content {
+  padding-top: var(--space-5);
 }
 
 .editor-cm-host {

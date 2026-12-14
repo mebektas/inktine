@@ -26,6 +26,13 @@ pub const DEFAULT_ACCENT_COLOR: &str = "#0078d4";
 pub const DEFAULT_EDITOR_FONT_SIZE: u16 = 14;
 pub const MIN_EDITOR_FONT_SIZE: u16 = 11;
 pub const MAX_EDITOR_FONT_SIZE: u16 = 28;
+pub const DEFAULT_EDITOR_LINE_HEIGHT: f64 = 1.7;
+pub const MIN_EDITOR_LINE_HEIGHT: f64 = 1.2;
+pub const MAX_EDITOR_LINE_HEIGHT: f64 = 2.2;
+pub const DEFAULT_EDITOR_TAB_SIZE: u8 = 2;
+pub const MIN_EDITOR_TAB_SIZE: u8 = 2;
+pub const MAX_EDITOR_TAB_SIZE: u8 = 8;
+pub const MAX_EDITOR_FONT_FAMILY_CHARS: usize = 120;
 pub const LAYOUT_SCHEMA_VERSION: u32 = 1;
 pub const BOOKMARKS_SCHEMA_VERSION: u32 = 2;
 pub const MAX_BOOKMARKS: usize = 512;
@@ -489,6 +496,64 @@ pub fn sanitize_zoom(zoom: f64) -> f64 {
     (finite.clamp(MIN_ZOOM, MAX_ZOOM) * 100.0).round() / 100.0
 }
 
+pub fn sanitize_font_family(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_EDITOR_FONT_FAMILY_CHARS
+        || trimmed.chars().any(|ch| {
+            ch.is_control() || matches!(ch, ';' | '{' | '}' | '"' | '\'' | '\\' | '<' | '>')
+        })
+    {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
+pub fn sanitize_line_height(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return DEFAULT_EDITOR_LINE_HEIGHT;
+    }
+    let clamped = raw.clamp(MIN_EDITOR_LINE_HEIGHT, MAX_EDITOR_LINE_HEIGHT);
+    (clamped * 100.0).round() / 100.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EditorSettings {
+    pub font_family: String,
+    pub readable_line_width: bool,
+    pub line_height: f64,
+    pub tab_size: u8,
+    pub auto_pair_brackets: bool,
+    pub wrap_selection: bool,
+    pub show_inline_title: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            font_family: String::new(),
+            readable_line_width: true,
+            line_height: DEFAULT_EDITOR_LINE_HEIGHT,
+            tab_size: DEFAULT_EDITOR_TAB_SIZE,
+            auto_pair_brackets: true,
+            wrap_selection: true,
+            show_inline_title: true,
+        }
+    }
+}
+
+impl EditorSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.font_family = sanitize_font_family(&self.font_family);
+        self.line_height = sanitize_line_height(self.line_height);
+        self.tab_size = self
+            .tab_size
+            .clamp(MIN_EDITOR_TAB_SIZE, MAX_EDITOR_TAB_SIZE);
+        self
+    }
+}
+
 /// Global, machine-local settings stored in `app_config_dir()/settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -519,6 +584,8 @@ pub struct AppSettings {
     pub right_sidebar_panels: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keybindings: KeybindingsMap,
+    #[serde(default)]
+    pub editor: EditorSettings,
 }
 
 fn default_left_sidebar_panels() -> Vec<String> {
@@ -579,6 +646,7 @@ impl Default for AppSettings {
             left_sidebar_panels: default_left_sidebar_panels(),
             right_sidebar_panels: default_right_sidebar_panels(),
             keybindings: KeybindingsMap::new(),
+            editor: EditorSettings::default(),
         }
     }
 }
@@ -619,6 +687,7 @@ impl AppSettings {
         self.recent_vault_paths = clean_paths;
         self.recent_vaults.clear();
         self.keybindings = sanitize_keybindings(std::mem::take(&mut self.keybindings));
+        self.editor = std::mem::take(&mut self.editor).sanitized();
         self
     }
 
@@ -683,6 +752,15 @@ pub enum ThemeMode {
     System,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DarkSurface {
+    #[default]
+    Classic,
+    Midnight,
+    Slate,
+}
+
 /// Validate a 6-digit RGB hex color (`#rrggbb`). Invalid or untrusted values fall back to default.
 pub fn sanitize_hex_color(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -699,6 +777,7 @@ pub fn sanitize_hex_color(raw: &str) -> String {
 #[serde(default, rename_all = "camelCase")]
 pub struct VaultTheme {
     pub mode: ThemeMode,
+    pub dark_surface: DarkSurface,
     pub use_custom_accent: bool,
     pub accent_color: String,
     pub editor_font_size: u16,
@@ -709,6 +788,7 @@ impl Default for VaultTheme {
     fn default() -> Self {
         Self {
             mode: ThemeMode::Dark,
+            dark_surface: DarkSurface::Classic,
             use_custom_accent: false,
             accent_color: String::from(DEFAULT_ACCENT_COLOR),
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
@@ -1202,6 +1282,7 @@ mod tests {
                 String::from(".hidden.css"),
                 String::from("script.js"),
             ],
+            ..VaultTheme::default()
         };
         let clean = raw.sanitized();
         assert_eq!(clean.mode, ThemeMode::Light);
@@ -1525,5 +1606,50 @@ mod tests {
                 title: None,
             }
         );
+    }
+
+    #[test]
+    fn editor_settings_sanitize_ranges_and_reject_css_injection() {
+        let dirty = EditorSettings {
+            font_family: String::from("Inter; } body { display: none"),
+            readable_line_width: false,
+            line_height: 9.9,
+            tab_size: 99,
+            auto_pair_brackets: false,
+            wrap_selection: true,
+            show_inline_title: false,
+        };
+        let clean = dirty.sanitized();
+        assert_eq!(clean.font_family, "");
+        assert_eq!(clean.line_height, MAX_EDITOR_LINE_HEIGHT);
+        assert_eq!(clean.tab_size, MAX_EDITOR_TAB_SIZE);
+        assert!(!clean.readable_line_width);
+        assert!(!clean.auto_pair_brackets);
+        assert!(!clean.show_inline_title);
+
+        let valid = EditorSettings {
+            font_family: String::from("  IBM Plex Sans  "),
+            line_height: f64::NAN,
+            tab_size: 1,
+            ..EditorSettings::default()
+        }
+        .sanitized();
+        assert_eq!(valid.font_family, "IBM Plex Sans");
+        assert_eq!(valid.line_height, DEFAULT_EDITOR_LINE_HEIGHT);
+        assert_eq!(valid.tab_size, MIN_EDITOR_TAB_SIZE);
+    }
+
+    #[test]
+    fn vault_theme_dark_surface_defaults_and_round_trips() {
+        let parsed: VaultTheme = serde_json::from_str(r#"{ "mode": "dark" }"#).unwrap();
+        assert_eq!(parsed.dark_surface, DarkSurface::Classic);
+
+        let slate: VaultTheme =
+            serde_json::from_str(r#"{ "mode": "dark", "darkSurface": "slate" }"#).unwrap();
+        assert_eq!(slate.dark_surface, DarkSurface::Slate);
+
+        let midnight: VaultTheme =
+            serde_json::from_str(r#"{ "darkSurface": "midnight" }"#).unwrap();
+        assert_eq!(midnight.dark_surface, DarkSurface::Midnight);
     }
 }

@@ -31,6 +31,7 @@ describe("RGB themeEngine", () => {
 
     const clean = sanitizeVaultTheme({
       mode: "light",
+      darkSurface: "slate",
       useCustomAccent: true,
       accentColor: "#FF6B35",
       editorFontSize: 99,

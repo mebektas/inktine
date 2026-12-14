@@ -20,10 +20,16 @@ import {
   placeholder,
 } from "@codemirror/view";
 import {
+  DEFAULT_EDITOR_SETTINGS,
+  sanitizeEditorSettings,
+} from "../core/editorSettings";
+import type { EditorSettings } from "../types/vault";
+import {
   vaultnEditorTheme,
   vaultnSyntaxHighlighting,
 } from "./codemirrorTheme";
 import { createMarkdownModeExtension, type EditorMode } from "./livePreview";
+import { createTypingHelpersExtension } from "./typingHelpers";
 
 /**
  * Marks transactions applied programmatically (external disk sync or unified
@@ -36,25 +42,41 @@ export interface MarkdownExtensionBundle {
   extensions: Extension[];
   readOnlyCompartment: Compartment;
   modeCompartment: Compartment;
+  configCompartment: Compartment;
+}
+
+export function createEditorBehaviorExtensions(
+  editorSettings: EditorSettings,
+): Extension[] {
+  const clean = sanitizeEditorSettings(editorSettings);
+  return [
+    indentUnit.of(" ".repeat(clean.tabSize)),
+    EditorState.tabSize.of(clean.tabSize),
+    createTypingHelpersExtension({
+      autoPairBrackets: clean.autoPairBrackets,
+      wrapSelection: clean.wrapSelection,
+    }),
+  ];
 }
 
 export function createMarkdownExtensionBundle(options: {
   readOnly?: boolean;
   mode?: EditorMode;
+  editorSettings?: EditorSettings;
   extraExtensions?: Extension[];
 } = {}): MarkdownExtensionBundle {
   const readOnlyCompartment = new Compartment();
   const modeCompartment = new Compartment();
+  const configCompartment = new Compartment();
   const mode: EditorMode = options.mode ?? "live";
   const isReadOnly = (options.readOnly ?? false) || mode === "reading";
+  const settings = options.editorSettings ?? DEFAULT_EDITOR_SETTINGS;
 
   const extensions: Extension[] = [
     history({ minDepth: 100, newGroupDelay: 500 }),
     drawSelection(),
     dropCursor(),
     EditorView.lineWrapping,
-    indentUnit.of("  "),
-    EditorState.tabSize.of(2),
     placeholder("Start writing..."),
     markdown({
       base: markdownLanguage,
@@ -66,6 +88,7 @@ export function createMarkdownExtensionBundle(options: {
     keymap.of([...markdownKeymap, ...defaultKeymap, indentWithTab]),
     vaultnEditorTheme,
     vaultnSyntaxHighlighting,
+    configCompartment.of(createEditorBehaviorExtensions(settings)),
     modeCompartment.of(createMarkdownModeExtension(mode)),
     readOnlyCompartment.of([
       EditorState.readOnly.of(isReadOnly),
@@ -74,5 +97,10 @@ export function createMarkdownExtensionBundle(options: {
     ...(options.extraExtensions ?? []),
   ];
 
-  return { extensions, readOnlyCompartment, modeCompartment };
+  return {
+    extensions,
+    readOnlyCompartment,
+    modeCompartment,
+    configCompartment,
+  };
 }

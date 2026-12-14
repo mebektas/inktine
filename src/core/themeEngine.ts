@@ -1,4 +1,4 @@
-import type { ThemeMode, VaultTheme } from "../types/vault";
+import type { DarkSurface, ThemeMode, VaultTheme } from "../types/vault";
 
 export const DEFAULT_ACCENT_COLOR = "#0078d4";
 export const DEFAULT_EDITOR_FONT_SIZE = 14;
@@ -15,6 +15,7 @@ export interface RgbColor {
 
 export const DEFAULT_VAULT_THEME: VaultTheme = {
   mode: "dark",
+  darkSurface: "classic",
   useCustomAccent: false,
   accentColor: DEFAULT_ACCENT_COLOR,
   editorFontSize: DEFAULT_EDITOR_FONT_SIZE,
@@ -74,15 +75,24 @@ export function sanitizeEditorFontSize(size: number): number {
   );
 }
 
+export function sanitizeDarkSurface(raw: unknown): DarkSurface {
+  if (raw === "midnight" || raw === "slate") {
+    return raw;
+  }
+  return "classic";
+}
+
 export function sanitizeVaultTheme(theme: VaultTheme): VaultTheme {
   const mode: ThemeMode =
     theme.mode === "light" || theme.mode === "system" ? theme.mode : "dark";
+  const darkSurface = sanitizeDarkSurface(theme.darkSurface);
   const uniqueDisabled = [...new Set(theme.disabledSnippets)]
     .filter((name) => name.length > 0 && name.toLowerCase().endsWith(".css"))
     .sort();
 
   return {
     mode,
+    darkSurface,
     useCustomAccent: Boolean(theme.useCustomAccent),
     accentColor: sanitizeHexColor(theme.accentColor ?? DEFAULT_ACCENT_COLOR),
     editorFontSize: sanitizeEditorFontSize(theme.editorFontSize),
@@ -178,6 +188,7 @@ export function applyVaultThemeToDocument(
 
   const root = document.documentElement;
   root.dataset.theme = effectiveMode;
+  root.dataset.darkSurface = clean.darkSurface;
   root.style.setProperty("--editor-font-size", `${clean.editorFontSize}px`);
 
   if (clean.useCustomAccent) {

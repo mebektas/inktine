@@ -108,6 +108,7 @@ pub fn run() {
             commands::load_bookmarks,
             commands::save_bookmarks,
             commands::list_css_snippets,
+            commands::list_system_fonts,
             commands::scan_vault_spotlight_index,
             commands::scan_spotlight_file_tags,
         ])

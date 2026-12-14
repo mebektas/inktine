@@ -267,6 +267,7 @@ mod tests {
             accent_color: String::from("#FF6B35"),
             editor_font_size: 100,
             disabled_snippets: vec![String::from("wide.css"), String::from("wide.css")],
+            ..VaultTheme::default()
         };
         let saved = save_vault_theme(&root, &theme).unwrap();
         assert_eq!(saved.accent_color, "#ff6b35");

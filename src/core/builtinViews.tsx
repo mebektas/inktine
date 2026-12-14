@@ -14,7 +14,7 @@ import { SettingsView, type SettingsViewProps } from "../components/SettingsView
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
 import { baseNameFromRelativePath } from "../lib/relativePath";
-import type { RecentVaultInfo, VaultInfo } from "../types/vault";
+import type { EditorSettings, RecentVaultInfo, VaultInfo } from "../types/vault";
 import type { CommandRegistry } from "./commandRegistry";
 import type { DocumentStore } from "./documentStore";
 import type { EditorSessionStore } from "./editorSessionStore";
@@ -25,6 +25,7 @@ import type { ViewRegistry } from "./viewRegistry";
 export interface MainViewHost {
   vault: VaultInfo | null;
   recentVaults: RecentVaultInfo[];
+  editorSettings: EditorSettings;
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
   commandRegistry: CommandRegistry;
@@ -46,6 +47,7 @@ export interface MainViewHost {
 
 function MarkdownEditorView({
   documentStore,
+  editorSettings,
   editorSessionStore,
   commandRegistry,
   undoManager,
@@ -57,6 +59,7 @@ function MarkdownEditorView({
   onCloseExternallyDeleted,
 }: {
   documentStore: DocumentStore;
+  editorSettings: EditorSettings;
   editorSessionStore: EditorSessionStore;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
@@ -83,6 +86,7 @@ function MarkdownEditorView({
   return (
     <EditorPane
       doc={doc}
+      editorSettings={editorSettings}
       editorSessionStore={editorSessionStore}
       commandRegistry={commandRegistry}
       undoManager={undoManager}
@@ -128,6 +132,7 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
     render: ({ host, view }) => (
       <MarkdownEditorView
         documentStore={host.documentStore}
+        editorSettings={host.editorSettings}
         editorSessionStore={host.editorSessionStore}
         commandRegistry={host.commandRegistry}
         undoManager={host.undoManager}

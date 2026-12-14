@@ -32,6 +32,7 @@ import {
   type EditorMode,
 } from "../editor/livePreview";
 import {
+  createEditorBehaviorExtensions,
   createMarkdownExtensionBundle,
   externalSyncAnnotation,
   type MarkdownExtensionBundle,
@@ -42,7 +43,7 @@ import {
   composeRenamedNoteFileName,
   splitNoteTitleAndExtension,
 } from "../lib/relativePath";
-import type { DocumentState } from "../types/vault";
+import type { DocumentState, EditorSettings } from "../types/vault";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import {
   BoldIcon,
@@ -77,6 +78,7 @@ import {
 
 interface EditorPaneProps {
   doc: DocumentState;
+  editorSettings: EditorSettings;
   editorSessionStore: EditorSessionStore;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
@@ -118,6 +120,7 @@ async function copyTextWithFallback(text: string): Promise<void> {
 
 export function EditorPane({
   doc,
+  editorSettings,
   editorSessionStore,
   commandRegistry,
   undoManager,
@@ -136,6 +139,12 @@ export function EditorPane({
     mode: EditorMode;
     loadFailed: boolean;
   } | null>(null);
+  const appliedBehaviorRef = useRef<{
+    relativePath: string;
+    tabSize: number;
+    autoPairBrackets: boolean;
+    wrapSelection: boolean;
+  } | null>(null);
 
   const onChangeContentRef = useRef(onChangeContent);
   onChangeContentRef.current = onChangeContent;
@@ -143,6 +152,8 @@ export function EditorPane({
   docContentRef.current = doc.content;
   const loadFailedRef = useRef(doc.loadFailed);
   loadFailedRef.current = doc.loadFailed;
+  const editorSettingsRef = useRef(editorSettings);
+  editorSettingsRef.current = editorSettings;
 
   const [editorMode, setEditorModeState] = useState<EditorMode>(() =>
     editorSessionStore.getMode(doc.relativePath),
@@ -271,9 +282,11 @@ export function EditorPane({
       }
     });
 
+    const initialSettings = editorSettingsRef.current;
     const bundle = createMarkdownExtensionBundle({
       readOnly: initialLoadFailed,
       mode: initialMode,
+      editorSettings: initialSettings,
       extraExtensions: [
         updateListener,
         EditorView.contentAttributes.of({
@@ -288,6 +301,12 @@ export function EditorPane({
       relativePath,
       mode: initialMode,
       loadFailed: initialLoadFailed,
+    };
+    appliedBehaviorRef.current = {
+      relativePath,
+      tabSize: initialSettings.tabSize,
+      autoPairBrackets: initialSettings.autoPairBrackets,
+      wrapSelection: initialSettings.wrapSelection,
     };
 
     const initialState = editorSessionStore.getOrCreateState(
@@ -315,6 +334,9 @@ export function EditorPane({
       }
       if (appliedConfigRef.current?.relativePath === relativePath) {
         appliedConfigRef.current = null;
+      }
+      if (appliedBehaviorRef.current?.relativePath === relativePath) {
+        appliedBehaviorRef.current = null;
       }
     };
   }, [doc.relativePath, doc.isLoading, editorSessionStore, undoManager]);
@@ -369,6 +391,41 @@ export function EditorPane({
       ],
     });
   }, [doc.loadFailed, doc.relativePath, editorMode]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const bundle = bundleRef.current;
+    if (!view || !bundle) {
+      return;
+    }
+    const prev = appliedBehaviorRef.current;
+    if (
+      prev &&
+      prev.relativePath === doc.relativePath &&
+      prev.tabSize === editorSettings.tabSize &&
+      prev.autoPairBrackets === editorSettings.autoPairBrackets &&
+      prev.wrapSelection === editorSettings.wrapSelection
+    ) {
+      return;
+    }
+    appliedBehaviorRef.current = {
+      relativePath: doc.relativePath,
+      tabSize: editorSettings.tabSize,
+      autoPairBrackets: editorSettings.autoPairBrackets,
+      wrapSelection: editorSettings.wrapSelection,
+    };
+    view.dispatch({
+      effects: bundle.configCompartment.reconfigure(
+        createEditorBehaviorExtensions(editorSettings),
+      ),
+    });
+  }, [
+    doc.relativePath,
+    editorSettings,
+    editorSettings.tabSize,
+    editorSettings.autoPairBrackets,
+    editorSettings.wrapSelection,
+  ]);
 
   const closeMenu = useCallback(() => setMenuState(null), []);
 
@@ -943,63 +1000,67 @@ export function EditorPane({
         </div>
       )}
 
-      <div className="editor-inline-title-wrap">
-        <input
-          type="text"
-          className="editor-inline-title"
-          value={titleDraft}
-          readOnly={isReadOnlyMode}
-          aria-label="Note title"
-          placeholder="Untitled"
-          spellCheck={false}
-          onChange={(e) => {
-            setTitleDraft(e.target.value);
-            if (titleError) {
-              setTitleError(null);
-            }
-          }}
-          onBlur={() => {
-            if (!isReadOnlyMode) {
-              void commitInlineTitle(false);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              if (!isReadOnlyMode) {
-                void commitInlineTitle(true);
-              } else {
-                viewRef.current?.focus();
+      {editorSettings.showInlineTitle && (
+        <div className="editor-inline-title-wrap">
+          <input
+            type="text"
+            className="editor-inline-title"
+            value={titleDraft}
+            readOnly={isReadOnlyMode}
+            aria-label="Note title"
+            placeholder="Untitled"
+            spellCheck={false}
+            onChange={(e) => {
+              setTitleDraft(e.target.value);
+              if (titleError) {
+                setTitleError(null);
               }
-              return;
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              setTitleDraft(splitNoteTitleAndExtension(doc.relativePath).title);
-              setTitleError(null);
-              viewRef.current?.focus();
-              return;
-            }
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
+            }}
+            onBlur={() => {
               if (!isReadOnlyMode) {
-                void commitInlineTitle(true);
-              } else {
-                viewRef.current?.focus();
+                void commitInlineTitle(false);
               }
-            }
-          }}
-        />
-        {titleError && (
-          <div className="editor-title-error" role="alert">
-            {titleError}
-          </div>
-        )}
-      </div>
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (!isReadOnlyMode) {
+                  void commitInlineTitle(true);
+                } else {
+                  viewRef.current?.focus();
+                }
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setTitleDraft(
+                  splitNoteTitleAndExtension(doc.relativePath).title,
+                );
+                setTitleError(null);
+                viewRef.current?.focus();
+                return;
+              }
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                if (!isReadOnlyMode) {
+                  void commitInlineTitle(true);
+                } else {
+                  viewRef.current?.focus();
+                }
+              }
+            }}
+          />
+          {titleError && (
+            <div className="editor-title-error" role="alert">
+              {titleError}
+            </div>
+          )}
+        </div>
+      )}
 
       <div
         ref={hostRef}
-        className="editor-cm-host"
+        className={`editor-cm-host${editorSettings.showInlineTitle ? "" : " is-no-inline-title"}`}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();

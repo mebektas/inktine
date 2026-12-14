@@ -3,6 +3,7 @@ import {
   DEFAULT_LEFT_SIDEBAR_PANELS,
   DEFAULT_RIGHT_SIDEBAR_PANELS,
 } from "./dragGuard";
+import { DEFAULT_EDITOR_SETTINGS } from "./editorSettings";
 
 export const DEFAULT_PANEL_WIDTH = 260;
 export const MIN_PANEL_WIDTH = 180;
@@ -25,6 +26,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   rightSidebarPanels: [...DEFAULT_RIGHT_SIDEBAR_PANELS],
   recentVaults: [],
   keybindings: {},
+  editor: { ...DEFAULT_EDITOR_SETTINGS },
 };
 
 export function clampPanelWidth(width: number): number {

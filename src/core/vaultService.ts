@@ -196,6 +196,10 @@ export class VaultService {
     return this.fs.listCssSnippets();
   }
 
+  listSystemFonts(): Promise<string[]> {
+    return this.fs.listSystemFonts();
+  }
+
   scanVaultSpotlightIndex(): Promise<VaultSpotlightIndex> {
     return this.fs.scanVaultSpotlightIndex();
   }

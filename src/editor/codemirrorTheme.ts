@@ -8,7 +8,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     height: "100%",
     backgroundColor: "var(--bg-elevated)",
     color: "var(--text-primary)",
-    fontFamily: "var(--font-sans)",
+    fontFamily: "var(--editor-font-family)",
     fontSize: "var(--editor-font-size)",
   },
   "&.cm-focused": {
@@ -17,7 +17,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
   ".cm-scroller": {
     overflow: "auto",
     fontFamily: "inherit",
-    lineHeight: "1.7",
+    lineHeight: "var(--editor-line-height)",
   },
   ".cm-content": {
     padding: "var(--space-3) var(--space-6) var(--space-6)",

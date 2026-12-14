@@ -1,0 +1,129 @@
+import {
+  EditorSelection,
+  type EditorState,
+  type Extension,
+  type Transaction,
+} from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+
+export interface TypingHelperOptions {
+  autoPairBrackets: boolean;
+  wrapSelection: boolean;
+}
+
+const WRAP_PAIRS: Record<string, string> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  '"': '"',
+  "'": "'",
+  "`": "`",
+  "*": "*",
+  "~": "~",
+  "=": "=",
+  $: "$",
+};
+
+const AUTO_PAIR_MAP: Record<string, string> = {
+  "(": ")",
+  "[": "]",
+  "{": "}",
+  '"': '"',
+  "'": "'",
+  "`": "`",
+};
+
+const CLOSING_SKIP_CHARS = new Set([")", "]", "}", '"', "'", "`"]);
+const WORD_CHAR_RE = /[A-Za-z0-9_]/;
+
+/**
+ * Pure handler for auto-pairing brackets/quotes and wrapping non-empty
+ * selections when the user types an opening delimiter.
+ */
+export function buildTypingHelperTransaction(
+  state: EditorState,
+  from: number,
+  to: number,
+  text: string,
+  options: TypingHelperOptions,
+): Transaction | null {
+  if (state.readOnly || text.length !== 1) {
+    return null;
+  }
+
+  // Selection wrapping: typing `*`, `~`, `=`, `(`, `[`, `"`, etc. wraps selected text
+  if (options.wrapSelection && to > from) {
+    const close = WRAP_PAIRS[text];
+    if (!close) {
+      return null;
+    }
+    const selected = state.sliceDoc(from, to);
+    return state.update({
+      changes: { from, to, insert: `${text}${selected}${close}` },
+      selection: EditorSelection.range(from + 1, from + 1 + selected.length),
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+  }
+
+  // Auto-pair brackets/quotes on collapsed cursor
+  if (!options.autoPairBrackets || from !== to) {
+    return null;
+  }
+
+  const nextChar =
+    from < state.doc.length ? state.sliceDoc(from, from + 1) : "";
+  const prevChar = from > 0 ? state.sliceDoc(from - 1, from) : "";
+
+  // Skip over an already-present closing delimiter instead of duplicating it
+  if (CLOSING_SKIP_CHARS.has(text) && nextChar === text) {
+    return state.update({
+      selection: EditorSelection.cursor(from + 1),
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+  }
+
+  const close = AUTO_PAIR_MAP[text];
+  if (!close) {
+    return null;
+  }
+
+  // Do not auto-pair apostrophes or quotes right after a word character (e.g. `don't`)
+  if ((text === "'" || text === '"') && WORD_CHAR_RE.test(prevChar)) {
+    return null;
+  }
+  // Do not auto-pair inside an existing word
+  if (WORD_CHAR_RE.test(nextChar)) {
+    return null;
+  }
+
+  return state.update({
+    changes: { from, to, insert: `${text}${close}` },
+    selection: EditorSelection.cursor(from + 1),
+    scrollIntoView: true,
+    userEvent: "input.type",
+  });
+}
+
+export function createTypingHelpersExtension(
+  options: TypingHelperOptions,
+): Extension {
+  if (!options.autoPairBrackets && !options.wrapSelection) {
+    return [];
+  }
+  return EditorView.inputHandler.of((view, from, to, text) => {
+    const tr = buildTypingHelperTransaction(
+      view.state,
+      from,
+      to,
+      text,
+      options,
+    );
+    if (!tr) {
+      return false;
+    }
+    view.dispatch(tr);
+    return true;
+  });
+}

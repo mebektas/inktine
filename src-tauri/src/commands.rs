@@ -23,9 +23,9 @@ use crate::spotlight::{
     scan_spotlight_file_tags_in_vault, scan_vault_spotlight_index_in_vault, VaultSpotlightIndex,
 };
 use crate::state::{
-    recent_vault_id, sanitize_zoom, AppSettings, AppState, CssSnippet, NodeKind, NoteFileContent,
-    SortOrder, TrashedEntryInfo, TreeNode, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings,
-    VaultTheme, WriteNoteResult,
+    recent_vault_id, sanitize_font_family, sanitize_zoom, AppSettings, AppState, CssSnippet,
+    NodeKind, NoteFileContent, SortOrder, TrashedEntryInfo, TreeNode, VaultBookmarks, VaultInfo,
+    VaultLayout, VaultSettings, VaultTheme, WriteNoteResult,
 };
 use crate::watcher::{is_excluded_folder_segment, SelfWriteRegistry, VaultWatcherHandle};
 
@@ -563,10 +563,71 @@ pub fn write_vault_layout(
     save_vault_layout(&vault_root, &layout)
 }
 
+const MAX_SYSTEM_FONTS: usize = 400;
+
+const FALLBACK_SYSTEM_FONTS: &[&str] = &[
+    "DejaVu Sans",
+    "Fira Code",
+    "Georgia",
+    "IBM Plex Sans",
+    "Inter",
+    "JetBrains Mono",
+    "Liberation Sans",
+    "Merriweather",
+    "Noto Sans",
+    "Roboto",
+    "Segoe UI",
+    "Ubuntu",
+];
+
+fn parse_font_family_lines(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut fonts = Vec::new();
+    for line in raw.lines() {
+        for part in line.split(',') {
+            let clean = sanitize_font_family(part);
+            if clean.is_empty() {
+                continue;
+            }
+            let key = clean.to_ascii_lowercase();
+            if seen.insert(key) {
+                fonts.push(clean);
+            }
+        }
+    }
+    fonts.sort_by_key(|a| a.to_ascii_lowercase());
+    fonts.truncate(MAX_SYSTEM_FONTS);
+    fonts
+}
+
+fn discover_system_fonts() -> Vec<String> {
+    let output = Command::new("fc-list").args([":", "family"]).output();
+    if let Ok(out) = output
+        && out.status.success()
+        && let Ok(text) = String::from_utf8(out.stdout)
+    {
+        let parsed = parse_font_family_lines(&text);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    FALLBACK_SYSTEM_FONTS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
 #[tauri::command]
 pub fn list_css_snippets(state: State<'_, AppState>) -> Result<Vec<CssSnippet>, String> {
     let vault_root = require_vault_root(&state)?;
     read_vault_css_snippets(&vault_root)
+}
+
+#[tauri::command]
+pub async fn list_system_fonts() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(discover_system_fonts)
+        .await
+        .map_err(|e| format!("Font listing task failed: {e}"))
 }
 
 #[tauri::command]

@@ -84,6 +84,16 @@ export interface RecentVaultInfo {
   parentHint: string;
 }
 
+export interface EditorSettings {
+  fontFamily: string;
+  readableLineWidth: boolean;
+  lineHeight: number;
+  tabSize: number;
+  autoPairBrackets: boolean;
+  wrapSelection: boolean;
+  showInlineTitle: boolean;
+}
+
 /** Global settings (`app_config_dir/settings.json`). Absolute vault paths never cross IPC. */
 export interface AppSettings {
   zoomLevel: number;
@@ -96,13 +106,16 @@ export interface AppSettings {
   rightSidebarPanels: string[];
   recentVaults: RecentVaultInfo[];
   keybindings: KeybindingsMap;
+  editor: EditorSettings;
 }
 
 export type ThemeMode = "dark" | "light" | "system";
+export type DarkSurface = "classic" | "midnight" | "slate";
 
 /** Per-vault appearance (`.vaultn/theme.json`). */
 export interface VaultTheme {
   mode: ThemeMode;
+  darkSurface: DarkSurface;
   useCustomAccent: boolean;
   accentColor: string;
   editorFontSize: number;

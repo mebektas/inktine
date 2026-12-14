@@ -164,6 +164,10 @@ export const vaultFs = {
     return invoke<CssSnippet[]>("list_css_snippets");
   },
 
+  listSystemFonts(): Promise<string[]> {
+    return invoke<string[]>("list_system_fonts");
+  },
+
   scanVaultSpotlightIndex(): Promise<VaultSpotlightIndex> {
     return invoke<VaultSpotlightIndex>("scan_vault_spotlight_index");
   },

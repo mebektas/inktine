@@ -1,5 +1,6 @@
 export type SettingsSectionId =
   | "general"
+  | "editor"
   | "appearance"
   | "vault"
   | "hotkeys"
@@ -20,6 +21,7 @@ export const SETTINGS_SECTIONS: readonly {
   label: string;
 }[] = [
   { id: "general", label: "General" },
+  { id: "editor", label: "Editor" },
   { id: "appearance", label: "Appearance" },
   { id: "vault", label: "Vault" },
   { id: "hotkeys", label: "Hotkeys" },
@@ -69,6 +71,64 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     keywords: ["width", "resize", "panel", "sidebar", "260"],
   },
 
+  // Editor
+  {
+    settingId: "editor.fontFamily",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Editor Font Family",
+    description: "Pick any installed system font for writing notes, or keep the default UI font.",
+    keywords: ["font", "family", "typeface", "typography", "editor", "system"],
+  },
+  {
+    settingId: "editor.readableLineWidth",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Readable Line Width",
+    description: "Center note content in a comfortable 760px column instead of full pane width.",
+    keywords: ["readable", "line", "width", "column", "center", "measure", "editor"],
+  },
+  {
+    settingId: "editor.lineHeight",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Line Height",
+    description: "Control vertical spacing between lines in the editor (1.2 to 2.2).",
+    keywords: ["line", "height", "spacing", "leading", "editor"],
+  },
+  {
+    settingId: "editor.tabSize",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Tab Size",
+    description: "Number of spaces inserted when indenting with Tab (2, 4, or 8).",
+    keywords: ["tab", "indent", "spaces", "size", "editor"],
+  },
+  {
+    settingId: "editor.autoPairBrackets",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Auto-Pair Brackets",
+    description: "Automatically close brackets, quotes, and backticks while typing.",
+    keywords: ["brackets", "quotes", "autopair", "pair", "close", "editor"],
+  },
+  {
+    settingId: "editor.wrapSelection",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Wrap Selection on Typing",
+    description: "Wrap selected text when typing *, ~, =, `, $, quotes, or brackets.",
+    keywords: ["wrap", "selection", "surround", "markdown", "brackets", "editor"],
+  },
+  {
+    settingId: "editor.showInlineTitle",
+    section: "editor",
+    sectionLabel: "Editor",
+    title: "Inline Note Title",
+    description: "Show an editable file-name title header above each note.",
+    keywords: ["title", "inline", "header", "filename", "rename", "editor"],
+  },
+
   // Appearance & CSS Snippets
   {
     settingId: "appearance.mode",
@@ -77,6 +137,15 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     title: "Color Mode",
     description: "Switch between Dark, Light, or System color mode.",
     keywords: ["theme", "dark", "light", "system", "mode", "color"],
+    requiresVault: true,
+  },
+  {
+    settingId: "appearance.darkSurface",
+    section: "appearance",
+    sectionLabel: "Appearance",
+    title: "Dark Surface Tone",
+    description: "Choose between Classic dark gray, Midnight deep dark, or cool Slate surfaces.",
+    keywords: ["dark", "surface", "contrast", "midnight", "slate", "black", "gray", "theme"],
     requiresVault: true,
   },
   {

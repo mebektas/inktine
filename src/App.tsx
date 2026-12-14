@@ -55,6 +55,10 @@ import {
 } from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
 import { EditorSessionStore } from "./core/editorSessionStore";
+import {
+  applyEditorSettingsToDocument,
+  sanitizeEditorSettings,
+} from "./core/editorSettings";
 import { moveSidebarPanel } from "./core/dragGuard";
 import { EventBus, type VaultnEvents } from "./core/eventBus";
 import { UnifiedUndoManager } from "./core/unifiedUndoManager";
@@ -455,6 +459,7 @@ export default function App() {
       userKeybindingsRef.current = next.keybindings;
       setUserKeybindings(next.keybindings);
       applyAllPanelWidthCssVars(next);
+      applyEditorSettingsToDocument(next.editor);
       core.settingsPersister.schedule(next);
       if (next.zoomLevel !== prevZoom) {
         void vaultFs.setWindowZoom(next.zoomLevel).catch(() => {});
@@ -1052,6 +1057,7 @@ export default function App() {
         userKeybindingsRef.current = settings.keybindings;
         setUserKeybindings(settings.keybindings);
         applyAllPanelWidthCssVars(settings);
+        applyEditorSettingsToDocument(settings.editor);
         if (zoomChanged) {
           void vaultFs.setWindowZoom(settings.zoomLevel).catch(() => {});
         }
@@ -1179,6 +1185,7 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    applyEditorSettingsToDocument(DEFAULT_APP_SETTINGS.editor);
     (async () => {
       try {
         const loadedSettings = await core.vaultService
@@ -1192,9 +1199,11 @@ export default function App() {
             ...DEFAULT_APP_SETTINGS,
             ...loadedSettings,
             keybindings: loadedSettings.keybindings ?? {},
+            editor: sanitizeEditorSettings(loadedSettings.editor),
           };
           appSettingsRef.current = normalizedSettings;
           setAppSettings(normalizedSettings);
+          applyEditorSettingsToDocument(normalizedSettings.editor);
           core.commandRegistry.setUserKeybindings(normalizedSettings.keybindings);
           userKeybindingsRef.current = normalizedSettings.keybindings;
           setUserKeybindings(normalizedSettings.keybindings);
@@ -2724,6 +2733,7 @@ export default function App() {
   const mainViewHost: MainViewHost = {
     vault,
     recentVaults: appSettings.recentVaults,
+    editorSettings: appSettings.editor,
     documentStore: core.documentStore,
     editorSessionStore: core.editorSessionStore,
     commandRegistry: core.commandRegistry,
@@ -2777,6 +2787,7 @@ export default function App() {
       onResetPanelWidths: handleResetPanelWidths,
       onAdjustZoom: handleAdjustZoom,
       onReloadSnippets: handleReloadSnippets,
+      onListSystemFonts: () => core.vaultService.listSystemFonts(),
       onEmergencyDisableSnippets: handleEmergencyDisableSnippets,
       onReenableSnippets: handleReenableSnippets,
       onUpdateKeybinding: handleUpdateKeybinding,
