@@ -3,8 +3,15 @@ import { insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { buildMarkdownDecorationsFromState } from "../../editor/livePreview";
+import {
+  buildMarkdownDecorationsFromState,
+  parseCalloutHeader,
+} from "../../editor/livePreview";
 import { createMarkdownExtensionBundle } from "../../editor/markdownExtensions";
+import {
+  buildTableDecorations,
+  parseMarkdownTable,
+} from "../../editor/tableWidget";
 import {
   composeRenamedNoteFileName,
   splitNoteTitleAndExtension,
@@ -433,5 +440,116 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
     expect(composeRenamedNoteFileName("notes/a.md", "   ")).toBeNull();
     expect(composeRenamedNoteFileName("notes/a.md", ".md")).toBeNull();
     expect(composeRenamedNoteFileName("notes/a.md", "sub/name")).toBeNull();
+  });
+
+  it("parses Markdown tables with alignments and escaped pipes and toggles preview by cursor", () => {
+    const tableRaw = [
+      "| Name | Status | Score |",
+      "| :--- | :---: | ---: |",
+      "| Alpha \\| One | **OK** | 95 |",
+      "| Beta | `WIP` | 80 |",
+    ].join("\n");
+
+    const parsed = parseMarkdownTable(tableRaw);
+    expect(parsed).toEqual({
+      headers: ["Name", "Status", "Score"],
+      alignments: ["left", "center", "right"],
+      rows: [
+        ["Alpha | One", "**OK**", "95"],
+        ["Beta", "`WIP`", "80"],
+      ],
+    });
+
+    const doc = `${tableRaw}\n\nParagraph below`;
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+
+    // Cursor outside table -> rendered as a single block widget replacing the table range
+    const outsideState = EditorState.create({
+      doc,
+      selection: { anchor: doc.length },
+      extensions,
+    });
+    ensureSyntaxTree(outsideState, doc.length, 500);
+    const outsideDecos = buildTableDecorations(outsideState, "live");
+    const outsideRanges: [number, number][] = [];
+    outsideDecos.between(0, doc.length, (from, to) => {
+      outsideRanges.push([from, to]);
+    });
+    expect(outsideRanges).toEqual([[0, tableRaw.length]]);
+
+    // Cursor inside table -> raw Markdown source stays editable (no block widget)
+    const insideState = outsideState.update({ selection: { anchor: 5 } }).state;
+    const insideDecos = buildTableDecorations(insideState, "live");
+    const insideRanges: [number, number][] = [];
+    insideDecos.between(0, doc.length, (from, to) => {
+      insideRanges.push([from, to]);
+    });
+    expect(insideRanges).toEqual([]);
+
+    // Source mode never replaces table; reading mode always replaces table
+    expect(buildTableDecorations(outsideState, "source").size).toBe(0);
+    expect(buildTableDecorations(insideState, "reading").size).toBe(1);
+  });
+
+  it("parses and decorates callout blocks with variant classes and header widget", () => {
+    expect(parseCalloutHeader("> [!NOTE] Custom Title")).toEqual({
+      kind: "note",
+      defaultLabel: "Note",
+      markerEnd: 10,
+      hasCustomTitle: true,
+    });
+    expect(parseCalloutHeader("> [!WARNING]")).toEqual({
+      kind: "warning",
+      defaultLabel: "Warning",
+      markerEnd: 12,
+      hasCustomTitle: false,
+    });
+    expect(parseCalloutHeader("> [!TIP] Pro hint")).toMatchObject({
+      kind: "tip",
+      hasCustomTitle: true,
+    });
+    expect(parseCalloutHeader("> [!DANGER] Watch out")).toMatchObject({
+      kind: "danger",
+      hasCustomTitle: true,
+    });
+    expect(parseCalloutHeader("> regular blockquote")).toBeNull();
+
+    const doc = "> [!WARNING] Heads up\n> Body **bold**\n\nAfter";
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: doc.length },
+      extensions,
+    });
+    ensureSyntaxTree(state, doc.length, 500);
+
+    const decos = buildMarkdownDecorationsFromState(
+      state,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+
+    const lineClasses = new Map<number, string>();
+    const replacedRanges: [number, number][] = [];
+    decos.between(0, doc.length, (from, to, value) => {
+      if (from === to) {
+        const cls = (value.spec as { class?: string }).class;
+        if (cls) {
+          lineClasses.set(from, cls);
+        }
+      } else {
+        replacedRanges.push([from, to]);
+      }
+    });
+
+    expect(lineClasses.get(0)).toContain("cm-lp-callout-warning");
+    expect(lineClasses.get(0)).toContain("cm-lp-callout-first");
+    const bodyLineOffset = doc.indexOf("> Body");
+    expect(lineClasses.get(bodyLineOffset)).toContain("cm-lp-callout-warning");
+    expect(lineClasses.get(bodyLineOffset)).toContain("cm-lp-callout-last");
+    // `> [!WARNING] ` (0..13) is replaced with the callout icon badge
+    expect(replacedRanges).toContainEqual([0, 13]);
+    // Body `> ` marker is hidden too
+    expect(replacedRanges).toContainEqual([bodyLineOffset, bodyLineOffset + 2]);
   });
 });

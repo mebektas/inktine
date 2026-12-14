@@ -172,6 +172,33 @@ export class EditorSessionStore {
     return this.replayingPaths.has(relativePath);
   }
 
+  getFocusedView(): EditorView | null {
+    for (const views of this.viewsByPath.values()) {
+      for (const view of views) {
+        if (view.hasFocus) {
+          return view;
+        }
+      }
+    }
+    return null;
+  }
+
+  getActiveView(preferredPath?: string | null): EditorView | null {
+    const focused = this.getFocusedView();
+    if (focused) {
+      return focused;
+    }
+    if (preferredPath) {
+      const preferredViews = this.viewsByPath.get(preferredPath);
+      if (preferredViews) {
+        for (const view of preferredViews) {
+          return view;
+        }
+      }
+    }
+    return null;
+  }
+
   private runHistoryCommand(
     relativePath: string,
     command: StateCommand,

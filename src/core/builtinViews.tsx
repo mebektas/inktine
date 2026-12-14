@@ -15,6 +15,7 @@ import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import type { RecentVaultInfo, VaultInfo } from "../types/vault";
+import type { CommandRegistry } from "./commandRegistry";
 import type { DocumentStore } from "./documentStore";
 import type { EditorSessionStore } from "./editorSessionStore";
 import type { SidebarRegistry } from "./sidebarRegistry";
@@ -26,6 +27,7 @@ export interface MainViewHost {
   recentVaults: RecentVaultInfo[];
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
+  commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   onOpenVault: () => void;
   onOpenRecentVault: (id: string) => void;
@@ -45,6 +47,7 @@ export interface MainViewHost {
 function MarkdownEditorView({
   documentStore,
   editorSessionStore,
+  commandRegistry,
   undoManager,
   relativePath,
   onChangeContent,
@@ -55,6 +58,7 @@ function MarkdownEditorView({
 }: {
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
+  commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   relativePath: string;
   onChangeContent: (relativePath: string, nextContent: string) => void;
@@ -80,6 +84,7 @@ function MarkdownEditorView({
     <EditorPane
       doc={doc}
       editorSessionStore={editorSessionStore}
+      commandRegistry={commandRegistry}
       undoManager={undoManager}
       onChangeContent={onChangeContent}
       onRenameNote={onRenameNote}
@@ -124,6 +129,7 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
       <MarkdownEditorView
         documentStore={host.documentStore}
         editorSessionStore={host.editorSessionStore}
+        commandRegistry={host.commandRegistry}
         undoManager={host.undoManager}
         relativePath={view.resourceId}
         onChangeContent={host.onChangeContent}

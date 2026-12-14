@@ -1,5 +1,11 @@
 import type { PaneTab, SplitDirection } from "../core/layoutTree";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import {
+  CloseIcon,
+  PinIcon,
+  SplitHorizontalIcon,
+  SplitVerticalIcon,
+} from "./Icons";
 
 export interface TabContextMenuState {
   paneId: string;
@@ -44,6 +50,7 @@ export function TabContextMenu({
       kind: "item",
       id: "pin",
       label: isPinned ? "Unpin Tab" : "Pin Tab",
+      icon: PinIcon,
       onSelect: () => onTogglePin(paneId, tab.id),
     },
     { kind: "separator", id: "sep-split" },
@@ -51,12 +58,14 @@ export function TabContextMenu({
       kind: "item",
       id: "split-right",
       label: "Split Right",
+      icon: SplitHorizontalIcon,
       onSelect: () => onSplitWithTab(paneId, tab, "horizontal"),
     },
     {
       kind: "item",
       id: "split-down",
       label: "Split Down",
+      icon: SplitVerticalIcon,
       onSelect: () => onSplitWithTab(paneId, tab, "vertical"),
     },
     { kind: "separator", id: "sep-close" },
@@ -64,6 +73,7 @@ export function TabContextMenu({
       kind: "item",
       id: "close",
       label: "Close",
+      icon: CloseIcon,
       disabled: isPinned,
       onSelect: () => onCloseTab(paneId, tab.id),
     },

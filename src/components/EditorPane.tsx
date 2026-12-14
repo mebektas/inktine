@@ -2,8 +2,31 @@ import { undoDepth } from "@codemirror/commands";
 import { EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  formatShortcutTokens,
+  type CommandRegistry,
+} from "../core/commandRegistry";
 import type { EditorSessionStore } from "../core/editorSessionStore";
 import type { UnifiedUndoManager } from "../core/unifiedUndoManager";
+import {
+  applyInlineFormat,
+  applyInternalLink,
+  applyLinkFormat,
+  clampRange,
+  clearFormatting,
+  inspectParagraphState,
+  insertCalloutTemplate,
+  insertCodeBlock,
+  insertFootnote,
+  insertHorizontalRule,
+  insertMathBlock,
+  insertTableTemplate,
+  setHeadingLevel,
+  toggleListLine,
+  toggleQuoteLine,
+  type HeadingLevel,
+  type ParagraphState,
+} from "../editor/formatting";
 import {
   createMarkdownModeExtension,
   type EditorMode,
@@ -13,6 +36,7 @@ import {
   externalSyncAnnotation,
   type MarkdownExtensionBundle,
 } from "../editor/markdownExtensions";
+import { isMacOS } from "../lib/platform";
 import {
   baseNameFromRelativePath,
   composeRenamedNoteFileName,
@@ -20,11 +44,41 @@ import {
 } from "../lib/relativePath";
 import type { DocumentState } from "../types/vault";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
-import { BookOpenIcon, SourceCodeIcon, TextCursorIcon } from "./Icons";
+import {
+  BoldIcon,
+  BookOpenIcon,
+  CalloutIcon,
+  ClearFormatIcon,
+  CommentIcon,
+  CopyIcon,
+  CutIcon,
+  ExternalLinkIcon,
+  FootnoteIcon,
+  FormatIcon,
+  HeadingIcon,
+  HighlightIcon,
+  HorizontalRuleIcon,
+  ItalicIcon,
+  LinkIcon,
+  ListBulletIcon,
+  ListOrderedIcon,
+  ListTaskIcon,
+  MathIcon,
+  ParagraphIcon,
+  PasteIcon,
+  PlusSquareIcon,
+  QuoteIcon,
+  SelectAllIcon,
+  SourceCodeIcon,
+  StrikethroughIcon,
+  TableIcon,
+  TextCursorIcon,
+} from "./Icons";
 
 interface EditorPaneProps {
   doc: DocumentState;
   editorSessionStore: EditorSessionStore;
+  commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   onChangeContent: (relativePath: string, nextContent: string) => void;
   onRenameNote: (
@@ -41,16 +95,7 @@ interface EditorContextMenuState {
   y: number;
   from: number;
   to: number;
-}
-
-function clampRange(
-  from: number,
-  to: number,
-  maxLength: number,
-): { from: number; to: number } {
-  const safeFrom = Math.max(0, Math.min(from, maxLength));
-  const safeTo = Math.max(safeFrom, Math.min(to, maxLength));
-  return { from: safeFrom, to: safeTo };
+  paragraph: ParagraphState;
 }
 
 async function copyTextWithFallback(text: string): Promise<void> {
@@ -74,6 +119,7 @@ async function copyTextWithFallback(text: string): Promise<void> {
 export function EditorPane({
   doc,
   editorSessionStore,
+  commandRegistry,
   undoManager,
   onChangeContent,
   onRenameNote,
@@ -418,6 +464,17 @@ export function EditorPane({
     view.focus();
   }, []);
 
+  const runEditableAction = useCallback(
+    (action: (view: EditorView) => void) => {
+      const view = viewRef.current;
+      if (!view || doc.loadFailed || editorModeRef.current === "reading") {
+        return;
+      }
+      action(view);
+    },
+    [doc.loadFailed],
+  );
+
   if (doc.isLoading) {
     return (
       <div className="pane-host">
@@ -430,45 +487,356 @@ export function EditorPane({
   const showError = doc.saveStatus === "error";
   const hasSelection = menuState !== null && menuState.to > menuState.from;
 
-  const menuItems: ContextMenuEntry[] = menuState
-    ? [
-        {
-          kind: "item",
-          id: "cut",
-          label: "Cut",
-          disabled: !hasSelection || isReadOnlyMode,
-          onSelect: () => {
-            void handleCut(menuState.from, menuState.to);
+  let menuItems: ContextMenuEntry[] = [];
+  if (menuState) {
+    const mac = isMacOS();
+    const modPrefix = mac ? "⌘" : "Ctrl+";
+    const shortcutHint = (commandId: string): string | undefined => {
+      const effective = commandRegistry.getShortcut(commandId);
+      if (!effective) {
+        return undefined;
+      }
+      const tokens = formatShortcutTokens(effective, mac);
+      return tokens.length > 0 ? tokens.join(mac ? "" : "+") : undefined;
+    };
+
+    const range = { from: menuState.from, to: menuState.to };
+    const { paragraph } = menuState;
+    const headingLevels: HeadingLevel[] = [1, 2, 3, 4, 5, 6];
+
+    menuItems = [
+      {
+        kind: "submenu",
+        id: "menu-format",
+        label: "Format",
+        icon: FormatIcon,
+        disabled: isReadOnlyMode,
+        items: [
+          {
+            kind: "item",
+            id: "format-bold",
+            label: "Bold",
+            icon: BoldIcon,
+            shortcut: shortcutHint("editor.bold"),
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "bold", range),
+              );
+            },
           },
-        },
-        {
-          kind: "item",
-          id: "copy",
-          label: "Copy",
-          disabled: !hasSelection,
-          onSelect: () => {
-            void handleCopy(menuState.from, menuState.to);
+          {
+            kind: "item",
+            id: "format-italic",
+            label: "Italic",
+            icon: ItalicIcon,
+            shortcut: shortcutHint("editor.italic"),
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "italic", range),
+              );
+            },
           },
-        },
-        {
-          kind: "item",
-          id: "paste",
-          label: "Paste",
-          disabled: isReadOnlyMode,
-          onSelect: () => {
-            void handlePaste(menuState.from, menuState.to);
+          {
+            kind: "item",
+            id: "format-strikethrough",
+            label: "Strikethrough",
+            icon: StrikethroughIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "strikethrough", range),
+              );
+            },
           },
+          {
+            kind: "item",
+            id: "format-highlight",
+            label: "Highlight",
+            icon: HighlightIcon,
+            shortcut: shortcutHint("editor.highlight"),
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "highlight", range),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "format-code",
+            label: "Inline Code",
+            icon: SourceCodeIcon,
+            shortcut: shortcutHint("editor.inlineCode"),
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "code", range),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "format-math",
+            label: "Math",
+            icon: MathIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "math", range),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "format-comment",
+            label: "Comment",
+            icon: CommentIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                applyInlineFormat(view, "comment", range),
+              );
+            },
+          },
+          { kind: "separator", id: "sep-clear-format" },
+          {
+            kind: "item",
+            id: "format-clear",
+            label: "Clear Formatting",
+            icon: ClearFormatIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => clearFormatting(view, range));
+            },
+          },
+        ],
+      },
+      {
+        kind: "submenu",
+        id: "menu-paragraph",
+        label: "Paragraph",
+        icon: ParagraphIcon,
+        disabled: isReadOnlyMode,
+        items: [
+          {
+            kind: "item",
+            id: "para-bullet",
+            label: "Bulleted List",
+            icon: ListBulletIcon,
+            checked: paragraph.listKind === "bullet",
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                toggleListLine(view, "bullet", range),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "para-numbered",
+            label: "Numbered List",
+            icon: ListOrderedIcon,
+            checked: paragraph.listKind === "numbered",
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                toggleListLine(view, "numbered", range),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "para-task",
+            label: "Task List",
+            icon: ListTaskIcon,
+            checked: paragraph.listKind === "task",
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => toggleListLine(view, "task", range));
+            },
+          },
+          { kind: "separator", id: "sep-headings" },
+          ...headingLevels.map<ContextMenuEntry>((level) => ({
+            kind: "item",
+            id: `para-h${level}`,
+            label: `Heading ${level}`,
+            icon: HeadingIcon,
+            checked: paragraph.headingLevel === level,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => setHeadingLevel(view, level, range));
+            },
+          })),
+          {
+            kind: "item",
+            id: "para-no-heading",
+            label: "No Heading",
+            icon: TextCursorIcon,
+            checked: paragraph.headingLevel === 0,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => setHeadingLevel(view, 0, range));
+            },
+          },
+          { kind: "separator", id: "sep-quote" },
+          {
+            kind: "item",
+            id: "para-quote",
+            label: "Quote",
+            icon: QuoteIcon,
+            checked: paragraph.isQuote,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => toggleQuoteLine(view, range));
+            },
+          },
+        ],
+      },
+      {
+        kind: "submenu",
+        id: "menu-insert",
+        label: "Insert",
+        icon: PlusSquareIcon,
+        disabled: isReadOnlyMode,
+        items: [
+          {
+            kind: "item",
+            id: "insert-footnote",
+            label: "Footnote",
+            icon: FootnoteIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => insertFootnote(view, menuState.to));
+            },
+          },
+          {
+            kind: "item",
+            id: "insert-table",
+            label: "Table",
+            icon: TableIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                insertTableTemplate(view, menuState.to),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "insert-callout",
+            label: "Callout",
+            icon: CalloutIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                insertCalloutTemplate(view, menuState.to),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "insert-hr",
+            label: "Horizontal Rule",
+            icon: HorizontalRuleIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) =>
+                insertHorizontalRule(view, menuState.to),
+              );
+            },
+          },
+          {
+            kind: "item",
+            id: "insert-codeblock",
+            label: "Code Block",
+            icon: SourceCodeIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => insertCodeBlock(view, menuState.to));
+            },
+          },
+          {
+            kind: "item",
+            id: "insert-mathblock",
+            label: "Math Block",
+            icon: MathIcon,
+            disabled: isReadOnlyMode,
+            onSelect: () => {
+              runEditableAction((view) => insertMathBlock(view, menuState.to));
+            },
+          },
+        ],
+      },
+      { kind: "separator", id: "sep-links" },
+      {
+        kind: "item",
+        id: "add-internal-link",
+        label: "Add Link",
+        icon: LinkIcon,
+        disabled: isReadOnlyMode,
+        onSelect: () => {
+          runEditableAction((view) => applyInternalLink(view, range));
         },
-        { kind: "separator", id: "sep-select" },
-        {
-          kind: "item",
-          id: "select-all",
-          label: "Select All",
-          disabled: doc.content.length === 0,
-          onSelect: handleSelectAll,
+      },
+      {
+        kind: "item",
+        id: "add-external-link",
+        label: "Add External Link",
+        icon: ExternalLinkIcon,
+        shortcut: shortcutHint("editor.link"),
+        disabled: isReadOnlyMode,
+        onSelect: () => {
+          runEditableAction((view) => applyLinkFormat(view, range));
         },
-      ]
-    : [];
+      },
+      { kind: "separator", id: "sep-clipboard" },
+      {
+        kind: "item",
+        id: "cut",
+        label: "Cut",
+        icon: CutIcon,
+        shortcut: `${modPrefix}X`,
+        disabled: !hasSelection || isReadOnlyMode,
+        onSelect: () => {
+          void handleCut(menuState.from, menuState.to);
+        },
+      },
+      {
+        kind: "item",
+        id: "copy",
+        label: "Copy",
+        icon: CopyIcon,
+        shortcut: `${modPrefix}C`,
+        disabled: !hasSelection,
+        onSelect: () => {
+          void handleCopy(menuState.from, menuState.to);
+        },
+      },
+      {
+        kind: "item",
+        id: "paste",
+        label: "Paste",
+        icon: PasteIcon,
+        shortcut: `${modPrefix}V`,
+        disabled: isReadOnlyMode,
+        onSelect: () => {
+          void handlePaste(menuState.from, menuState.to);
+        },
+      },
+      { kind: "separator", id: "sep-select" },
+      {
+        kind: "item",
+        id: "select-all",
+        label: "Select All",
+        icon: SelectAllIcon,
+        shortcut: `${modPrefix}A`,
+        disabled: doc.content.length === 0,
+        onSelect: handleSelectAll,
+      },
+    ];
+  }
 
   return (
     <div className="pane-host">
@@ -637,11 +1005,17 @@ export function EditorPane({
           e.stopPropagation();
           const view = viewRef.current;
           const mainSel = view?.state.selection.main;
+          const from = mainSel?.from ?? 0;
+          const to = mainSel?.to ?? 0;
+          const paragraph: ParagraphState = view
+            ? inspectParagraphState(view.state, from)
+            : { listKind: null, headingLevel: 0, isQuote: false };
           setMenuState({
             x: e.clientX,
             y: e.clientY,
-            from: mainSel?.from ?? 0,
-            to: mainSel?.to ?? 0,
+            from,
+            to,
+            paragraph,
           });
         }}
       />

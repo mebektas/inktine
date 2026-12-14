@@ -206,6 +206,7 @@ export function VaultBarModal({
         onClose();
         break;
       case "command":
+        inputRef.current?.blur();
         onClose();
         onExecuteCommand(item.command.id);
         break;

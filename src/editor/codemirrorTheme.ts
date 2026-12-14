@@ -66,6 +66,20 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     borderRadius: "3px",
     padding: "0 2px",
   },
+  /* Markdown comments (%%comment%%) */
+  ".cm-lp-comment": {
+    color: "var(--text-muted)",
+    fontStyle: "italic",
+  },
+  /* Inline math ($x + y$) */
+  ".cm-lp-math": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.93em",
+    color: "var(--syntax-type)",
+    backgroundColor: "var(--editor-inline-code-bg)",
+    borderRadius: "4px",
+    padding: "1px 4px",
+  },
   /* Blockquote */
   ".cm-lp-quote-line": {
     borderLeft: "3px solid var(--editor-quote-border)",
@@ -119,6 +133,135 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     width: "100%",
     height: "1px",
     backgroundColor: "var(--border-strong)",
+  },
+  /* Callouts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) */
+  ".cm-lp-callout-line": {
+    paddingLeft: "14px",
+    paddingRight: "14px",
+    borderLeft: "3px solid var(--accent)",
+    backgroundColor: "var(--callout-note-bg)",
+    color: "var(--text-primary)",
+  },
+  ".cm-lp-callout-first": {
+    borderTopLeftRadius: "var(--radius)",
+    borderTopRightRadius: "var(--radius)",
+    paddingTop: "8px",
+  },
+  ".cm-lp-callout-last": {
+    borderBottomLeftRadius: "var(--radius)",
+    borderBottomRightRadius: "var(--radius)",
+    paddingBottom: "8px",
+  },
+  ".cm-lp-callout-header": {
+    fontWeight: "600",
+    color: "var(--text-bright)",
+  },
+  ".cm-lp-callout-badge": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    verticalAlign: "middle",
+    marginRight: "6px",
+    fontWeight: "600",
+  },
+  ".cm-lp-callout-icon": {
+    flexShrink: "0",
+  },
+  ".cm-lp-callout-note": {
+    borderLeftColor: "var(--accent)",
+    backgroundColor: "var(--callout-note-bg)",
+  },
+  ".cm-lp-callout-badge-note": {
+    color: "var(--accent)",
+  },
+  ".cm-lp-callout-tip": {
+    borderLeftColor: "var(--callout-tip)",
+    backgroundColor: "var(--callout-tip-bg)",
+  },
+  ".cm-lp-callout-badge-tip": {
+    color: "var(--callout-tip)",
+  },
+  ".cm-lp-callout-important": {
+    borderLeftColor: "var(--callout-important)",
+    backgroundColor: "var(--callout-important-bg)",
+  },
+  ".cm-lp-callout-badge-important": {
+    color: "var(--callout-important)",
+  },
+  ".cm-lp-callout-warning": {
+    borderLeftColor: "var(--warning)",
+    backgroundColor: "var(--callout-warning-bg)",
+  },
+  ".cm-lp-callout-badge-warning": {
+    color: "var(--warning)",
+  },
+  ".cm-lp-callout-danger": {
+    borderLeftColor: "var(--danger)",
+    backgroundColor: "var(--callout-danger-bg)",
+  },
+  ".cm-lp-callout-badge-danger": {
+    color: "var(--danger)",
+  },
+  /* Markdown tables (rendered widget + source editing) */
+  ".cm-lp-table-wrap": {
+    margin: "8px 0",
+    overflowX: "auto",
+    border: "1px solid var(--editor-table-border)",
+    borderRadius: "var(--radius)",
+  },
+  ".cm-lp-table-wrap.is-editable": {
+    cursor: "text",
+  },
+  ".cm-lp-table": {
+    width: "100%",
+    borderCollapse: "collapse",
+    fontSize: "0.94em",
+    lineHeight: "1.5",
+  },
+  ".cm-lp-table thead tr": {
+    backgroundColor: "var(--editor-table-header-bg)",
+  },
+  ".cm-lp-table tbody tr:nth-child(even)": {
+    backgroundColor: "var(--editor-table-stripe-bg)",
+  },
+  ".cm-lp-table-cell": {
+    padding: "6px 10px",
+    borderBottom: "1px solid var(--border-subtle)",
+    borderRight: "1px solid var(--border-subtle)",
+    verticalAlign: "top",
+  },
+  ".cm-lp-table-cell:last-child": {
+    borderRight: "none",
+  },
+  ".cm-lp-table tbody tr:last-child .cm-lp-table-cell": {
+    borderBottom: "none",
+  },
+  ".cm-lp-table th.cm-lp-table-cell": {
+    fontWeight: "600",
+    color: "var(--text-bright)",
+    borderBottom: "1px solid var(--editor-table-border)",
+  },
+  ".cm-lp-align-left": {
+    textAlign: "left",
+  },
+  ".cm-lp-align-center": {
+    textAlign: "center",
+  },
+  ".cm-lp-align-right": {
+    textAlign: "right",
+  },
+  ".cm-lp-table-link": {
+    color: "var(--accent)",
+    textDecoration: "underline",
+  },
+  ".cm-lp-table-source-line": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.92em",
+    lineHeight: "1.55",
+  },
+  ".cm-lp-table-source-header": {
+    fontWeight: "600",
+    color: "var(--text-bright)",
   },
 });
 

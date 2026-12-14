@@ -8,13 +8,155 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { createTablePreviewExtension } from "./tableWidget";
 
 export type EditorMode = "live" | "source" | "reading";
+
+type CalloutKind = "note" | "tip" | "important" | "warning" | "danger";
+
+interface ParsedCalloutHeader {
+  kind: CalloutKind;
+  defaultLabel: string;
+  markerEnd: number;
+  hasCustomTitle: boolean;
+}
+
+const CALLOUT_HEADER_RE = /^>\s*\[!([a-zA-Z]+)\]([ \t]*)(.*)$/;
+
+const CALLOUT_KIND_MAP: Record<string, CalloutKind> = {
+  note: "note",
+  info: "note",
+  todo: "note",
+  tip: "tip",
+  hint: "tip",
+  success: "tip",
+  important: "important",
+  abstract: "important",
+  summary: "important",
+  warning: "warning",
+  caution: "warning",
+  attention: "warning",
+  danger: "danger",
+  error: "danger",
+  bug: "danger",
+  failure: "danger",
+};
+
+export function parseCalloutHeader(lineText: string): ParsedCalloutHeader | null {
+  const match = CALLOUT_HEADER_RE.exec(lineText);
+  if (!match) {
+    return null;
+  }
+  const rawType = match[1];
+  const lower = rawType.toLowerCase();
+  const kind = CALLOUT_KIND_MAP[lower] ?? "note";
+  const defaultLabel = lower.charAt(0).toUpperCase() + lower.slice(1);
+  const trailingSpace = match[2] ?? "";
+  const rest = (match[3] ?? "").trim();
+  const hasCustomTitle = rest.length > 0;
+  // Cover `> [!TYPE]` and, if followed by a custom title, the separating space too.
+  const markerTextEnd = lineText.indexOf("]") + 1;
+  const markerEnd = hasCustomTitle
+    ? markerTextEnd + trailingSpace.length
+    : lineText.length;
+
+  return {
+    kind,
+    defaultLabel,
+    markerEnd,
+    hasCustomTitle,
+  };
+}
+
+const CALLOUT_ICON_PATHS: Record<CalloutKind, string[]> = {
+  note: [
+    "M8 2.2A5.8 5.8 0 1 0 8 13.8A5.8 5.8 0 1 0 8 2.2Z",
+    "M8 7.2V11",
+    "M8 5.1V5.3",
+  ],
+  tip: [
+    "M5.7 10.6C4.7 9.8 4.2 8.7 4.2 7.4A3.8 3.8 0 1 1 11.8 7.4C11.8 8.7 11.3 9.8 10.3 10.6L9.9 11.8H6.1L5.7 10.6Z",
+    "M6.5 13.5H9.5",
+  ],
+  important: [
+    "M8 2.3L13.5 8L8 13.7L2.5 8L8 2.3Z",
+    "M8 5.3V8.6",
+    "M8 10.6V10.8",
+  ],
+  warning: [
+    "M8 2.4L13.8 12.8H2.2L8 2.4Z",
+    "M8 6.2V9.3",
+    "M8 11.1V11.3",
+  ],
+  danger: [
+    "M5.5 2.3H10.5L13.7 5.5V10.5L10.5 13.7H5.5L2.3 10.5V5.5L5.5 2.3Z",
+    "M6 6L10 10M10 6L6 10",
+  ],
+};
+
+function createCalloutSvgIcon(kind: CalloutKind): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "cm-lp-callout-icon");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  for (const d of CALLOUT_ICON_PATHS[kind]) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.4");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+class CalloutBadgeWidget extends WidgetType {
+  constructor(
+    private readonly kind: CalloutKind,
+    private readonly label: string | null,
+  ) {
+    super();
+  }
+
+  eq(other: CalloutBadgeWidget): boolean {
+    return other.kind === this.kind && other.label === this.label;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = `cm-lp-callout-badge cm-lp-callout-badge-${this.kind}`;
+    span.appendChild(createCalloutSvgIcon(this.kind));
+    if (this.label !== null) {
+      const text = document.createElement("span");
+      text.textContent = this.label;
+      span.appendChild(text);
+    }
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
 
 const hiddenMark = Decoration.replace({});
 const inlineCodeMark = Decoration.mark({ class: "cm-lp-inline-code" });
 const highlightMark = Decoration.mark({ class: "cm-lp-highlight" });
+const commentMark = Decoration.mark({ class: "cm-lp-comment" });
+const inlineMathMark = Decoration.mark({ class: "cm-lp-math" });
 const quoteLineDeco = Decoration.line({ class: "cm-lp-quote-line" });
+const tableSourceLineDeco = Decoration.line({
+  class: "cm-lp-table-source-line",
+});
+const tableSourceHeaderDeco = Decoration.line({
+  class: "cm-lp-table-source-line cm-lp-table-source-header",
+});
 const codeBlockLineDeco = Decoration.line({ class: "cm-lp-codeblock-line" });
 const codeBlockSingleLineDeco = Decoration.line({
   class: "cm-lp-codeblock-line cm-lp-codeblock-first cm-lp-codeblock-last",
@@ -32,6 +174,21 @@ const codeBlockLastFenceMutedDeco = Decoration.line({
   class: "cm-lp-codeblock-line cm-lp-codeblock-last cm-lp-codeblock-fence",
 });
 const hrLineDeco = Decoration.line({ class: "cm-lp-hr-line" });
+
+function calloutLineDeco(
+  kind: CalloutKind,
+  isFirst: boolean,
+  isLast: boolean,
+): Decoration {
+  const classes = ["cm-lp-callout-line", `cm-lp-callout-${kind}`];
+  if (isFirst) {
+    classes.push("cm-lp-callout-first", "cm-lp-callout-header");
+  }
+  if (isLast) {
+    classes.push("cm-lp-callout-last");
+  }
+  return Decoration.line({ class: classes.join(" ") });
+}
 
 const TASK_MARKER_RE = /\[[ xX]\]/;
 
@@ -125,6 +282,8 @@ function selectionTouchesRange(
 }
 
 const HIGHLIGHT_PATTERN = /==([^=\n]+)==/g;
+const COMMENT_PATTERN = /%%([^%\n]+)%%/g;
+const INLINE_MATH_PATTERN = /(?<!\$)\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\$)/g;
 
 function buildMarkdownDecorations(
   view: EditorView,
@@ -145,6 +304,8 @@ export function buildMarkdownDecorationsFromState(
   const codeRanges: { from: number; to: number }[] = [];
   const seenCodeLines = new Set<number>();
   const seenQuoteLines = new Set<number>();
+  const seenTableLines = new Set<number>();
+  const calloutHeaderLines = new Set<number>();
   const seenHighlightLines = new Set<number>();
 
   for (const { from, to } of visibleRanges) {
@@ -214,15 +375,82 @@ export function buildMarkdownDecorationsFromState(
           return;
         }
 
+        // Style raw Markdown tables cleanly in source mode or while editing a table in live mode
+        if (name === "Table") {
+          const renderedAsWidget =
+            mode === "reading" ||
+            (mode === "live" &&
+              !selectionTouchesRange(state, node.from, node.to));
+          if (renderedAsWidget) {
+            return false;
+          }
+          const startLineNo = doc.lineAt(node.from).number;
+          const endLineNo = doc.lineAt(Math.max(node.from, node.to - 1)).number;
+          const lineFrom = Math.max(startLineNo, visibleStartLine);
+          const lineTo = Math.min(endLineNo, visibleEndLine);
+          for (let lineNo = lineFrom; lineNo <= lineTo; lineNo++) {
+            if (seenTableLines.has(lineNo)) {
+              continue;
+            }
+            seenTableLines.add(lineNo);
+            decos.push(
+              (lineNo === startLineNo
+                ? tableSourceHeaderDeco
+                : tableSourceLineDeco
+              ).range(doc.line(lineNo).from),
+            );
+          }
+          return;
+        }
+
         if (name === "Blockquote") {
-          const lineFrom = Math.max(
-            doc.lineAt(node.from).number,
-            visibleStartLine,
-          );
-          const lineTo = Math.min(
-            doc.lineAt(Math.max(node.from, node.to - 1)).number,
-            visibleEndLine,
-          );
+          const startLine = doc.lineAt(node.from);
+          const endLine = doc.lineAt(Math.max(node.from, node.to - 1));
+          const callout = parseCalloutHeader(startLine.text);
+          const lineFrom = Math.max(startLine.number, visibleStartLine);
+          const lineTo = Math.min(endLine.number, visibleEndLine);
+
+          if (callout) {
+            for (let lineNo = lineFrom; lineNo <= lineTo; lineNo++) {
+              if (seenQuoteLines.has(lineNo)) {
+                continue;
+              }
+              seenQuoteLines.add(lineNo);
+              decos.push(
+                calloutLineDeco(
+                  callout.kind,
+                  lineNo === startLine.number,
+                  lineNo === endLine.number,
+                ).range(doc.line(lineNo).from),
+              );
+            }
+
+            if (
+              hideSyntax &&
+              startLine.number >= visibleStartLine &&
+              startLine.number <= visibleEndLine
+            ) {
+              calloutHeaderLines.add(startLine.number);
+              const replaceFrom = startLine.from;
+              const replaceTo = startLine.from + callout.markerEnd;
+              if (
+                replaceTo > replaceFrom &&
+                (alwaysHide ||
+                  !selectionTouchesRange(state, startLine.from, startLine.to))
+              ) {
+                decos.push(
+                  Decoration.replace({
+                    widget: new CalloutBadgeWidget(
+                      callout.kind,
+                      callout.hasCustomTitle ? null : callout.defaultLabel,
+                    ),
+                  }).range(replaceFrom, replaceTo),
+                );
+              }
+            }
+            return;
+          }
+
           for (let lineNo = lineFrom; lineNo <= lineTo; lineNo++) {
             if (seenQuoteLines.has(lineNo)) {
               continue;
@@ -238,13 +466,17 @@ export function buildMarkdownDecorationsFromState(
         }
 
         // ATX heading markers (`# `) and quote markers (`> `): hide once cursor
-        // leaves the marker prefix. Skip Setext underline marks (`---` / `===`).
+        // leaves the marker prefix. Skip Setext underline marks (`---` / `===`)
+        // and callout header lines already replaced by CalloutBadgeWidget.
         if (
           name === "QuoteMark" ||
           (name === "HeaderMark" &&
             node.node.parent?.name.startsWith("ATXHeading") === true)
         ) {
           const line = doc.lineAt(node.from);
+          if (name === "QuoteMark" && calloutHeaderLines.has(line.number)) {
+            return;
+          }
           let hideTo = node.to;
           if (hideTo < line.to && doc.sliceString(hideTo, hideTo + 1) === " ") {
             hideTo += 1;
@@ -345,28 +577,66 @@ export function buildMarkdownDecorationsFromState(
       },
     });
 
-    // ==highlight== spans outside code blocks and inline code
+    // ==highlight==, %%comment%%, and $math$ spans outside code blocks and inline code
     for (let lineNo = visibleStartLine; lineNo <= visibleEndLine; lineNo++) {
       if (seenHighlightLines.has(lineNo)) {
         continue;
       }
       seenHighlightLines.add(lineNo);
       const line = doc.line(lineNo);
+      const isInsideCode = (a: number, b: number) =>
+        codeRanges.some((r) => a >= r.from && b <= r.to);
+
       HIGHLIGHT_PATTERN.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = HIGHLIGHT_PATTERN.exec(line.text)) !== null) {
         const matchFrom = line.from + match.index;
         const matchTo = matchFrom + match[0].length;
-        const insideCode = codeRanges.some(
-          (r) => matchFrom >= r.from && matchTo <= r.to,
-        );
-        if (insideCode) {
+        if (isInsideCode(matchFrom, matchTo)) {
           continue;
         }
         const innerFrom = matchFrom + 2;
         const innerTo = matchTo - 2;
         if (innerTo > innerFrom) {
           decos.push(highlightMark.range(innerFrom, innerTo));
+          if (
+            hideSyntax &&
+            (alwaysHide || !selectionTouchesRange(state, matchFrom, matchTo))
+          ) {
+            decos.push(hiddenMark.range(matchFrom, innerFrom));
+            decos.push(hiddenMark.range(innerTo, matchTo));
+          }
+        }
+      }
+
+      COMMENT_PATTERN.lastIndex = 0;
+      while ((match = COMMENT_PATTERN.exec(line.text)) !== null) {
+        const matchFrom = line.from + match.index;
+        const matchTo = matchFrom + match[0].length;
+        if (isInsideCode(matchFrom, matchTo)) {
+          continue;
+        }
+        if (
+          hideSyntax &&
+          (alwaysHide || !selectionTouchesRange(state, matchFrom, matchTo))
+        ) {
+          decos.push(hiddenMark.range(matchFrom, matchTo));
+        } else {
+          decos.push(commentMark.range(matchFrom, matchTo));
+        }
+      }
+
+      INLINE_MATH_PATTERN.lastIndex = 0;
+      while ((match = INLINE_MATH_PATTERN.exec(line.text)) !== null) {
+        const matchFrom = line.from + match.index;
+        const matchTo = matchFrom + match[0].length;
+        if (isInsideCode(matchFrom, matchTo)) {
+          continue;
+        }
+        const innerFrom = matchFrom + 1;
+        const innerTo = matchTo - 1;
+        if (innerTo > innerFrom) {
+          decos.push(inlineMathMark.range(innerFrom, innerTo));
           if (
             hideSyntax &&
             (alwaysHide || !selectionTouchesRange(state, matchFrom, matchTo))
@@ -383,7 +653,7 @@ export function buildMarkdownDecorationsFromState(
 }
 
 export function createMarkdownModeExtension(mode: EditorMode): Extension {
-  return ViewPlugin.fromClass(
+  const inlinePlugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
 
@@ -408,4 +678,6 @@ export function createMarkdownModeExtension(mode: EditorMode): Extension {
       decorations: (plugin) => plugin.decorations,
     },
   );
+
+  return [inlinePlugin, createTablePreviewExtension(mode)];
 }

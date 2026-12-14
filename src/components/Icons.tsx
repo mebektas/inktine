@@ -437,3 +437,315 @@ export function BookOpenIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function FormatIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.2 12.5L6.8 3.5H8.2L11.8 12.5M4.5 9.6H10.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path d="M2.5 14H13.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function BoldIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.5 3H8.6C10.1 3 11.1 3.9 11.1 5.25C11.1 6.4 10.3 7.2 9.2 7.5C10.6 7.8 11.6 8.8 11.6 10.2C11.6 11.8 10.4 13 8.7 13H4.5V3Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path d="M4.5 7.7H8.8" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+export function ItalicIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.8 3H11.5M4.5 13H9.2M9.2 3L6.8 13"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function StrikethroughIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 8H13.5M10.6 4.8C10.3 3.7 9.3 3 7.9 3C6.3 3 5.2 3.9 5.2 5.1C5.2 5.9 5.7 6.5 6.8 6.9M10.8 10.4C10.8 11.9 9.5 13 7.8 13C6.2 13 5.1 12.1 4.8 11"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function HighlightIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M9.8 2.6L13.4 6.2L7.4 12.2H4.2L3.2 11.2V9.2L9.8 2.6Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path d="M2.8 13.8H13.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function MathIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M11.8 3.2H4.4L8.6 8L4.4 12.8H11.8"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function CommentIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.6 3.5H13.4V10.8H6.5L3.6 13.3V10.8H2.6V3.5Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path d="M5.5 6.4H10.5M5.5 8.4H8.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function ClearFormatIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M5 3.2H12.5M8.7 3.2L6.6 12.5M3 3L13 13"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function ParagraphIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M11.5 3.2H7C5.4 3.2 4.2 4.4 4.2 6C4.2 7.6 5.4 8.8 7 8.8H8.4M8.4 3.2V13M10.8 3.2V13"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ListBulletIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="3.2" cy="4.2" r="1" fill="currentColor" />
+      <circle cx="3.2" cy="8" r="1" fill="currentColor" />
+      <circle cx="3.2" cy="11.8" r="1" fill="currentColor" />
+      <path d="M6.2 4.2H13.2M6.2 8H13.2M6.2 11.8H13.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function ListOrderedIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.6 4.8H3.8M3.2 2.8V4.8M2.5 8.8H4.1L2.5 10.6H4.1M6.5 4.2H13.2M6.5 8H13.2M6.5 11.8H13.2"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ListTaskIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.2" y="3" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="2.2" y="9" width="4" height="4" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M8.2 5H13.5M8.2 11H13.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function HeadingIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 3.2V12.8M10.5 3.2V12.8M3.5 8H10.5M12.8 7.5V12.8"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function QuoteIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.2 3.5V12.5M6.5 5H13M6.5 8H11.5M6.5 11H12.5"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function PlusSquareIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M8 5.2V10.8M5.2 8H10.8" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function FootnoteIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3 12.5H13M4.5 9.5H9.5M4.5 6.8H8.2M10.8 4.8L12.1 3.5V7.5"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function TableIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M2.2 6.2H13.8M2.2 9.6H13.8M6.2 6.2V13.2M10 6.2V13.2" stroke="currentColor" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+export function CalloutIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.4" y="2.6" width="11.2" height="10.8" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M5.2 2.6V13.4M7.4 6.2H11.2M7.4 9.2H10.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function HorizontalRuleIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.2 8H13.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M4.5 4.5H11.5M4.5 11.5H11.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" opacity="0.45" />
+    </svg>
+  );
+}
+
+export function LinkIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M6.4 9.6L9.6 6.4M7.2 4.8L8.6 3.4C9.7 2.3 11.5 2.3 12.6 3.4C13.7 4.5 13.7 6.3 12.6 7.4L11.2 8.8M8.8 11.2L7.4 12.6C6.3 13.7 4.5 13.7 3.4 12.6C2.3 11.5 2.3 9.7 3.4 8.6L4.8 7.2"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function ExternalLinkIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M9.5 2.8H13.2V6.5M13 3L7.6 8.4M11.8 9.2V12.2C11.8 12.75 11.35 13.2 10.8 13.2H3.8C3.25 13.2 2.8 12.75 2.8 12.2V5.2C2.8 4.65 3.25 4.2 3.8 4.2H6.8"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function CutIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="4.6" cy="11.4" r="1.8" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="11.4" cy="11.4" r="1.8" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M5.7 9.9L11.2 2.8M10.3 9.9L4.8 2.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function CopyIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="5.4" y="5.4" width="7.8" height="8" rx="1.4" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M10.6 5.4V3.8C10.6 3.14 10.06 2.6 9.4 2.6H3.8C3.14 2.6 2.6 3.14 2.6 3.8V9.4C2.6 10.06 3.14 10.6 3.8 10.6H5.4"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+    </svg>
+  );
+}
+
+export function PasteIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M5.8 3.2H4.2C3.54 3.2 3 3.74 3 4.4V12.6C3 13.26 3.54 13.8 4.2 13.8H11.8C12.46 13.8 13 13.26 13 12.6V4.4C13 3.74 12.46 3.2 11.8 3.2H10.2"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+      <rect x="5.8" y="2" width="4.4" height="2.4" rx="0.9" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}
+
+export function SelectAllIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H5M11 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V5M13.5 11V12.5C13.5 13.05 13.05 13.5 12.5 13.5H11M5 13.5H3.5C2.95 13.5 2.5 13.05 2.5 12.5V11"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+      <rect x="5.3" y="5.3" width="5.4" height="5.4" rx="0.9" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  );
+}

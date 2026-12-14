@@ -127,6 +127,12 @@ import {
   pruneExpandedFolders,
   remapExpandedFolders,
 } from "./core/workspaceState";
+import {
+  applyInlineFormat,
+  applyLinkFormat,
+  insertCalloutTemplate,
+  insertTableTemplate,
+} from "./editor/formatting";
 import { formatError } from "./lib/errors";
 import { isMacOS } from "./lib/platform";
 import {
@@ -1546,6 +1552,27 @@ export default function App() {
   );
 
   useEffect(() => {
+    const resolveEditableEditorView = () => {
+      if (hasFocusedEditableNativeUndo()) {
+        return null;
+      }
+      const targetId = resolveFocusedPaneId(
+        layoutRootRef.current,
+        focusedPaneIdRef.current,
+      );
+      const leaf = findLeaf(layoutRootRef.current, targetId);
+      const active = leaf?.tabs.find((tab) => tab.id === leaf.activeTabId);
+      const activePath =
+        active && core.viewRegistry.isFileBacked(active.viewType)
+          ? active.resourceId
+          : null;
+      const view = core.editorSessionStore.getActiveView(activePath);
+      if (!view || view.state.readOnly) {
+        return null;
+      }
+      return view;
+    };
+
     const unsubs = [
       core.commandRegistry.register({
         id: "vaultbar.open",
@@ -1572,6 +1599,95 @@ export default function App() {
         when: () =>
           !hasFocusedEditableNativeUndo() && core.undoManager.canRedo(),
         execute: () => core.undoManager.redo().then(() => undefined),
+      }),
+      core.commandRegistry.register({
+        id: "editor.bold",
+        title: "Toggle Bold",
+        category: "Editor",
+        defaultShortcut: "Mod+KeyB",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            applyInlineFormat(view, "bold");
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "editor.italic",
+        title: "Toggle Italic",
+        category: "Editor",
+        defaultShortcut: "Mod+KeyI",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            applyInlineFormat(view, "italic");
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "editor.highlight",
+        title: "Toggle Highlight",
+        category: "Editor",
+        defaultShortcut: "Mod+Shift+KeyH",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            applyInlineFormat(view, "highlight");
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "editor.inlineCode",
+        title: "Toggle Inline Code",
+        category: "Editor",
+        defaultShortcut: "Mod+KeyE",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            applyInlineFormat(view, "code");
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "editor.link",
+        title: "Insert Link",
+        category: "Editor",
+        defaultShortcut: "Mod+KeyK",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            applyLinkFormat(view);
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "editor.insertTable",
+        title: "Insert Table",
+        category: "Editor",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            insertTableTemplate(view);
+          }
+        },
+      }),
+      core.commandRegistry.register({
+        id: "editor.insertCallout",
+        title: "Insert Callout",
+        category: "Editor",
+        when: () => resolveEditableEditorView() !== null,
+        execute: () => {
+          const view = resolveEditableEditorView();
+          if (view) {
+            insertCalloutTemplate(view);
+          }
+        },
       }),
       core.commandRegistry.register({
         id: "file.save",
@@ -1660,7 +1776,7 @@ export default function App() {
         id: "view.toggleSidebar",
         title: "Toggle Sidebar",
         category: "View",
-        defaultShortcut: "Mod+KeyB",
+        defaultShortcut: "Mod+Shift+KeyB",
         execute: handleToggleSidebar,
       }),
       core.commandRegistry.register({
@@ -2610,6 +2726,7 @@ export default function App() {
     recentVaults: appSettings.recentVaults,
     documentStore: core.documentStore,
     editorSessionStore: core.editorSessionStore,
+    commandRegistry: core.commandRegistry,
     undoManager: core.undoManager,
     onOpenVault: () => {
       void handleOpenVault();

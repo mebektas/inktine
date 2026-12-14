@@ -88,7 +88,7 @@ export function TitleBar({
             className={`titlebar-tool-btn${sidebarOpen ? " is-active" : ""}`}
             aria-pressed={sidebarOpen}
             aria-label="Toggle Explorer Sidebar"
-            title={`Toggle Explorer (${mod}+B)`}
+            title={`Toggle Explorer (${mod}+Shift+B)`}
             onClick={onToggleSidebar}
           >
             <SidebarLeftIcon />

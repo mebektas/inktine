@@ -45,6 +45,16 @@
   --editor-quote-bg: rgba(255, 255, 255, 0.03);
   --editor-quote-border: var(--accent);
   --editor-highlight-bg: rgba(234, 179, 8, 0.24);
+  --callout-note-bg: rgba(0, 120, 212, 0.10);
+  --callout-tip: #3fb950;
+  --callout-tip-bg: rgba(63, 185, 80, 0.10);
+  --callout-important: #a371f7;
+  --callout-important-bg: rgba(163, 113, 247, 0.11);
+  --callout-warning-bg: rgba(204, 167, 0, 0.11);
+  --callout-danger-bg: rgba(241, 76, 76, 0.11);
+  --editor-table-border: var(--border-strong);
+  --editor-table-header-bg: rgba(255, 255, 255, 0.04);
+  --editor-table-stripe-bg: rgba(255, 255, 255, 0.02);
 
   /* Typography */
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -125,4 +135,14 @@
   --editor-quote-bg: rgba(27, 31, 36, 0.03);
   --editor-quote-border: var(--accent);
   --editor-highlight-bg: rgba(234, 179, 8, 0.28);
+  --callout-note-bg: rgba(0, 102, 184, 0.08);
+  --callout-tip: #1a7f37;
+  --callout-tip-bg: rgba(26, 127, 55, 0.08);
+  --callout-important: #8250df;
+  --callout-important-bg: rgba(130, 80, 223, 0.08);
+  --callout-warning-bg: rgba(154, 103, 0, 0.09);
+  --callout-danger-bg: rgba(207, 34, 46, 0.08);
+  --editor-table-border: var(--border-strong);
+  --editor-table-header-bg: rgba(27, 31, 36, 0.05);
+  --editor-table-stripe-bg: rgba(27, 31, 36, 0.02);
 }
