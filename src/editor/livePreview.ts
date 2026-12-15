@@ -8,6 +8,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { BARE_URL_RE, trimBareUrlMatch } from "./linkNavigation";
 import { createTablePreviewExtension } from "./tableWidget";
 
 export type EditorMode = "live" | "source" | "reading";
@@ -150,6 +151,8 @@ const inlineCodeMark = Decoration.mark({ class: "cm-lp-inline-code" });
 const highlightMark = Decoration.mark({ class: "cm-lp-highlight" });
 const commentMark = Decoration.mark({ class: "cm-lp-comment" });
 const inlineMathMark = Decoration.mark({ class: "cm-lp-math" });
+const linkMark = Decoration.mark({ class: "cm-lp-link" });
+const linkTitleMark = Decoration.mark({ class: "cm-lp-link-title" });
 const quoteLineDeco = Decoration.line({ class: "cm-lp-quote-line" });
 const tableSourceLineDeco = Decoration.line({
   class: "cm-lp-table-source-line",
@@ -302,6 +305,7 @@ export function buildMarkdownDecorationsFromState(
   const hideSyntax = mode === "live" || mode === "reading";
   const alwaysHide = mode === "reading";
   const codeRanges: { from: number; to: number }[] = [];
+  const linkRanges: { from: number; to: number }[] = [];
   const seenCodeLines = new Set<number>();
   const seenQuoteLines = new Set<number>();
   const seenTableLines = new Set<number>();
@@ -461,6 +465,65 @@ export function buildMarkdownDecorationsFromState(
           return;
         }
 
+        // Inline Markdown links `[label](url "title")`: only treat genuine
+        // inline links (with `[`, `]`, `(`, `)`) as links so bare `[text]`
+        // never gets falsely underlined as a shortcut reference link.
+        if (name === "Link") {
+          const marks = node.node.getChildren("LinkMark");
+          if (marks.length === 4) {
+            const openBracket = marks[0];
+            const closeBracket = marks[1];
+            const openParen = marks[2];
+            const closeParen = marks[3];
+            const isInlineLink =
+              openBracket.to < closeBracket.from &&
+              doc.sliceString(openBracket.from, openBracket.to) === "[" &&
+              doc.sliceString(closeBracket.from, closeBracket.to) === "]" &&
+              doc.sliceString(openParen.from, openParen.to) === "(" &&
+              doc.sliceString(closeParen.from, closeParen.to) === ")";
+            if (isInlineLink) {
+              linkRanges.push({ from: node.from, to: node.to });
+              decos.push(linkMark.range(openBracket.to, closeBracket.from));
+              if (
+                hideSyntax &&
+                (alwaysHide || !selectionTouchesRange(state, node.from, node.to))
+              ) {
+                decos.push(hiddenMark.range(openBracket.from, openBracket.to));
+                decos.push(hiddenMark.range(closeBracket.from, closeParen.to));
+              }
+            }
+          }
+          return;
+        }
+
+        if (name === "Autolink") {
+          linkRanges.push({ from: node.from, to: node.to });
+          if (node.to > node.from) {
+            decos.push(linkMark.range(node.from, node.to));
+          }
+          return false;
+        }
+
+        if (name === "URL") {
+          linkRanges.push({ from: node.from, to: node.to });
+          if (node.to > node.from) {
+            decos.push(linkMark.range(node.from, node.to));
+          }
+          return;
+        }
+
+        if (name === "LinkReference") {
+          linkRanges.push({ from: node.from, to: node.to });
+          return;
+        }
+
+        if (name === "LinkTitle") {
+          if (node.to > node.from) {
+            decos.push(linkTitleMark.range(node.from, node.to));
+          }
+          return;
+        }
+
         if (!hideSyntax) {
           return;
         }
@@ -504,28 +567,6 @@ export function buildMarkdownDecorationsFromState(
             (alwaysHide || !selectionTouchesRange(state, checkFrom, checkTo))
           ) {
             decos.push(hiddenMark.range(node.from, node.to));
-          }
-          return;
-        }
-
-        // Inline Markdown links `[label](url "title")`: use LinkMark AST nodes
-        if (name === "Link") {
-          if (alwaysHide || !selectionTouchesRange(state, node.from, node.to)) {
-            const marks = node.node.getChildren("LinkMark");
-            if (marks.length === 4) {
-              const openBracket = marks[0];
-              const closeBracket = marks[1];
-              const closeParen = marks[3];
-              if (
-                openBracket.to < closeBracket.from &&
-                doc.sliceString(openBracket.from, openBracket.to) === "[" &&
-                doc.sliceString(closeBracket.from, closeBracket.to) === "]" &&
-                doc.sliceString(closeParen.from, closeParen.to) === ")"
-              ) {
-                decos.push(hiddenMark.range(openBracket.from, openBracket.to));
-                decos.push(hiddenMark.range(closeBracket.from, closeParen.to));
-              }
-            }
           }
           return;
         }
@@ -586,6 +627,8 @@ export function buildMarkdownDecorationsFromState(
       const line = doc.line(lineNo);
       const isInsideCode = (a: number, b: number) =>
         codeRanges.some((r) => a >= r.from && b <= r.to);
+      const overlapsExistingLink = (a: number, b: number) =>
+        linkRanges.some((r) => a < r.to && b > r.from);
 
       HIGHLIGHT_PATTERN.lastIndex = 0;
       let match: RegExpExecArray | null;
@@ -645,6 +688,23 @@ export function buildMarkdownDecorationsFromState(
             decos.push(hiddenMark.range(innerTo, matchTo));
           }
         }
+      }
+
+      BARE_URL_RE.lastIndex = 0;
+      while ((match = BARE_URL_RE.exec(line.text)) !== null) {
+        const clean = trimBareUrlMatch(match[0]);
+        if (!clean) {
+          continue;
+        }
+        const matchFrom = line.from + match.index;
+        const matchTo = matchFrom + clean.length;
+        if (
+          isInsideCode(matchFrom, matchTo) ||
+          overlapsExistingLink(matchFrom, matchTo)
+        ) {
+          continue;
+        }
+        decos.push(linkMark.range(matchFrom, matchTo));
       }
     }
   }

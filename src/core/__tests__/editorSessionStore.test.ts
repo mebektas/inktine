@@ -552,4 +552,35 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
     // Body `> ` marker is hidden too
     expect(replacedRanges).toContainEqual([bodyLineOffset, bodyLineOffset + 2]);
   });
+
+  it("styles only genuine inline links and leaves bare [text] unstyled", () => {
+    const doc = "Plain [note] and real [docs](https://example.com)";
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: 0 },
+      extensions,
+    });
+    ensureSyntaxTree(state, doc.length, 500);
+
+    const decos = buildMarkdownDecorationsFromState(
+      state,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+
+    const linkRanges: [number, number][] = [];
+    decos.between(0, doc.length, (from, to, value) => {
+      if ((value.spec as { class?: string }).class === "cm-lp-link") {
+        linkRanges.push([from, to]);
+      }
+    });
+
+    const labelStart = doc.indexOf("docs");
+    const urlStart = doc.indexOf("https://example.com");
+    expect(linkRanges).toEqual([
+      [labelStart, labelStart + 4],
+      [urlStart, urlStart + "https://example.com".length],
+    ]);
+  });
 });

@@ -1,12 +1,13 @@
 import {
   EditorSelection,
+  Prec,
   type EditorState,
   type Extension,
   type Transaction,
 } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, keymap } from "@codemirror/view";
 
-export interface TypingHelperOptions {
+interface TypingHelperOptions {
   autoPairBrackets: boolean;
   wrapSelection: boolean;
 }
@@ -89,6 +90,16 @@ export function buildTypingHelperTransaction(
     return null;
   }
 
+  // Do not auto-pair a 3rd consecutive backtick so typing fenced code blocks
+  // (` ``` `) never leaves a stray trailing 4th backtick.
+  if (
+    text === "`" &&
+    from >= 2 &&
+    state.sliceDoc(from - 2, from) === "``"
+  ) {
+    return null;
+  }
+
   // Do not auto-pair apostrophes or quotes right after a word character (e.g. `don't`)
   if ((text === "'" || text === '"') && WORD_CHAR_RE.test(prevChar)) {
     return null;
@@ -106,24 +117,82 @@ export function buildTypingHelperTransaction(
   });
 }
 
+/**
+ * Pure handler for Backspace when the cursor sits directly inside an empty
+ * auto-paired delimiter (`(|)`, `[|]`, `{|}`, `"|"`, `'|'`, `` `|` ``).
+ * Deletes both characters in a single step.
+ */
+export function buildAutoPairBackspaceTransaction(
+  state: EditorState,
+  options: TypingHelperOptions,
+): Transaction | null {
+  if (state.readOnly || !options.autoPairBrackets) {
+    return null;
+  }
+  if (state.selection.ranges.length !== 1) {
+    return null;
+  }
+  const main = state.selection.main;
+  if (!main.empty || main.from <= 0 || main.from >= state.doc.length) {
+    return null;
+  }
+
+  const prevChar = state.sliceDoc(main.from - 1, main.from);
+  const nextChar = state.sliceDoc(main.from, main.from + 1);
+  if (AUTO_PAIR_MAP[prevChar] !== nextChar) {
+    return null;
+  }
+
+  return state.update({
+    changes: { from: main.from - 1, to: main.from + 1, insert: "" },
+    selection: EditorSelection.cursor(main.from - 1),
+    scrollIntoView: true,
+    userEvent: "delete.backward",
+  });
+}
+
 export function createTypingHelpersExtension(
   options: TypingHelperOptions,
 ): Extension {
   if (!options.autoPairBrackets && !options.wrapSelection) {
     return [];
   }
-  return EditorView.inputHandler.of((view, from, to, text) => {
-    const tr = buildTypingHelperTransaction(
-      view.state,
-      from,
-      to,
-      text,
-      options,
+  const extensions: Extension[] = [
+    EditorView.inputHandler.of((view, from, to, text) => {
+      const tr = buildTypingHelperTransaction(
+        view.state,
+        from,
+        to,
+        text,
+        options,
+      );
+      if (!tr) {
+        return false;
+      }
+      view.dispatch(tr);
+      return true;
+    }),
+  ];
+
+  if (options.autoPairBrackets) {
+    extensions.push(
+      Prec.high(
+        keymap.of([
+          {
+            key: "Backspace",
+            run: (view) => {
+              const tr = buildAutoPairBackspaceTransaction(view.state, options);
+              if (!tr) {
+                return false;
+              }
+              view.dispatch(tr);
+              return true;
+            },
+          },
+        ]),
+      ),
     );
-    if (!tr) {
-      return false;
-    }
-    view.dispatch(tr);
-    return true;
-  });
+  }
+
+  return extensions;
 }

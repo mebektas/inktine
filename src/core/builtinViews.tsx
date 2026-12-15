@@ -13,6 +13,7 @@ import { RightPanel } from "../components/RightPanel";
 import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
+import type { ResolvedLinkTarget } from "../editor/linkNavigation";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import type { EditorSettings, RecentVaultInfo, VaultInfo } from "../types/vault";
 import type { CommandRegistry } from "./commandRegistry";
@@ -39,6 +40,7 @@ export interface MainViewHost {
     relativePath: string,
     newFileName: string,
   ) => Promise<string | null>;
+  onOpenLink: (target: ResolvedLinkTarget) => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -54,6 +56,7 @@ function MarkdownEditorView({
   relativePath,
   onChangeContent,
   onRenameNote,
+  onOpenLink,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
@@ -69,6 +72,7 @@ function MarkdownEditorView({
     relativePath: string,
     newFileName: string,
   ) => Promise<string | null>;
+  onOpenLink: (target: ResolvedLinkTarget) => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -92,6 +96,7 @@ function MarkdownEditorView({
       undoManager={undoManager}
       onChangeContent={onChangeContent}
       onRenameNote={onRenameNote}
+      onOpenLink={onOpenLink}
       onReloadFromDisk={onReloadFromDisk}
       onKeepMine={onKeepMine}
       onCloseExternallyDeleted={onCloseExternallyDeleted}
@@ -139,6 +144,7 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         relativePath={view.resourceId}
         onChangeContent={host.onChangeContent}
         onRenameNote={host.onRenameNote}
+        onOpenLink={host.onOpenLink}
         onReloadFromDisk={host.onReloadFromDisk}
         onKeepMine={host.onKeepMine}
         onCloseExternallyDeleted={host.onCloseExternallyDeleted}

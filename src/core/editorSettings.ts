@@ -4,7 +4,7 @@ export const DEFAULT_EDITOR_LINE_HEIGHT = 1.7;
 export const MIN_EDITOR_LINE_HEIGHT = 1.2;
 export const MAX_EDITOR_LINE_HEIGHT = 2.2;
 
-export const DEFAULT_EDITOR_TAB_SIZE = 2;
+const DEFAULT_EDITOR_TAB_SIZE = 2;
 export const MIN_EDITOR_TAB_SIZE = 2;
 export const MAX_EDITOR_TAB_SIZE = 8;
 

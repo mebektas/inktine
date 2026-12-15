@@ -112,6 +112,10 @@ export const vaultFs = {
     return invoke<void>("reveal_in_file_manager", { relPath });
   },
 
+  openExternalUrl(url: string): Promise<void> {
+    return invoke<void>("open_external_url", { url });
+  },
+
   readVaultSettings(): Promise<VaultSettings> {
     return invoke<VaultSettings>("read_vault_settings");
   },

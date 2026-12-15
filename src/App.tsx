@@ -2754,6 +2754,15 @@ export default function App() {
       core.documentStore.updateContent(relativePath, nextContent);
     },
     onRenameNote: handleRenameEntry,
+    onOpenLink: (target) => {
+      if (target.kind === "external") {
+        void vaultFs.openExternalUrl(target.url).catch((err) => {
+          setSidebarError(formatError(err));
+        });
+      } else {
+        void handleOpenFile(target.relativePath);
+      }
+    },
     onReloadFromDisk: (relativePath) => {
       void core.documentStore.resolveConflictReload(relativePath);
     },

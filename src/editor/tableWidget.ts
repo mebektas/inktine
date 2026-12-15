@@ -134,7 +134,9 @@ function appendInlineMarkdown(parent: HTMLElement, text: string): void {
       linkSpan.className = "cm-lp-table-link";
       linkSpan.textContent = match[2];
       if (match[3]) {
-        linkSpan.title = match[3];
+        const href = match[3].trim();
+        linkSpan.title = href;
+        linkSpan.dataset.linkHref = href;
       }
       parent.appendChild(linkSpan);
     } else {
@@ -206,8 +208,16 @@ class MarkdownTableWidget extends WidgetType {
     if (this.interactive) {
       wrapper.classList.add("is-editable");
       wrapper.addEventListener("mousedown", (e) => {
-        e.preventDefault();
         const target = e.target instanceof HTMLElement ? e.target : null;
+        if (
+          e.button === 0 &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          target?.closest("[data-link-href]")
+        ) {
+          return;
+        }
+        e.preventDefault();
         const tr = target?.closest<HTMLTableRowElement>("tr");
         const offsetRaw = Number.parseInt(
           tr?.dataset.tableLineOffset ?? "0",

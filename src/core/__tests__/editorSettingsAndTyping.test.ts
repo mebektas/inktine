@@ -1,6 +1,9 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { buildTypingHelperTransaction } from "../../editor/typingHelpers";
+import {
+  buildAutoPairBackspaceTransaction,
+  buildTypingHelperTransaction,
+} from "../../editor/typingHelpers";
 import {
   DEFAULT_EDITOR_LINE_HEIGHT,
   DEFAULT_EDITOR_SETTINGS,
@@ -127,6 +130,72 @@ describe("CodeMirror typing helpers (auto-pair brackets & selection wrapping)", 
     });
     expect(
       buildTypingHelperTransaction(wordState, 3, 3, "'", {
+        autoPairBrackets: true,
+        wrapSelection: true,
+      }),
+    ).toBeNull();
+    // Typing three backticks in a row (` ``` `) must not leave a stray 4th backtick
+    const emptyDoc = EditorState.create({
+      doc: "",
+      selection: EditorSelection.cursor(0),
+    });
+    const firstTick = buildTypingHelperTransaction(emptyDoc, 0, 0, "`", {
+      autoPairBrackets: true,
+      wrapSelection: true,
+    });
+    expect(firstTick?.state.doc.toString()).toBe("``");
+    expect(firstTick?.state.selection.main.from).toBe(1);
+
+    const secondTick = buildTypingHelperTransaction(firstTick!.state, 1, 1, "`", {
+      autoPairBrackets: true,
+      wrapSelection: true,
+    });
+    expect(secondTick?.state.doc.toString()).toBe("``");
+    expect(secondTick?.state.selection.main.from).toBe(2);
+
+    const thirdTick = buildTypingHelperTransaction(secondTick!.state, 2, 2, "`", {
+      autoPairBrackets: true,
+      wrapSelection: true,
+    });
+    expect(thirdTick).toBeNull();
+  });
+
+  it("deletes both delimiters on Backspace inside empty auto-pairs", () => {
+    const parenState = EditorState.create({
+      doc: "a()b",
+      selection: EditorSelection.cursor(2),
+    });
+    const parenTr = buildAutoPairBackspaceTransaction(parenState, {
+      autoPairBrackets: true,
+      wrapSelection: true,
+    });
+    expect(parenTr?.state.doc.toString()).toBe("ab");
+    expect(parenTr?.state.selection.main.from).toBe(1);
+
+    const quoteState = EditorState.create({
+      doc: '""',
+      selection: EditorSelection.cursor(1),
+    });
+    const quoteTr = buildAutoPairBackspaceTransaction(quoteState, {
+      autoPairBrackets: true,
+      wrapSelection: true,
+    });
+    expect(quoteTr?.state.doc.toString()).toBe("");
+    expect(quoteTr?.state.selection.main.from).toBe(0);
+
+    // Does nothing when autoPairBrackets is disabled or characters do not match
+    expect(
+      buildAutoPairBackspaceTransaction(parenState, {
+        autoPairBrackets: false,
+        wrapSelection: true,
+      }),
+    ).toBeNull();
+    const mismatchState = EditorState.create({
+      doc: "(x)",
+      selection: EditorSelection.cursor(2),
+    });
+    expect(
+      buildAutoPairBackspaceTransaction(mismatchState, {
         autoPairBrackets: true,
         wrapSelection: true,
       }),

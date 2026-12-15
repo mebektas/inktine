@@ -80,6 +80,15 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     borderRadius: "4px",
     padding: "1px 4px",
   },
+  /* Genuine inline Markdown links ([label](url)), autolinks, and bare URLs */
+  ".cm-lp-link, .cm-lp-link *": {
+    color: "var(--accent)",
+    textDecoration: "underline",
+    cursor: "pointer",
+  },
+  ".cm-lp-link-title, .cm-lp-link-title span": {
+    color: "var(--text-secondary)",
+  },
   /* Blockquote */
   ".cm-lp-quote-line": {
     borderLeft: "3px solid var(--editor-quote-border)",
@@ -253,6 +262,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
   ".cm-lp-table-link": {
     color: "var(--accent)",
     textDecoration: "underline",
+    cursor: "pointer",
   },
   ".cm-lp-table-source-line": {
     fontFamily: "var(--font-mono)",
@@ -307,7 +317,7 @@ const vaultnHighlightStyle = HighlightStyle.define([
     color: "var(--text-secondary)",
   },
   {
-    tag: [tags.link, tags.url],
+    tag: tags.url,
     color: "var(--accent)",
     textDecoration: "underline",
   },

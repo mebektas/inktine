@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1434,6 +1434,15 @@ fn resolve_reveal_target(vault_root: &Path, rel_path: &str) -> Result<PathBuf, S
     resolve_existing_path(vault_root, rel_path)
 }
 
+fn spawn_detached(cmd: &mut Command, label: &str) -> Result<(), String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open {label}: {e}"))
+}
+
 fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(target)
         .map_err(|e| format!("Failed to inspect path for reveal: {e}"))?;
@@ -1447,9 +1456,8 @@ fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
         if meta.is_file() {
             cmd.arg("-R");
         }
-        cmd.arg(target)
-            .spawn()
-            .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        cmd.arg(target);
+        spawn_detached(&mut cmd, "Finder")?;
     }
 
     #[cfg(target_os = "windows")]
@@ -1460,8 +1468,7 @@ fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
         } else {
             cmd.arg(target);
         }
-        cmd.spawn()
-            .map_err(|e| format!("Failed to open File Explorer: {e}"))?;
+        spawn_detached(&mut cmd, "File Explorer")?;
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1473,13 +1480,81 @@ fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
                 .parent()
                 .ok_or_else(|| String::from("Target has no parent directory"))?
         };
-        Command::new("xdg-open")
-            .arg(open_dir)
-            .spawn()
-            .map_err(|e| format!("Failed to open file manager: {e}"))?;
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(open_dir);
+        spawn_detached(&mut cmd, "file manager")?;
     }
 
     Ok(())
+}
+
+const MAX_EXTERNAL_URL_LEN: usize = 4096;
+
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("URL cannot be empty"));
+    }
+    if trimmed.len() > MAX_EXTERNAL_URL_LEN {
+        return Err(String::from("URL is too long"));
+    }
+    if trimmed.starts_with('-')
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(String::from("URL contains invalid characters"));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = if let Some(rest) = lower.strip_prefix("https://") {
+        !rest.is_empty() && !rest.starts_with('/')
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        !rest.is_empty() && !rest.starts_with('/')
+    } else if let Some(rest) = lower.strip_prefix("mailto:") {
+        !rest.is_empty()
+    } else {
+        false
+    };
+
+    if !allowed {
+        return Err(String::from(
+            "Only http://, https://, and mailto: links can be opened",
+        ));
+    }
+
+    Ok(trimmed.to_owned())
+}
+
+fn open_url_in_os(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        cmd.arg(url);
+        spawn_detached(&mut cmd, "URL")?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url]);
+        spawn_detached(&mut cmd, "URL")?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(url);
+        spawn_detached(&mut cmd, "URL")?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let clean = validate_external_url(&url)?;
+    open_url_in_os(&clean)
 }
 
 #[tauri::command]
@@ -2164,5 +2239,31 @@ mod tests {
         .is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_external_url_allows_safe_schemes_and_rejects_unsafe_ones() {
+        assert_eq!(
+            validate_external_url("  https://example.com/docs?a=1#top ").unwrap(),
+            "https://example.com/docs?a=1#top"
+        );
+        assert_eq!(
+            validate_external_url("http://localhost:8080").unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            validate_external_url("MAILTO:team@example.com").unwrap(),
+            "MAILTO:team@example.com"
+        );
+
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https:///etc/passwd").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("data:text/html,hi").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+        assert!(validate_external_url("--help").is_err());
     }
 }

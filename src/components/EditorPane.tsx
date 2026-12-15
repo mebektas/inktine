@@ -28,6 +28,11 @@ import {
   type ParagraphState,
 } from "../editor/formatting";
 import {
+  classifyLinkTarget,
+  extractLinkSpanAtPos,
+  type ResolvedLinkTarget,
+} from "../editor/linkNavigation";
+import {
   createMarkdownModeExtension,
   type EditorMode,
 } from "../editor/livePreview";
@@ -87,6 +92,7 @@ interface EditorPaneProps {
     relativePath: string,
     newFileName: string,
   ) => Promise<string | null>;
+  onOpenLink: (target: ResolvedLinkTarget) => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -98,6 +104,40 @@ interface EditorContextMenuState {
   from: number;
   to: number;
   paragraph: ParagraphState;
+}
+
+function eventTargetToElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) {
+    return target;
+  }
+  if (target instanceof Node) {
+    return target.parentElement;
+  }
+  return null;
+}
+
+function resolveEditorLinkAtPointer(
+  event: MouseEvent,
+  view: EditorView,
+  relativePath: string,
+): { target: ResolvedLinkTarget; pos: number; from: number; to: number } | null {
+  const targetEl = eventTargetToElement(event.target);
+  if (!targetEl?.closest(".cm-lp-link")) {
+    return null;
+  }
+  const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+  if (pos === null) {
+    return null;
+  }
+  const span = extractLinkSpanAtPos(view.state, pos);
+  if (!span) {
+    return null;
+  }
+  const target = classifyLinkTarget(span.target, relativePath);
+  if (!target) {
+    return null;
+  }
+  return { target, pos, from: span.from, to: span.to };
 }
 
 async function copyTextWithFallback(text: string): Promise<void> {
@@ -126,6 +166,7 @@ export function EditorPane({
   undoManager,
   onChangeContent,
   onRenameNote,
+  onOpenLink,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
@@ -148,6 +189,8 @@ export function EditorPane({
 
   const onChangeContentRef = useRef(onChangeContent);
   onChangeContentRef.current = onChangeContent;
+  const onOpenLinkRef = useRef(onOpenLink);
+  onOpenLinkRef.current = onOpenLink;
   const docContentRef = useRef(doc.content);
   docContentRef.current = doc.content;
   const loadFailedRef = useRef(doc.loadFailed);
@@ -165,6 +208,11 @@ export function EditorPane({
   );
   const [titleError, setTitleError] = useState<string | null>(null);
   const [menuState, setMenuState] = useState<EditorContextMenuState | null>(null);
+  const pendingLinkClickRef = useRef<{
+    target: ResolvedLinkTarget;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const setEditorMode = useCallback(
     (nextMode: EditorMode) => {
@@ -282,6 +330,78 @@ export function EditorPane({
       }
     });
 
+    const linkDomHandlers = EditorView.domEventHandlers({
+      mousedown: (event, view) => {
+        pendingLinkClickRef.current = null;
+        if (event.button !== 0 || editorModeRef.current === "reading") {
+          return false;
+        }
+        const hit = resolveEditorLinkAtPointer(event, view, relativePath);
+        if (!hit) {
+          return false;
+        }
+
+        // Ctrl/Cmd+Click enters link editing right at the clicked position.
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          view.dispatch({
+            selection: { anchor: hit.pos },
+            scrollIntoView: true,
+          });
+          view.focus();
+          return true;
+        }
+
+        // If cursor is already inside this link, allow normal clicking to edit it.
+        const sel = view.state.selection.main;
+        if (view.hasFocus && sel.from <= hit.to && sel.to >= hit.from) {
+          return false;
+        }
+
+        // Plain click on a collapsed/unfocused link opens it without expanding syntax.
+        event.preventDefault();
+        pendingLinkClickRef.current = {
+          target: hit.target,
+          x: event.clientX,
+          y: event.clientY,
+        };
+        return true;
+      },
+      click: (event, view) => {
+        if (event.button !== 0) {
+          return false;
+        }
+        if (editorModeRef.current === "reading") {
+          const domSelection = window.getSelection();
+          if (domSelection && !domSelection.isCollapsed) {
+            return false;
+          }
+          const hit = resolveEditorLinkAtPointer(event, view, relativePath);
+          if (!hit) {
+            return false;
+          }
+          event.preventDefault();
+          onOpenLinkRef.current(hit.target);
+          return true;
+        }
+
+        const pending = pendingLinkClickRef.current;
+        pendingLinkClickRef.current = null;
+        if (!pending || event.ctrlKey || event.metaKey) {
+          return false;
+        }
+        if (
+          Math.abs(event.clientX - pending.x) > 5 ||
+          Math.abs(event.clientY - pending.y) > 5
+        ) {
+          return false;
+        }
+        event.preventDefault();
+        onOpenLinkRef.current(pending.target);
+        return true;
+      },
+    });
+
     const initialSettings = editorSettingsRef.current;
     const bundle = createMarkdownExtensionBundle({
       readOnly: initialLoadFailed,
@@ -289,6 +409,7 @@ export function EditorPane({
       editorSettings: initialSettings,
       extraExtensions: [
         updateListener,
+        linkDomHandlers,
         EditorView.contentAttributes.of({
           "aria-label": `Editor for ${relativePath}`,
           spellcheck: "false",
@@ -323,6 +444,7 @@ export function EditorPane({
     const unregisterView = editorSessionStore.registerView(relativePath, view);
 
     return () => {
+      pendingLinkClickRef.current = null;
       unregisterView();
       editorSessionStore.saveViewState(relativePath, view, view.state, false);
       view.destroy();
@@ -1061,6 +1183,29 @@ export function EditorPane({
       <div
         ref={hostRef}
         className={`editor-cm-host${editorSettings.showInlineTitle ? "" : " is-no-inline-title"}`}
+        onClick={(e) => {
+          if (e.button !== 0 || e.ctrlKey || e.metaKey) {
+            return;
+          }
+          const targetEl = eventTargetToElement(e.target);
+          const tableLink = targetEl?.closest<HTMLElement>("[data-link-href]");
+          const rawHref = tableLink?.dataset.linkHref;
+          if (!rawHref) {
+            return;
+          }
+          if (editorMode === "reading") {
+            const domSelection = window.getSelection();
+            if (domSelection && !domSelection.isCollapsed) {
+              return;
+            }
+          }
+          const resolved = classifyLinkTarget(rawHref, doc.relativePath);
+          if (!resolved) {
+            return;
+          }
+          e.preventDefault();
+          onOpenLink(resolved);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
