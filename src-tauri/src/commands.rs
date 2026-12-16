@@ -1434,6 +1434,85 @@ fn resolve_reveal_target(vault_root: &Path, rel_path: &str) -> Result<PathBuf, S
     resolve_existing_path(vault_root, rel_path)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn percent_encode_unix_path_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 7);
+    out.push_str("file://");
+    for &b in bytes {
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn path_to_file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    percent_encode_unix_path_bytes(path.as_os_str().as_bytes())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn escape_gvariant_single_quoted(input: &str) -> String {
+    input.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_reveal_via_dbus(target: &Path) -> bool {
+    let uri = path_to_file_uri(target);
+    let gvariant_arg = format!("['{}']", escape_gvariant_single_quoted(&uri));
+    let gdbus_ok = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+            &gvariant_arg,
+            "",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if gdbus_ok {
+        return true;
+    }
+
+    if !uri.contains(',') {
+        let dbus_send_ok = Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=1500",
+                "--dest=org.freedesktop.FileManager1",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if dbus_send_ok {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn spawn_detached(cmd: &mut Command, label: &str) -> Result<(), String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1473,6 +1552,9 @@ fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        if try_reveal_via_dbus(target) {
+            return Ok(());
+        }
         let open_dir = if meta.is_dir() {
             target
         } else {
@@ -1558,10 +1640,25 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn reveal_in_file_manager(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
+pub async fn reveal_in_file_manager(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<(), String> {
     let vault_root = require_vault_root(&state)?;
     let target = resolve_reveal_target(&vault_root, &rel_path)?;
-    open_path_in_file_manager(&target)
+    tauri::async_runtime::spawn_blocking(move || open_path_in_file_manager(&target))
+        .await
+        .map_err(|e| format!("Reveal task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_entry_absolute_path(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    let target = resolve_existing_path(&vault_root, &rel_path)?;
+    Ok(target.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -2265,5 +2362,13 @@ mod tests {
         assert!(validate_external_url("https://example.com/a b").is_err());
         assert!(validate_external_url("https://example.com/\nfoo").is_err());
         assert!(validate_external_url("--help").is_err());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn unix_file_uri_percent_encodes_spaces_quotes_and_utf8() {
+        let uri = percent_encode_unix_path_bytes("/tmp/my vault/not ö'1.md".as_bytes());
+        assert_eq!(uri, "file:///tmp/my%20vault/not%20%C3%B6%271.md");
+        assert_eq!(escape_gvariant_single_quoted("a'b\\c"), "a\\'b\\\\c");
     }
 }

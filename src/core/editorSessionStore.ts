@@ -6,7 +6,7 @@ import {
   type Extension,
   type StateCommand,
 } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 import type { EditorMode } from "../editor/livePreview";
 import { externalSyncAnnotation } from "../editor/markdownExtensions";
 import { isSameOrDescendantPath, remapRenamedPath } from "../lib/relativePath";
@@ -199,44 +199,87 @@ export class EditorSessionStore {
     return null;
   }
 
+  private getPrimaryView(relativePath: string): EditorView | null {
+    const views = this.viewsByPath.get(relativePath);
+    if (!views || views.size === 0) {
+      return null;
+    }
+    let fallback: EditorView | null = null;
+    for (const candidate of views) {
+      if (candidate.hasFocus) {
+        return candidate;
+      }
+      if (!fallback) {
+        fallback = candidate;
+      }
+    }
+    return fallback;
+  }
+
+  /**
+   * Scrolls the mounted editor for `relativePath` to `offset` and moves the
+   * caret there (used by the Inspector Outline heading jump).
+   */
+  revealOffset(relativePath: string, offset: number): boolean {
+    const view = this.getPrimaryView(relativePath);
+    if (!view) {
+      return false;
+    }
+    const clamped = Math.max(0, Math.min(offset, view.state.doc.length));
+    view.dispatch({
+      selection: { anchor: clamped },
+      effects: EditorView.scrollIntoView(clamped, { y: "start", yMargin: 24 }),
+    });
+    view.focus();
+    return true;
+  }
+
+  /**
+   * Applies a programmatic content replacement through the mounted CodeMirror
+   * view so native undo history and `UnifiedUndoManager` stay synchronized.
+   * Returns `false` if no editable view is mounted (caller may fall back).
+   */
+  applyEdit(relativePath: string, nextContent: string): boolean {
+    const view = this.getPrimaryView(relativePath);
+    if (!view || view.state.readOnly) {
+      return false;
+    }
+    if (view.state.doc.toString() === nextContent) {
+      return true;
+    }
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: nextContent },
+      userEvent: "input.inspector",
+    });
+    return true;
+  }
+
   private runHistoryCommand(
     relativePath: string,
     command: StateCommand,
     onContentSync: (relativePath: string, nextContent: string) => void,
   ): boolean {
-    const views = this.viewsByPath.get(relativePath);
-    if (views && views.size > 0) {
-      let primaryView: EditorView | null = null;
-      for (const candidate of views) {
-        if (candidate.hasFocus) {
-          primaryView = candidate;
-          break;
+    const primaryView = this.getPrimaryView(relativePath);
+    if (primaryView) {
+      let applied = false;
+      this.replayingPaths.add(relativePath);
+      try {
+        const ran = command({
+          state: primaryView.state,
+          dispatch: (tr) => {
+            applied = true;
+            primaryView.dispatch(tr);
+          },
+        });
+        if (ran && applied) {
+          const nextState = primaryView.state;
+          this.statesByPath.set(relativePath, nextState);
+          onContentSync(relativePath, nextState.doc.toString());
+          return true;
         }
-        if (!primaryView) {
-          primaryView = candidate;
-        }
-      }
-      if (primaryView) {
-        let applied = false;
-        this.replayingPaths.add(relativePath);
-        try {
-          const ran = command({
-            state: primaryView.state,
-            dispatch: (tr) => {
-              applied = true;
-              primaryView.dispatch(tr);
-            },
-          });
-          if (ran && applied) {
-            const nextState = primaryView.state;
-            this.statesByPath.set(relativePath, nextState);
-            onContentSync(relativePath, nextState.doc.toString());
-            return true;
-          }
-          return false;
-        } finally {
-          this.replayingPaths.delete(relativePath);
-        }
+        return false;
+      } finally {
+        this.replayingPaths.delete(relativePath);
       }
     }
 

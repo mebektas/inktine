@@ -3,11 +3,15 @@ import { insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
+import { buildFrontmatterDecorations } from "../../editor/frontmatterWidget";
 import {
   buildMarkdownDecorationsFromState,
   parseCalloutHeader,
 } from "../../editor/livePreview";
-import { createMarkdownExtensionBundle } from "../../editor/markdownExtensions";
+import {
+  createMarkdownExtensionBundle,
+  handleBlockquoteEnter,
+} from "../../editor/markdownExtensions";
 import {
   buildTableDecorations,
   parseMarkdownTable,
@@ -582,5 +586,121 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
       [labelStart, labelStart + 4],
       [urlStart, urlStart + "https://example.com".length],
     ]);
+  });
+
+  it("exits callouts cleanly on Enter and prevents lazy-continuation bleed after Backspace", () => {
+    const lazyDoc = "> [!DANGER] Dikkat\n> Kirmizi kutu.\nNormal metin";
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+    const lazyState = EditorState.create({
+      doc: lazyDoc,
+      selection: { anchor: lazyDoc.length },
+      extensions,
+    });
+    ensureSyntaxTree(lazyState, lazyDoc.length, 500);
+
+    // Non-`>` line below a callout must NOT be styled as part of the callout card
+    const decos = buildMarkdownDecorationsFromState(
+      lazyState,
+      [{ from: 0, to: lazyDoc.length }],
+      "live",
+    );
+    const lineClasses = new Map<number, string>();
+    decos.between(0, lazyDoc.length, (from, to, value) => {
+      if (from === to) {
+        const cls = (value.spec as { class?: string }).class;
+        if (cls) {
+          lineClasses.set(from, cls);
+        }
+      }
+    });
+    const bodyOffset = lazyDoc.indexOf("> Kirmizi");
+    const normalOffset = lazyDoc.indexOf("Normal metin");
+    expect(lineClasses.get(bodyOffset)).toContain("cm-lp-callout-last");
+    expect(lineClasses.get(normalOffset)).toBeUndefined();
+
+    // Pressing Enter after `Normal metin` inserts a plain newline, not `> `
+    let afterLazyEnter: EditorState | null = null;
+    const ranLazy = handleBlockquoteEnter({
+      state: lazyState,
+      dispatch: (tr) => {
+        afterLazyEnter = tr.state;
+      },
+    });
+    expect(ranLazy).toBe(true);
+    expect(afterLazyEnter!.doc.toString()).toBe(`${lazyDoc}\n`);
+
+    // Pressing Enter on an empty `> ` line exits the callout with a blank line
+    const emptyQuoteDoc = "> [!DANGER] Dikkat\n> Kirmizi kutu.\n> ";
+    const emptyQuoteState = EditorState.create({
+      doc: emptyQuoteDoc,
+      selection: { anchor: emptyQuoteDoc.length },
+      extensions,
+    });
+    ensureSyntaxTree(emptyQuoteState, emptyQuoteDoc.length, 500);
+    let afterExitEnter: EditorState | null = null;
+    const ranExit = handleBlockquoteEnter({
+      state: emptyQuoteState,
+      dispatch: (tr) => {
+        afterExitEnter = tr.state;
+      },
+    });
+    expect(ranExit).toBe(true);
+    expect(afterExitEnter!.doc.toString()).toBe(
+      "> [!DANGER] Dikkat\n> Kirmizi kutu.\n\n",
+    );
+  });
+
+  it("collapses YAML frontmatter into a summary bar and renders superscript footnotes", () => {
+    const doc = "---\ntest: false\n---\n\nKelime[^1] metin.\n\n[^1]: Dipnot aciklamasi.";
+    const { extensions } = createMarkdownExtensionBundle({ mode: "live" });
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: doc.length },
+      extensions,
+    });
+    ensureSyntaxTree(state, doc.length, 500);
+
+    // Frontmatter collapses to a single block widget when cursor is outside
+    const fmDecos = buildFrontmatterDecorations(state, "live");
+    const fmRanges: [number, number][] = [];
+    fmDecos.between(0, doc.length, (from, to) => {
+      fmRanges.push([from, to]);
+    });
+    expect(fmRanges).toEqual([[0, 19]]);
+
+    // Moving cursor inside frontmatter expands it for editing
+    const insideFm = state.update({ selection: { anchor: 6 } }).state;
+    const expandedDecos = buildFrontmatterDecorations(insideFm, "live");
+    const expandedRanges: [number, number][] = [];
+    expandedDecos.between(0, doc.length, (from, to) => {
+      expandedRanges.push([from, to]);
+    });
+    expect(expandedRanges).toEqual([]);
+
+    // Inline `[^1]` renders `1` as superscript and hides `[^` + `]`
+    const decos = buildMarkdownDecorationsFromState(
+      state,
+      [{ from: 0, to: doc.length }],
+      "live",
+    );
+    const markClasses: [number, number, string][] = [];
+    const hiddenRanges: [number, number][] = [];
+    decos.between(0, doc.length, (from, to, value) => {
+      const spec = value.spec as { class?: string; widget?: unknown };
+      if (from < to && spec.class) {
+        markClasses.push([from, to, spec.class]);
+      } else if (from < to && !spec.widget) {
+        hiddenRanges.push([from, to]);
+      }
+    });
+
+    const refStart = doc.indexOf("[^1]");
+    expect(hiddenRanges).toContainEqual([refStart, refStart + 2]);
+    expect(markClasses).toContainEqual([
+      refStart + 2,
+      refStart + 3,
+      "cm-lp-footnote-ref",
+    ]);
+    expect(hiddenRanges).toContainEqual([refStart + 3, refStart + 4]);
   });
 });

@@ -95,6 +95,7 @@ pub fn run() {
             commands::duplicate_note,
             commands::merge_notes,
             commands::reveal_in_file_manager,
+            commands::get_entry_absolute_path,
             commands::open_external_url,
             commands::read_vault_settings,
             commands::write_vault_settings,

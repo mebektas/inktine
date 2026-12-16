@@ -77,6 +77,9 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       Promise.resolve({ relativePath: sourceRelPath, deletedAtSec: 1700000000 }),
     ),
     revealInFileManager: vi.fn().mockResolvedValue(undefined),
+    getEntryAbsolutePath: vi.fn().mockImplementation((relPath: string) =>
+      Promise.resolve(`/vault/${relPath}`),
+    ),
     openExternalUrl: vi.fn().mockResolvedValue(undefined),
     readVaultSettings: vi.fn().mockResolvedValue({
       defaultNoteExtension: "md",

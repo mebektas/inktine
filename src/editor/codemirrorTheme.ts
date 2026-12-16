@@ -97,6 +97,94 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     paddingRight: "8px",
     color: "var(--text-secondary)",
   },
+  /* YAML frontmatter: sleek collapsed summary bar + lightweight raw edit lines */
+  ".cm-lp-fm-bar": {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "4px 2px 8px",
+    marginBottom: "6px",
+    borderBottom: "1px solid var(--border-subtle)",
+    fontSize: "var(--text-xs)",
+    color: "var(--text-muted)",
+    userSelect: "none",
+  },
+  ".cm-lp-fm-bar.is-editable": {
+    cursor: "pointer",
+  },
+  ".cm-lp-fm-bar.is-editable:hover .cm-lp-fm-label": {
+    color: "var(--text-primary)",
+  },
+  ".cm-lp-fm-label": {
+    fontWeight: "600",
+    color: "var(--text-secondary)",
+    flexShrink: "0",
+  },
+  ".cm-lp-fm-count": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "16px",
+    padding: "0 5px",
+    borderRadius: "3px",
+    backgroundColor: "var(--bg-hover)",
+    color: "var(--text-secondary)",
+    fontSize: "10px",
+    fontWeight: "600",
+    flexShrink: "0",
+  },
+  ".cm-lp-fm-keys": {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    minWidth: "0",
+    fontFamily: "var(--font-mono)",
+    fontSize: "11px",
+    color: "var(--text-muted)",
+  },
+  ".cm-lp-frontmatter-line": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.86em",
+    lineHeight: "1.55",
+    color: "var(--text-secondary)",
+    paddingLeft: "10px",
+    borderLeft: "2px solid var(--border-strong)",
+  },
+  // Neutralize accidental Lezer SetextHeading2 / link styles inside YAML lines
+  ".cm-lp-frontmatter-line *": {
+    fontSize: "inherit !important",
+    fontWeight: "400 !important",
+    lineHeight: "inherit !important",
+    color: "inherit",
+    textDecoration: "none !important",
+  },
+  ".cm-lp-frontmatter-fence": {
+    color: "var(--text-muted)",
+    opacity: "0.65",
+  },
+  ".cm-lp-frontmatter-key": {
+    color: "var(--accent) !important",
+    fontWeight: "500 !important",
+  },
+  /* Footnote superscripts (`[^1]` -> `¹`) and definitions (`[^1]:` -> `1:`) */
+  ".cm-lp-footnote-ref": {
+    verticalAlign: "super",
+    fontSize: "0.72em",
+    lineHeight: "0",
+    fontWeight: "600",
+    color: "var(--accent)",
+    padding: "0 1px",
+  },
+  ".cm-lp-footnote-raw": {
+    color: "var(--accent)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.88em",
+  },
+  ".cm-lp-footnote-def": {
+    color: "var(--accent)",
+    fontWeight: "600",
+    fontSize: "0.86em",
+  },
   /* Fenced code blocks */
   ".cm-lp-codeblock-line": {
     fontFamily: "var(--font-mono)",

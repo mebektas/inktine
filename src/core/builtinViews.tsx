@@ -9,13 +9,18 @@ import {
   SettingsIcon,
   VaultIcon,
 } from "../components/Icons";
-import { RightPanel } from "../components/RightPanel";
+import { RightPanel, type RightPanelProps } from "../components/RightPanel";
 import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
 import type { ResolvedLinkTarget } from "../editor/linkNavigation";
 import { baseNameFromRelativePath } from "../lib/relativePath";
-import type { EditorSettings, RecentVaultInfo, VaultInfo } from "../types/vault";
+import type {
+  EditorSettings,
+  RecentVaultInfo,
+  VaultInfo,
+} from "../types/vault";
+import type { SplitDirection } from "./layoutTree";
 import type { CommandRegistry } from "./commandRegistry";
 import type { DocumentStore } from "./documentStore";
 import type { EditorSessionStore } from "./editorSessionStore";
@@ -41,6 +46,15 @@ export interface MainViewHost {
     newFileName: string,
   ) => Promise<string | null>;
   onOpenLink: (target: ResolvedLinkTarget) => void;
+  isNoteBookmarked: (relativePath: string) => boolean;
+  onToggleBookmarkNote: (relativePath: string) => void;
+  onSplitNote: (relativePath: string, direction: SplitDirection) => void;
+  onDuplicateNote: (relativePath: string) => void;
+  onRevealNoteInExplorer: (relativePath: string) => void;
+  onRevealNoteInFileManager: (relativePath: string) => void;
+  onGetNoteFullPath: (relativePath: string) => Promise<string>;
+  onStartRenameNoteInExplorer: (relativePath: string) => void;
+  onTrashNote: (relativePath: string) => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -57,6 +71,15 @@ function MarkdownEditorView({
   onChangeContent,
   onRenameNote,
   onOpenLink,
+  isBookmarked,
+  onToggleBookmark,
+  onSplitNote,
+  onDuplicateNote,
+  onRevealInExplorer,
+  onRevealInFileManager,
+  onGetFullPath,
+  onStartRenameInExplorer,
+  onTrashNote,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
@@ -73,6 +96,15 @@ function MarkdownEditorView({
     newFileName: string,
   ) => Promise<string | null>;
   onOpenLink: (target: ResolvedLinkTarget) => void;
+  isBookmarked: boolean;
+  onToggleBookmark: (relativePath: string) => void;
+  onSplitNote: (relativePath: string, direction: SplitDirection) => void;
+  onDuplicateNote: (relativePath: string) => void;
+  onRevealInExplorer: (relativePath: string) => void;
+  onRevealInFileManager: (relativePath: string) => void;
+  onGetFullPath: (relativePath: string) => Promise<string>;
+  onStartRenameInExplorer: (relativePath: string) => void;
+  onTrashNote: (relativePath: string) => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -97,6 +129,15 @@ function MarkdownEditorView({
       onChangeContent={onChangeContent}
       onRenameNote={onRenameNote}
       onOpenLink={onOpenLink}
+      isBookmarked={isBookmarked}
+      onToggleBookmark={onToggleBookmark}
+      onSplitNote={onSplitNote}
+      onDuplicateNote={onDuplicateNote}
+      onRevealInExplorer={onRevealInExplorer}
+      onRevealInFileManager={onRevealInFileManager}
+      onGetFullPath={onGetFullPath}
+      onStartRenameInExplorer={onStartRenameInExplorer}
+      onTrashNote={onTrashNote}
       onReloadFromDisk={onReloadFromDisk}
       onKeepMine={onKeepMine}
       onCloseExternallyDeleted={onCloseExternallyDeleted}
@@ -107,6 +148,7 @@ function MarkdownEditorView({
 export interface SidebarViewHost {
   explorer: SidebarProps;
   bookmarks: BookmarksPanelProps;
+  inspector: RightPanelProps;
 }
 
 export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void {
@@ -145,6 +187,15 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         onChangeContent={host.onChangeContent}
         onRenameNote={host.onRenameNote}
         onOpenLink={host.onOpenLink}
+        isBookmarked={host.isNoteBookmarked(view.resourceId)}
+        onToggleBookmark={host.onToggleBookmarkNote}
+        onSplitNote={host.onSplitNote}
+        onDuplicateNote={host.onDuplicateNote}
+        onRevealInExplorer={host.onRevealNoteInExplorer}
+        onRevealInFileManager={host.onRevealNoteInFileManager}
+        onGetFullPath={host.onGetNoteFullPath}
+        onStartRenameInExplorer={host.onStartRenameNoteInExplorer}
+        onTrashNote={host.onTrashNote}
         onReloadFromDisk={host.onReloadFromDisk}
         onKeepMine={host.onKeepMine}
         onCloseExternallyDeleted={host.onCloseExternallyDeleted}
@@ -189,6 +240,6 @@ export function registerBuiltinSidebarViews(
     slot: "right",
     order: 0,
     icon: InspectorIcon,
-    render: () => <RightPanel />,
+    render: ({ host }) => <RightPanel {...host.inspector} />,
   });
 }

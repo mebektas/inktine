@@ -48,17 +48,21 @@ import {
   composeRenamedNoteFileName,
   splitNoteTitleAndExtension,
 } from "../lib/relativePath";
+import type { SplitDirection } from "../core/layoutTree";
 import type { DocumentState, EditorSettings } from "../types/vault";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import {
   BoldIcon,
+  BookmarkIcon,
   BookOpenIcon,
   CalloutIcon,
   ClearFormatIcon,
   CommentIcon,
   CopyIcon,
   CutIcon,
+  EditIcon,
   ExternalLinkIcon,
+  FolderIcon,
   FootnoteIcon,
   FormatIcon,
   HeadingIcon,
@@ -70,15 +74,20 @@ import {
   ListOrderedIcon,
   ListTaskIcon,
   MathIcon,
+  MoreVerticalIcon,
   ParagraphIcon,
   PasteIcon,
   PlusSquareIcon,
   QuoteIcon,
+  RevealFileIcon,
   SelectAllIcon,
   SourceCodeIcon,
+  SplitHorizontalIcon,
+  SplitVerticalIcon,
   StrikethroughIcon,
   TableIcon,
   TextCursorIcon,
+  TrashIcon,
 } from "./Icons";
 
 interface EditorPaneProps {
@@ -93,6 +102,15 @@ interface EditorPaneProps {
     newFileName: string,
   ) => Promise<string | null>;
   onOpenLink: (target: ResolvedLinkTarget) => void;
+  isBookmarked: boolean;
+  onToggleBookmark: (relativePath: string) => void;
+  onSplitNote: (relativePath: string, direction: SplitDirection) => void;
+  onDuplicateNote: (relativePath: string) => void;
+  onRevealInExplorer: (relativePath: string) => void;
+  onRevealInFileManager: (relativePath: string) => void;
+  onGetFullPath: (relativePath: string) => Promise<string>;
+  onStartRenameInExplorer: (relativePath: string) => void;
+  onTrashNote: (relativePath: string) => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -167,6 +185,15 @@ export function EditorPane({
   onChangeContent,
   onRenameNote,
   onOpenLink,
+  isBookmarked,
+  onToggleBookmark,
+  onSplitNote,
+  onDuplicateNote,
+  onRevealInExplorer,
+  onRevealInFileManager,
+  onGetFullPath,
+  onStartRenameInExplorer,
+  onTrashNote,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
@@ -208,6 +235,9 @@ export function EditorPane({
   );
   const [titleError, setTitleError] = useState<string | null>(null);
   const [menuState, setMenuState] = useState<EditorContextMenuState | null>(null);
+  const [moreMenuPos, setMoreMenuPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
   const pendingLinkClickRef = useRef<{
     target: ResolvedLinkTarget;
     x: number;
@@ -224,6 +254,7 @@ export function EditorPane({
 
   useEffect(() => {
     setMenuState(null);
+    setMoreMenuPos(null);
     setTitleError(null);
     setTitleDraft(splitNoteTitleAndExtension(doc.relativePath).title);
     setEditorModeState(editorSessionStore.getMode(doc.relativePath));
@@ -654,6 +685,10 @@ export function EditorPane({
     [doc.loadFailed],
   );
 
+  const closeMoreMenu = useCallback(() => {
+    setMoreMenuPos(null);
+  }, []);
+
   if (doc.isLoading) {
     return (
       <div className="pane-host">
@@ -1017,61 +1052,164 @@ export function EditorPane({
     ];
   }
 
+  const moreMenuItems: ContextMenuEntry[] = moreMenuPos
+    ? [
+        {
+          kind: "item",
+          id: "note-rename",
+          label: "Rename Note",
+          icon: EditIcon,
+          onSelect: () => onStartRenameInExplorer(doc.relativePath),
+        },
+        {
+          kind: "item",
+          id: "note-bookmark",
+          label: isBookmarked ? "Remove Bookmark" : "Bookmark Note",
+          icon: BookmarkIcon,
+          onSelect: () => onToggleBookmark(doc.relativePath),
+        },
+        { kind: "separator", id: "more-sep-split" },
+        {
+          kind: "item",
+          id: "note-split-right",
+          label: "Split Right",
+          icon: SplitHorizontalIcon,
+          onSelect: () => onSplitNote(doc.relativePath, "horizontal"),
+        },
+        {
+          kind: "item",
+          id: "note-split-down",
+          label: "Split Down",
+          icon: SplitVerticalIcon,
+          onSelect: () => onSplitNote(doc.relativePath, "vertical"),
+        },
+        { kind: "separator", id: "more-sep-file" },
+        {
+          kind: "item",
+          id: "note-duplicate",
+          label: "Duplicate Note",
+          icon: CopyIcon,
+          onSelect: () => onDuplicateNote(doc.relativePath),
+        },
+        {
+          kind: "item",
+          id: "note-copy-path",
+          label: "Copy Relative Path",
+          icon: LinkIcon,
+          onSelect: () => {
+            void copyTextWithFallback(doc.relativePath);
+          },
+        },
+        {
+          kind: "item",
+          id: "note-copy-full-path",
+          label: "Copy Full Path",
+          icon: CopyIcon,
+          onSelect: () => {
+            void onGetFullPath(doc.relativePath)
+              .then((fullPath) => copyTextWithFallback(fullPath))
+              .catch(() => copyTextWithFallback(doc.relativePath));
+          },
+        },
+        {
+          kind: "item",
+          id: "note-reveal-explorer",
+          label: "Reveal in Explorer",
+          icon: FolderIcon,
+          onSelect: () => onRevealInExplorer(doc.relativePath),
+        },
+        {
+          kind: "item",
+          id: "note-reveal-os",
+          label: "Reveal in File Manager",
+          icon: RevealFileIcon,
+          onSelect: () => onRevealInFileManager(doc.relativePath),
+        },
+        { kind: "separator", id: "more-sep-danger" },
+        {
+          kind: "item",
+          id: "note-delete",
+          label: "Delete Note",
+          icon: TrashIcon,
+          danger: true,
+          onSelect: () => onTrashNote(doc.relativePath),
+        },
+      ]
+    : [];
+
   return (
     <div className="pane-host">
-      <div className="editor-header">
-        <span className="editor-breadcrumb" title={doc.relativePath}>
-          {doc.relativePath}
-        </span>
-
-        <div className="editor-header-right">
-          {showError && (
-            <span
-              className="editor-error-badge"
-              role="alert"
-              title={doc.errorMessage ?? "Save error"}
-            >
-              {doc.errorMessage ?? "Save error"}
-            </span>
-          )}
-
-          <div
-            className="editor-mode-switch"
-            role="group"
-            aria-label="Editor mode"
+      <div className="editor-floating-controls">
+        {showError && (
+          <span
+            className="editor-error-badge"
+            role="alert"
+            title={doc.errorMessage ?? "Save error"}
           >
-            <button
-              type="button"
-              className={`editor-mode-btn${editorMode === "live" ? " is-active" : ""}`}
-              aria-pressed={editorMode === "live"}
-              aria-label="Live Preview"
-              onClick={() => setEditorMode("live")}
-              title="Live Preview"
-            >
-              <TextCursorIcon />
-            </button>
-            <button
-              type="button"
-              className={`editor-mode-btn${editorMode === "source" ? " is-active" : ""}`}
-              aria-pressed={editorMode === "source"}
-              aria-label="Source Mode"
-              onClick={() => setEditorMode("source")}
-              title="Source Mode"
-            >
-              <SourceCodeIcon />
-            </button>
-            <button
-              type="button"
-              className={`editor-mode-btn${editorMode === "reading" ? " is-active" : ""}`}
-              aria-pressed={editorMode === "reading"}
-              aria-label="Reading Mode"
-              onClick={() => setEditorMode("reading")}
-              title="Reading Mode"
-            >
-              <BookOpenIcon />
-            </button>
-          </div>
+            {doc.errorMessage ?? "Save error"}
+          </span>
+        )}
+
+        <div
+          className="editor-mode-switch"
+          role="group"
+          aria-label="Editor mode"
+        >
+          <button
+            type="button"
+            className={`editor-mode-btn${editorMode === "live" ? " is-active" : ""}`}
+            aria-pressed={editorMode === "live"}
+            aria-label="Live Preview"
+            onClick={() => setEditorMode("live")}
+            title="Live Preview"
+          >
+            <TextCursorIcon />
+          </button>
+          <button
+            type="button"
+            className={`editor-mode-btn${editorMode === "source" ? " is-active" : ""}`}
+            aria-pressed={editorMode === "source"}
+            aria-label="Source Mode"
+            onClick={() => setEditorMode("source")}
+            title="Source Mode"
+          >
+            <SourceCodeIcon />
+          </button>
+          <button
+            type="button"
+            className={`editor-mode-btn${editorMode === "reading" ? " is-active" : ""}`}
+            aria-pressed={editorMode === "reading"}
+            aria-label="Reading Mode"
+            onClick={() => setEditorMode("reading")}
+            title="Reading Mode"
+          >
+            <BookOpenIcon />
+          </button>
         </div>
+
+        <button
+          type="button"
+          className={`editor-more-btn${moreMenuPos ? " is-active" : ""}`}
+          aria-label="More options"
+          aria-haspopup="menu"
+          aria-expanded={moreMenuPos !== null}
+          title="More options"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (moreMenuPos) {
+              setMoreMenuPos(null);
+              return;
+            }
+            setMenuState(null);
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMoreMenuPos({
+              x: Math.max(8, rect.right - 220),
+              y: rect.bottom + 4,
+            });
+          }}
+        >
+          <MoreVerticalIcon />
+        </button>
       </div>
 
       {doc.externalConflict === "modified" && (
@@ -1238,6 +1376,20 @@ export function EditorPane({
             : null
         }
         onClose={closeMenu}
+      />
+
+      <ContextMenu
+        menu={
+          moreMenuPos
+            ? {
+                x: moreMenuPos.x,
+                y: moreMenuPos.y,
+                label: "Note options",
+                items: moreMenuItems,
+              }
+            : null
+        }
+        onClose={closeMoreMenu}
       />
     </div>
   );

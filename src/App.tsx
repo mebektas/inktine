@@ -2689,27 +2689,34 @@ export default function App() {
     return core.commandRegistry.findConflicts();
   }, [commandsVersion, core.commandRegistry, userKeybindings]);
 
+  const handleRevealFilePath = useCallback(
+    (filePath: string) => {
+      focusSidebarPanelById("explorer");
+      const ancestors = getAncestorFolderPaths(filePath);
+      if (ancestors.length > 0) {
+        setExpandedFolders((prev) => {
+          const next = { ...prev };
+          for (const dir of ancestors) {
+            next[dir] = true;
+          }
+          return next;
+        });
+      }
+      setSelectedFolderPath(null);
+      setRevealTarget({
+        id: revealSeqRef.current++,
+        path: filePath,
+      });
+    },
+    [focusSidebarPanelById],
+  );
+
   const handleRevealActiveFile = useCallback(() => {
     if (!activeFilePath) {
       return;
     }
-    focusSidebarPanelById("explorer");
-    const ancestors = getAncestorFolderPaths(activeFilePath);
-    if (ancestors.length > 0) {
-      setExpandedFolders((prev) => {
-        const next = { ...prev };
-        for (const dir of ancestors) {
-          next[dir] = true;
-        }
-        return next;
-      });
-    }
-    setSelectedFolderPath(null);
-    setRevealTarget({
-      id: revealSeqRef.current++,
-      path: activeFilePath,
-    });
-  }, [activeFilePath, focusSidebarPanelById]);
+    handleRevealFilePath(activeFilePath);
+  }, [activeFilePath, handleRevealFilePath]);
 
   const resolveTabMeta = useCallback(
     (tab: PaneTab): TabDisplayMeta => {
@@ -2762,6 +2769,33 @@ export default function App() {
       } else {
         void handleOpenFile(target.relativePath);
       }
+    },
+    isNoteBookmarked: (relativePath) =>
+      findBookmarkByPath(bookmarks, relativePath) !== null,
+    onToggleBookmarkNote: (relativePath) => {
+      const existing = findBookmarkByPath(bookmarks, relativePath);
+      if (existing) {
+        handleRemoveBookmark(relativePath);
+      } else {
+        handleRequestAddBookmark(relativePath, "file");
+      }
+    },
+    onSplitNote: handleSplitFile,
+    onDuplicateNote: (relativePath) => {
+      void handleDuplicateNote(relativePath);
+    },
+    onRevealNoteInExplorer: handleRevealFilePath,
+    onRevealNoteInFileManager: (relativePath) => {
+      void handleRevealInFileManager(relativePath);
+    },
+    onGetNoteFullPath: (relativePath) =>
+      vaultFs.getEntryAbsolutePath(relativePath),
+    onStartRenameNoteInExplorer: (relativePath) => {
+      handleRevealFilePath(relativePath);
+      setRenamingPath(relativePath);
+    },
+    onTrashNote: (relativePath) => {
+      void handleTrashEntry(relativePath);
     },
     onReloadFromDisk: (relativePath) => {
       void core.documentStore.resolveConflictReload(relativePath);
@@ -2869,6 +2903,14 @@ export default function App() {
       onDeleteGroup: handleDeleteBookmarkGroup,
       onReorderBookmarkNode: handleReorderBookmarkNode,
       onMoveBookmarkNode: handleMoveBookmarkNode,
+    },
+    inspector: {
+      activeFilePath,
+      documentStore: core.documentStore,
+      editorSessionStore: core.editorSessionStore,
+      onChangeContent: (relativePath, nextContent) => {
+        core.documentStore.updateContent(relativePath, nextContent);
+      },
     },
   };
 
