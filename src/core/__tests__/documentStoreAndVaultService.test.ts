@@ -47,6 +47,21 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       .mockImplementation((_path: string, content: string) =>
         Promise.resolve({ hash: `hash:${content}`, modifiedMs: 3000, conflict: false }),
       ),
+    saveAttachment: vi
+      .fn()
+      .mockImplementation((fileName: string) => Promise.resolve(`attachments/${fileName}`)),
+    consumeDroppedAttachments: vi
+      .fn()
+      .mockResolvedValue({ savedPaths: [], errors: [] }),
+    importClipboardFiles: vi
+      .fn()
+      .mockResolvedValue({ savedPaths: [], errors: [] }),
+    readBinaryFile: vi.fn().mockResolvedValue(new ArrayBuffer(0)),
+    openAttachmentsFolder: vi.fn().mockResolvedValue(undefined),
+    scanUnusedAttachments: vi.fn().mockResolvedValue({ files: [], totalBytes: 0 }),
+    trashUnusedAttachments: vi
+      .fn()
+      .mockResolvedValue({ trashedCount: 0, freedBytes: 0, failedCount: 0 }),
     createNote: vi.fn().mockResolvedValue({
       name: "new.md",
       relativePath: "new.md",
@@ -85,6 +100,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       defaultNoteExtension: "md",
       sortOrder: "nameAsc",
       showHiddenFiles: false,
+      showAttachmentsFolder: false,
       excludedFolders: [],
     }),
     writeVaultSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
@@ -134,6 +150,8 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
     scanVaultSpotlightIndex: vi.fn().mockResolvedValue({ files: [], folders: [] }),
     scanSpotlightFileTags: vi.fn().mockResolvedValue([]),
     subscribeVaultFsChanged: vi.fn().mockResolvedValue(() => {}),
+    subscribeOsDragState: vi.fn().mockResolvedValue(() => {}),
+    subscribeOsFileDrop: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };
 }

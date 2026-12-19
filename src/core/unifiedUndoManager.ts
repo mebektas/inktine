@@ -1,3 +1,9 @@
+import {
+  baseNameFromRelativePath,
+  isSameOrDescendantPath,
+  remapRenamedPath,
+} from "../lib/relativePath";
+
 export type UndoScope = "app" | "vault";
 
 export interface UndoStepInput {
@@ -8,8 +14,8 @@ export interface UndoStepInput {
   coalesceKey?: string;
   /** Optional vault file path to surface if undoing/redoing an off-screen document edit. */
   revealResourcePath?: string;
-  undo: () => void | Promise<void>;
-  redo: () => void | Promise<void>;
+  undo: (resolvedResourcePath?: string) => void | Promise<void>;
+  redo: (resolvedResourcePath?: string) => void | Promise<void>;
 }
 
 export interface UndoStep extends UndoStepInput {
@@ -164,7 +170,9 @@ export class UnifiedUndoManager {
       if (step.revealResourcePath && this.onRevealResource) {
         await this.onRevealResource(step.revealResourcePath);
       }
-      await (kind === "undo" ? step.undo() : step.redo());
+      await (kind === "undo"
+        ? step.undo(step.revealResourcePath)
+        : step.redo(step.revealResourcePath));
       source.pop();
       target.push(step);
       this.lastNotification = {
@@ -193,6 +201,36 @@ export class UnifiedUndoManager {
 
   async redo(): Promise<boolean> {
     return this.runStep("redo");
+  }
+
+  remapResourcePaths(fromPath: string, toPath: string): void {
+    let changed = false;
+    const remapStack = (stack: UndoStep[]) => {
+      for (const step of stack) {
+        if (
+          step.revealResourcePath &&
+          isSameOrDescendantPath(step.revealResourcePath, fromPath)
+        ) {
+          const nextPath = remapRenamedPath(
+            step.revealResourcePath,
+            fromPath,
+            toPath,
+          );
+          if (nextPath !== step.revealResourcePath) {
+            step.revealResourcePath = nextPath;
+            if (step.label.startsWith("Edit ")) {
+              step.label = `Edit ${baseNameFromRelativePath(nextPath)}`;
+            }
+            changed = true;
+          }
+        }
+      }
+    };
+    remapStack(this.undoStack);
+    remapStack(this.redoStack);
+    if (changed) {
+      this.publish();
+    }
   }
 
   clearScope(scope: UndoScope): void {

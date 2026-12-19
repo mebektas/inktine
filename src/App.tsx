@@ -55,6 +55,7 @@ import {
 } from "./core/commandRegistry";
 import { DocumentStore } from "./core/documentStore";
 import { EditorSessionStore } from "./core/editorSessionStore";
+import { VaultMediaCache, resolveFileViewType } from "./core/mediaFiles";
 import {
   applyEditorSettingsToDocument,
   sanitizeEditorSettings,
@@ -173,6 +174,7 @@ const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   defaultNoteExtension: "md",
   sortOrder: "nameAsc",
   showHiddenFiles: false,
+  showAttachmentsFolder: false,
   excludedFolders: [],
 };
 
@@ -246,6 +248,7 @@ interface CoreRuntime {
   vaultService: VaultService;
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
+  mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   viewRegistry: ViewRegistry<MainViewHost>;
@@ -262,6 +265,7 @@ function createCoreRuntime(): CoreRuntime {
   const vaultService = new VaultService(vaultFs, eventBus);
   const documentStore = new DocumentStore(vaultService, eventBus);
   const editorSessionStore = new EditorSessionStore(eventBus);
+  const mediaCache = new VaultMediaCache(vaultFs);
   const commandRegistry = new CommandRegistry();
   const undoManager = new UnifiedUndoManager();
   const viewRegistry = new ViewRegistry<MainViewHost>();
@@ -300,6 +304,7 @@ function createCoreRuntime(): CoreRuntime {
     vaultService,
     documentStore,
     editorSessionStore,
+    mediaCache,
     commandRegistry,
     undoManager,
     viewRegistry,
@@ -410,7 +415,7 @@ export default function App() {
         const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
         if (
           active &&
-          core.viewRegistry.isFileBacked(active.viewType) &&
+          active.viewType === "markdown" &&
           !core.documentStore.get(active.resourceId)
         ) {
           void core.documentStore.open(active.resourceId);
@@ -730,7 +735,7 @@ export default function App() {
         return;
       }
       const active = leaf.tabs.find((tab) => tab.id === leaf.activeTabId);
-      if (active && core.viewRegistry.isFileBacked(active.viewType)) {
+      if (active && active.viewType === "markdown") {
         void core.documentStore.flush(active.resourceId);
       }
     },
@@ -969,6 +974,7 @@ export default function App() {
   useEffect(() => {
     core.documentStore.connect();
     core.editorSessionStore.connect();
+    const disconnectMediaCache = core.mediaCache.connect(core.eventBus);
     const isFileBacked = (viewType: string) =>
       core.viewRegistry.isFileBacked(viewType);
 
@@ -1112,6 +1118,7 @@ export default function App() {
         setSpotlightIndex((prev) => applyIndexEntryCreated(prev, node));
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
+        core.undoManager.remapResourcePaths(fromPath, toPath);
         setSpotlightIndex((prev) => applyIndexEntryMoved(prev, fromPath, toPath));
         setTabContextMenu(null);
         commitLayout(
@@ -1173,6 +1180,8 @@ export default function App() {
       }
       core.documentStore.disconnect();
       core.editorSessionStore.disconnect();
+      disconnectMediaCache();
+      core.mediaCache.clear();
       core.snippetManager.clear();
     };
   }, [
@@ -1251,12 +1260,14 @@ export default function App() {
           refreshSpotlightIndex();
         }
         for (const modifiedPath of batch.modifiedFiles) {
+          core.mediaCache.invalidate(modifiedPath);
           void core.documentStore.handleExternalModified(modifiedPath);
           if (!batch.treeChanged) {
             refreshSpotlightFileTags(modifiedPath);
           }
         }
         for (const deletedPath of batch.deletedFiles) {
+          core.mediaCache.invalidatePrefix(deletedPath);
           core.documentStore.handleExternalDeleted(deletedPath);
           if (!batch.treeChanged) {
             setSpotlightIndex((prev) =>
@@ -1371,7 +1382,7 @@ export default function App() {
         (leaf) => !beforeIds.has(leaf.id),
       );
       commitLayout(nextRoot, newLeaf?.id ?? targetId);
-      if (core.viewRegistry.isFileBacked(initialTab.viewType)) {
+      if (initialTab.viewType === "markdown") {
         void core.documentStore.open(initialTab.resourceId);
       }
     },
@@ -1504,7 +1515,7 @@ export default function App() {
       const active = updatedLeaf?.tabs.find(
         (tab) => tab.id === updatedLeaf.activeTabId,
       );
-      if (active && core.viewRegistry.isFileBacked(active.viewType)) {
+      if (active && active.viewType === "markdown") {
         void core.documentStore.open(active.resourceId);
       }
     },
@@ -1952,6 +1963,7 @@ export default function App() {
       setSidebarError(null);
       setSelectedFolderPath(null);
 
+      const viewType = resolveFileViewType(relativePath);
       const prevRoot = layoutRootRef.current;
       const targetPaneId = resolveFocusedPaneId(
         prevRoot,
@@ -1959,7 +1971,7 @@ export default function App() {
       );
       const targetLeaf = findLeaf(prevRoot, targetPaneId);
       const existingInPane = targetLeaf?.tabs.find(
-        (tab) => tab.viewType === "markdown" && tab.resourceId === relativePath,
+        (tab) => tab.viewType === viewType && tab.resourceId === relativePath,
       );
 
       if (existingInPane) {
@@ -1972,24 +1984,30 @@ export default function App() {
           existingInPane.id,
         );
         commitLayout(nextRoot, targetPaneId);
-        await core.documentStore.open(relativePath);
+        if (viewType === "markdown") {
+          await core.documentStore.open(relativePath);
+        }
         return;
       }
 
       flushActiveDocumentInPane(targetPaneId);
       const newTab: PaneTab = {
-        id: `md:${relativePath}:${nextTabSeqRef.current++}`,
-        viewType: "markdown",
+        id: `${viewType}:${relativePath}:${nextTabSeqRef.current++}`,
+        viewType,
         resourceId: relativePath,
         title: baseNameFromRelativePath(relativePath),
       };
 
+      const shouldOpenInNewTab =
+        options?.openInNewTab ?? viewType !== "markdown";
       const nextRoot = openTabInPane(prevRoot, targetPaneId, newTab, {
-        mode: options?.openInNewTab ? "new-tab" : "replace",
+        mode: shouldOpenInNewTab ? "new-tab" : "replace",
       });
       commitLayout(nextRoot, targetPaneId);
       closeUnreferencedDocuments(prevRoot, nextRoot);
-      await core.documentStore.open(relativePath);
+      if (viewType === "markdown") {
+        await core.documentStore.open(relativePath);
+      }
     },
     [
       closeUnreferencedDocuments,
@@ -2106,9 +2124,10 @@ export default function App() {
 
   const handleSplitFile = useCallback(
     (filePath: string, direction: SplitDirection) => {
+      const viewType = resolveFileViewType(filePath);
       const fileTab: PaneTab = {
-        id: `md:${filePath}:${nextTabSeqRef.current++}`,
-        viewType: "markdown",
+        id: `${viewType}:${filePath}:${nextTabSeqRef.current++}`,
+        viewType,
         resourceId: filePath,
         title: baseNameFromRelativePath(filePath),
       };
@@ -2172,7 +2191,7 @@ export default function App() {
       setSidebarError(null);
       try {
         await core.documentStore.flush(relativePath);
-        const duplicatedPath = await core.vaultService.duplicateNote(relativePath);
+        let duplicatedPath = await core.vaultService.duplicateNote(relativePath);
         await core.vaultService.refreshTree();
         refreshSpotlightFileTags(duplicatedPath);
         await handleOpenFile(duplicatedPath, { openInNewTab: true });
@@ -2186,13 +2205,17 @@ export default function App() {
             await core.vaultService.refreshTree();
           },
           redo: async () => {
-            if (!trashedInfo) {
-              throw new Error("Duplicate backup is no longer available");
+            if (isMacOS()) {
+              duplicatedPath = await core.vaultService.duplicateNote(relativePath);
+            } else {
+              if (!trashedInfo) {
+                throw new Error("Duplicate backup is no longer available");
+              }
+              await core.vaultService.restoreTrashedEntry(
+                trashedInfo.relativePath,
+                trashedInfo.deletedAtSec,
+              );
             }
-            await core.vaultService.restoreTrashedEntry(
-              trashedInfo.relativePath,
-              trashedInfo.deletedAtSec,
-            );
             await core.vaultService.refreshTree();
             refreshSpotlightFileTags(duplicatedPath);
           },
@@ -2227,7 +2250,7 @@ export default function App() {
         await core.vaultService.refreshTree();
         await handleOpenFile(targetPath);
 
-        if (canRestoreContent) {
+        if (canRestoreContent && !isMacOS()) {
           const originalTargetContent = preMergeTarget.content;
           const prevBookmarks = bookmarksRef.current;
           core.undoManager.pushStep({
@@ -2291,29 +2314,31 @@ export default function App() {
       setSidebarError(null);
       const prevBookmarks = bookmarksRef.current;
       try {
-        await core.documentStore.flush(relativePath);
+        await core.documentStore.flushAll();
         let trashed = await core.vaultService.trashEntry(relativePath);
         await core.vaultService.refreshTree();
-        core.undoManager.pushStep({
-          label: `Move "${baseNameFromRelativePath(relativePath)}" to Trash`,
-          scope: "vault",
-          undo: async () => {
-            await core.vaultService.restoreTrashedEntry(
-              trashed.relativePath,
-              trashed.deletedAtSec,
-            );
-            bookmarksRef.current = prevBookmarks;
-            setBookmarks(prevBookmarks);
-            core.bookmarksPersister.schedule(prevBookmarks);
-            await core.vaultService.refreshTree();
-            refreshSpotlightIndex();
-          },
-          redo: async () => {
-            await core.documentStore.flush(trashed.relativePath);
-            trashed = await core.vaultService.trashEntry(trashed.relativePath);
-            await core.vaultService.refreshTree();
-          },
-        });
+        if (!isMacOS()) {
+          core.undoManager.pushStep({
+            label: `Move "${baseNameFromRelativePath(relativePath)}" to Trash`,
+            scope: "vault",
+            undo: async () => {
+              await core.vaultService.restoreTrashedEntry(
+                trashed.relativePath,
+                trashed.deletedAtSec,
+              );
+              bookmarksRef.current = prevBookmarks;
+              setBookmarks(prevBookmarks);
+              core.bookmarksPersister.schedule(prevBookmarks);
+              await core.vaultService.refreshTree();
+              refreshSpotlightIndex();
+            },
+            redo: async () => {
+              await core.documentStore.flushAll();
+              trashed = await core.vaultService.trashEntry(trashed.relativePath);
+              await core.vaultService.refreshTree();
+            },
+          });
+        }
       } catch (err) {
         setPermanentDeleteRequest({
           relativePath,
@@ -2655,7 +2680,7 @@ export default function App() {
       const nextRoot = selectTabInPane(layoutRootRef.current, paneId, tabId);
       commitLayout(nextRoot, paneId);
       const targetTab = leaf?.tabs.find((tab) => tab.id === tabId);
-      if (targetTab && core.viewRegistry.isFileBacked(targetTab.viewType)) {
+      if (targetTab && targetTab.viewType === "markdown") {
         void core.documentStore.open(targetTab.resourceId);
       }
     },
@@ -2675,6 +2700,10 @@ export default function App() {
     focusedLeaf.tabs.find((tab) => tab.id === focusedLeaf.activeTabId) ?? null;
   const activeFilePath =
     activeTab && core.viewRegistry.isFileBacked(activeTab.viewType)
+      ? activeTab.resourceId
+      : null;
+  const activeNotePath =
+    activeTab && activeTab.viewType === "markdown"
       ? activeTab.resourceId
       : null;
 
@@ -2743,6 +2772,7 @@ export default function App() {
     editorSettings: appSettings.editor,
     documentStore: core.documentStore,
     editorSessionStore: core.editorSessionStore,
+    mediaCache: core.mediaCache,
     commandRegistry: core.commandRegistry,
     undoManager: core.undoManager,
     onOpenVault: () => {
@@ -2760,6 +2790,25 @@ export default function App() {
     onChangeContent: (relativePath, nextContent) => {
       core.documentStore.updateContent(relativePath, nextContent);
     },
+    onSaveAttachment: async (fileName, data) => {
+      const savedPath = await vaultFs.saveAttachment(fileName, data);
+      void core.vaultService.refreshTree().catch(() => {});
+      return savedPath;
+    },
+    onConsumeDroppedAttachments: async (dropId) => {
+      const result = await vaultFs.consumeDroppedAttachments(dropId);
+      if (result.savedPaths.length > 0) {
+        void core.vaultService.refreshTree().catch(() => {});
+      }
+      return result;
+    },
+    onImportClipboardFiles: async () => {
+      const result = await vaultFs.importClipboardFiles();
+      if (result.savedPaths.length > 0) {
+        void core.vaultService.refreshTree().catch(() => {});
+      }
+      return result;
+    },
     onRenameNote: handleRenameEntry,
     onOpenLink: (target) => {
       if (target.kind === "external") {
@@ -2767,7 +2816,10 @@ export default function App() {
           setSidebarError(formatError(err));
         });
       } else {
-        void handleOpenFile(target.relativePath);
+        const viewType = resolveFileViewType(target.relativePath);
+        void handleOpenFile(target.relativePath, {
+          openInNewTab: viewType !== "markdown",
+        });
       }
     },
     isNoteBookmarked: (relativePath) =>
@@ -2831,6 +2883,16 @@ export default function App() {
       onAdjustZoom: handleAdjustZoom,
       onReloadSnippets: handleReloadSnippets,
       onListSystemFonts: () => core.vaultService.listSystemFonts(),
+      onOpenAttachmentsFolder: () => vaultFs.openAttachmentsFolder(),
+      onScanUnusedAttachments: () => vaultFs.scanUnusedAttachments(),
+      onTrashUnusedAttachments: async () => {
+        const result = await vaultFs.trashUnusedAttachments();
+        if (result.trashedCount > 0) {
+          core.mediaCache.invalidatePrefix("attachments");
+          void core.vaultService.refreshTree().catch(() => {});
+        }
+        return result;
+      },
       onEmergencyDisableSnippets: handleEmergencyDisableSnippets,
       onReenableSnippets: handleReenableSnippets,
       onUpdateKeybinding: handleUpdateKeybinding,
@@ -2905,7 +2967,7 @@ export default function App() {
       onMoveBookmarkNode: handleMoveBookmarkNode,
     },
     inspector: {
-      activeFilePath,
+      activeFilePath: activeNotePath,
       documentStore: core.documentStore,
       editorSessionStore: core.editorSessionStore,
       onChangeContent: (relativePath, nextContent) => {

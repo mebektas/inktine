@@ -5,8 +5,10 @@ mod spotlight;
 mod state;
 mod watcher;
 
-use state::{AppState, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use tauri::{LogicalSize, Manager, Size, WindowEvent};
+use state::{
+    AppState, OsDragStatePayload, OsFileDropPayload, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
+use tauri::{DragDropEvent, Emitter, LogicalSize, Manager, Size, WindowEvent};
 
 fn restore_main_window_state(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
@@ -73,6 +75,52 @@ pub fn run() {
                 let app_state = window.app_handle().state::<AppState>();
                 app_state.stop_watcher();
             }
+            WindowEvent::DragDrop(drag_event) => match drag_event {
+                DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+                    let _ = window.emit(
+                        "vaultn://os-drag-state",
+                        OsDragStatePayload {
+                            active: true,
+                            x: position.x,
+                            y: position.y,
+                        },
+                    );
+                }
+                DragDropEvent::Leave => {
+                    let _ = window.emit(
+                        "vaultn://os-drag-state",
+                        OsDragStatePayload {
+                            active: false,
+                            x: 0.0,
+                            y: 0.0,
+                        },
+                    );
+                }
+                DragDropEvent::Drop { paths, position } => {
+                    let _ = window.emit(
+                        "vaultn://os-drag-state",
+                        OsDragStatePayload {
+                            active: false,
+                            x: position.x,
+                            y: position.y,
+                        },
+                    );
+                    if !paths.is_empty() {
+                        let app_state = window.app_handle().state::<AppState>();
+                        let drop_id = app_state.register_os_drop(paths.clone());
+                        let _ = window.emit(
+                            "vaultn://os-file-drop",
+                            OsFileDropPayload {
+                                drop_id,
+                                x: position.x,
+                                y: position.y,
+                                file_count: paths.len(),
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -85,6 +133,13 @@ pub fn run() {
             commands::read_note,
             commands::write_note,
             commands::recreate_note,
+            commands::save_attachment,
+            commands::consume_dropped_attachments,
+            commands::import_clipboard_files,
+            commands::read_binary_file,
+            commands::open_attachments_folder,
+            commands::scan_unused_attachments,
+            commands::trash_unused_attachments,
             commands::create_note,
             commands::create_folder,
             commands::rename_entry,

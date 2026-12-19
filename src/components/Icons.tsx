@@ -772,3 +772,68 @@ export function PlusIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function ImageIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="5.8" cy="6.1" r="1.1" fill="currentColor" />
+      <path
+        d="M2.6 11.4L6.2 8.2L8.9 10.6L10.8 9L13.4 11.4"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function PdfIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3.8 2.4H9.4L12.4 5.4V13.6H3.8V2.4Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path d="M9.4 2.4V5.4H12.4" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <path
+        d="M5.7 10.9V8.1H7.2C7.75 8.1 8.15 8.45 8.15 8.95C8.15 9.45 7.75 9.8 7.2 9.8H5.7M9.6 10.9V8.1H10.7"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ZoomInIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M10.6 10.6L13.5 13.5M7.2 5.2V9.2M5.2 7.2H9.2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function ZoomOutIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M10.6 10.6L13.5 13.5M5.2 7.2H9.2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

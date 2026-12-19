@@ -71,10 +71,45 @@ export interface VaultBookmarks {
 
 export type SortOrder = "nameAsc" | "nameDesc" | "modifiedDesc" | "modifiedAsc";
 
+export interface UnusedAttachmentInfo {
+  relativePath: string;
+  byteLength: number;
+}
+
+export interface UnusedAttachmentsReport {
+  files: UnusedAttachmentInfo[];
+  totalBytes: number;
+}
+
+export interface TrashUnusedAttachmentsResult {
+  trashedCount: number;
+  freedBytes: number;
+  failedCount: number;
+}
+
+export interface OsDragStatePayload {
+  active: boolean;
+  x: number;
+  y: number;
+}
+
+export interface OsFileDropPayload {
+  dropId: string;
+  x: number;
+  y: number;
+  fileCount: number;
+}
+
+export interface ConsumeDroppedAttachmentsResult {
+  savedPaths: string[];
+  errors: string[];
+}
+
 export interface VaultSettings {
   defaultNoteExtension: string;
   sortOrder: SortOrder;
   showHiddenFiles: boolean;
+  showAttachmentsFolder: boolean;
   excludedFolders: string[];
 }
 

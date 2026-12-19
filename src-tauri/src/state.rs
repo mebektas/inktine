@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::security::{is_valid_snippet_file_name, parse_safe_relative_components};
 use crate::watcher::{SelfWriteRegistry, VaultWatcherHandle};
@@ -45,6 +47,14 @@ pub const MAX_LAYOUT_ID_CHARS: usize = 64;
 pub const MAX_LAYOUT_TITLE_CHARS: usize = 256;
 pub const KNOWN_SIDEBAR_PANELS: &[&str] = &["explorer", "bookmarks", "inspector"];
 
+const OS_DROP_TTL: Duration = Duration::from_secs(15);
+const MAX_PENDING_OS_DROPS: usize = 8;
+
+struct PendingOsDrop {
+    paths: Vec<PathBuf>,
+    created_at: Instant,
+}
+
 #[derive(Default)]
 pub struct AppState {
     pub vault_root: Mutex<Option<PathBuf>>,
@@ -56,6 +66,9 @@ pub struct AppState {
     pub self_writes: Arc<SelfWriteRegistry>,
     /// Active background filesystem watcher for the currently open vault.
     pub watcher: Mutex<Option<VaultWatcherHandle>>,
+    /// Short-lived OS-verified file drop payloads awaiting one-time consumption.
+    pending_os_drops: Mutex<HashMap<String, PendingOsDrop>>,
+    drop_seq: AtomicU64,
 }
 
 impl AppState {
@@ -95,6 +108,62 @@ impl AppState {
     pub fn stop_watcher(&self) {
         self.set_watcher(None);
     }
+
+    pub fn register_os_drop(&self, paths: Vec<PathBuf>) -> String {
+        let now = Instant::now();
+        let seq = self.drop_seq.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        let id = format!("drop-{seq}");
+        if let Ok(mut guard) = self.pending_os_drops.lock() {
+            guard.retain(|_, entry| now.saturating_duration_since(entry.created_at) <= OS_DROP_TTL);
+            if guard.len() >= MAX_PENDING_OS_DROPS
+                && let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.created_at)
+                    .map(|(key, _)| key.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+            guard.insert(
+                id.clone(),
+                PendingOsDrop {
+                    paths,
+                    created_at: now,
+                },
+            );
+        }
+        id
+    }
+
+    pub fn take_os_drop(&self, drop_id: &str) -> Option<Vec<PathBuf>> {
+        let now = Instant::now();
+        let mut guard = self.pending_os_drops.lock().ok()?;
+        guard.retain(|_, entry| now.saturating_duration_since(entry.created_at) <= OS_DROP_TTL);
+        guard.remove(drop_id).map(|entry| entry.paths)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsDragStatePayload {
+    pub active: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OsFileDropPayload {
+    pub drop_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub file_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumeDroppedAttachmentsResult {
+    pub saved_paths: Vec<String>,
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,6 +177,28 @@ pub struct VaultInfo {
 pub enum NodeKind {
     Folder,
     File,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedAttachmentInfo {
+    pub relative_path: String,
+    pub byte_length: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnusedAttachmentsReport {
+    pub files: Vec<UnusedAttachmentInfo>,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashUnusedAttachmentsResult {
+    pub trashed_count: usize,
+    pub freed_bytes: u64,
+    pub failed_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -859,6 +950,7 @@ pub struct VaultSettings {
     pub default_note_extension: String,
     pub sort_order: SortOrder,
     pub show_hidden_files: bool,
+    pub show_attachments_folder: bool,
     pub excluded_folders: Vec<String>,
 }
 
@@ -868,6 +960,7 @@ impl Default for VaultSettings {
             default_note_extension: String::from("md"),
             sort_order: SortOrder::NameAsc,
             show_hidden_files: false,
+            show_attachments_folder: false,
             excluded_folders: Vec::new(),
         }
     }
@@ -997,12 +1090,14 @@ fn sanitize_layout_sizes(sizes: &[f64], count: usize) -> Vec<f64> {
 fn sanitize_pane_tab(tab: PersistedPaneTab, fallback_seq: &mut usize) -> Option<PersistedPaneTab> {
     let view_type = match tab.view_type.trim() {
         "markdown" => String::from("markdown"),
+        "image" => String::from("image"),
+        "pdf" => String::from("pdf"),
         "settings" => String::from("settings"),
         "welcome" => String::from("welcome"),
         _ => return None,
     };
 
-    let resource_id = if view_type == "markdown" {
+    let resource_id = if matches!(view_type.as_str(), "markdown" | "image" | "pdf") {
         let components = parse_safe_relative_components(&tab.resource_id).ok()?;
         components.join("/")
     } else {

@@ -2,10 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  ConsumeDroppedAttachmentsResult,
   CssSnippet,
   NoteFileContent,
+  OsDragStatePayload,
+  OsFileDropPayload,
+  TrashUnusedAttachmentsResult,
   TrashedEntryInfo,
   TreeNode,
+  UnusedAttachmentsReport,
   VaultBookmarks,
   VaultFsChangeBatch,
   VaultInfo,
@@ -70,6 +75,39 @@ export const vaultFs = {
     content: string,
   ): Promise<WriteNoteResult> {
     return invoke<WriteNoteResult>("recreate_note", { relativePath, content });
+  },
+
+  saveAttachment(fileName: string, data: Uint8Array): Promise<string> {
+    return invoke<string>("save_attachment", {
+      fileName,
+      data: Array.from(data),
+    });
+  },
+
+  consumeDroppedAttachments(dropId: string): Promise<ConsumeDroppedAttachmentsResult> {
+    return invoke<ConsumeDroppedAttachmentsResult>("consume_dropped_attachments", {
+      dropId,
+    });
+  },
+
+  importClipboardFiles(): Promise<ConsumeDroppedAttachmentsResult> {
+    return invoke<ConsumeDroppedAttachmentsResult>("import_clipboard_files");
+  },
+
+  readBinaryFile(relativePath: string): Promise<ArrayBuffer> {
+    return invoke<ArrayBuffer>("read_binary_file", { relativePath });
+  },
+
+  openAttachmentsFolder(): Promise<void> {
+    return invoke<void>("open_attachments_folder");
+  },
+
+  scanUnusedAttachments(): Promise<UnusedAttachmentsReport> {
+    return invoke<UnusedAttachmentsReport>("scan_unused_attachments");
+  },
+
+  trashUnusedAttachments(): Promise<TrashUnusedAttachmentsResult> {
+    return invoke<TrashUnusedAttachmentsResult>("trash_unused_attachments");
   },
 
   createNote(relativePath: string): Promise<TreeNode> {
@@ -193,6 +231,36 @@ export const vaultFs = {
     try {
       return await listen<VaultFsChangeBatch>("vault:fs-changed", (event) => {
         onBatch(event.payload);
+      });
+    } catch {
+      return () => {};
+    }
+  },
+
+  async subscribeOsDragState(
+    onDragState: (payload: OsDragStatePayload) => void,
+  ): Promise<() => void> {
+    if (!hasTauriInternals()) {
+      return () => {};
+    }
+    try {
+      return await listen<OsDragStatePayload>("vaultn://os-drag-state", (event) => {
+        onDragState(event.payload);
+      });
+    } catch {
+      return () => {};
+    }
+  },
+
+  async subscribeOsFileDrop(
+    onDrop: (payload: OsFileDropPayload) => void,
+  ): Promise<() => void> {
+    if (!hasTauriInternals()) {
+      return () => {};
+    }
+    try {
+      return await listen<OsFileDropPayload>("vaultn://os-file-drop", (event) => {
+        onDrop(event.payload);
       });
     } catch {
       return () => {};

@@ -35,11 +35,20 @@ function deletePathMap<T>(map: Map<string, T>, relativePath: string): void {
   }
 }
 
+const DEFAULT_MAX_CLOSED_STATES = 30;
+
+export interface EditorSessionStoreOptions {
+  maxClosedStates?: number;
+}
+
 /**
  * Keeps per-document CodeMirror `EditorState` and view mode alive across tab
  * switches, and tracks mounted `EditorView` instances so `UnifiedUndoManager`
  * can replay native CodeMirror undo/redo steps chronologically even for
  * off-screen or previously closed notes.
+ *
+ * Unmounted (`closed`) states are bounded by an LRU limit so long-running
+ * sessions do not accumulate unbounded history in RAM.
  */
 export class EditorSessionStore {
   private readonly statesByPath = new Map<string, EditorState>();
@@ -47,8 +56,16 @@ export class EditorSessionStore {
   private readonly viewsByPath = new Map<string, Set<EditorView>>();
   private readonly replayingPaths = new Set<string>();
   private readonly unsubscribers: (() => void)[] = [];
+  private readonly maxClosedStates: number;
 
-  constructor(private readonly eventBus: VaultnEventBus) {
+  constructor(
+    private readonly eventBus: VaultnEventBus,
+    options: EditorSessionStoreOptions = {},
+  ) {
+    this.maxClosedStates = Math.max(
+      1,
+      options.maxClosedStates ?? DEFAULT_MAX_CLOSED_STATES,
+    );
     this.connect();
   }
 
@@ -114,7 +131,7 @@ export class EditorSessionStore {
           externalSyncAnnotation.of(true),
         ],
       }).state;
-      this.statesByPath.set(relativePath, reconfigured);
+      this.touchState(relativePath, reconfigured);
       return reconfigured;
     }
 
@@ -122,12 +139,12 @@ export class EditorSessionStore {
       doc: content,
       extensions,
     });
-    this.statesByPath.set(relativePath, created);
+    this.touchState(relativePath, created);
     return created;
   }
 
   saveState(relativePath: string, state: EditorState): void {
-    this.statesByPath.set(relativePath, state);
+    this.touchState(relativePath, state);
   }
 
   /**
@@ -146,7 +163,36 @@ export class EditorSessionStore {
         return;
       }
     }
+    this.touchState(relativePath, state);
+  }
+
+  private touchState(relativePath: string, state: EditorState): void {
+    if (this.statesByPath.has(relativePath)) {
+      this.statesByPath.delete(relativePath);
+    }
     this.statesByPath.set(relativePath, state);
+    this.evictClosedOverflow();
+  }
+
+  private evictClosedOverflow(): void {
+    let closedCount = 0;
+    for (const path of this.statesByPath.keys()) {
+      if (!this.viewsByPath.has(path)) {
+        closedCount += 1;
+      }
+    }
+    if (closedCount <= this.maxClosedStates) {
+      return;
+    }
+    for (const path of Array.from(this.statesByPath.keys())) {
+      if (closedCount <= this.maxClosedStates) {
+        break;
+      }
+      if (!this.viewsByPath.has(path)) {
+        this.statesByPath.delete(path);
+        closedCount -= 1;
+      }
+    }
   }
 
   registerView(relativePath: string, view: EditorView): () => void {
@@ -164,6 +210,7 @@ export class EditorSessionStore {
       current.delete(view);
       if (current.size === 0) {
         this.viewsByPath.delete(relativePath);
+        this.evictClosedOverflow();
       }
     };
   }

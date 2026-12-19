@@ -4068,6 +4068,7 @@ dependencies = [
 name = "vaultn"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "notify",
  "serde",
  "serde_json",

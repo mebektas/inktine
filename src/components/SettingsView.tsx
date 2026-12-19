@@ -45,6 +45,7 @@ import {
   sanitizeHexColor,
 } from "../core/themeEngine";
 import { isMacOS, isTauriRuntime } from "../lib/platform";
+import { formatByteSize } from "../core/mediaFiles";
 import type {
   AppSettings,
   CssSnippet,
@@ -53,6 +54,8 @@ import type {
   KeybindingsMap,
   SortOrder,
   ThemeMode,
+  TrashUnusedAttachmentsResult,
+  UnusedAttachmentsReport,
   VaultInfo,
   VaultSettings,
   VaultTheme,
@@ -101,6 +104,9 @@ export interface SettingsViewProps {
   onAdjustZoom: (action: "in" | "out" | "reset") => void;
   onReloadSnippets: () => Promise<void>;
   onListSystemFonts: () => Promise<string[]>;
+  onOpenAttachmentsFolder: () => Promise<void>;
+  onScanUnusedAttachments: () => Promise<UnusedAttachmentsReport>;
+  onTrashUnusedAttachments: () => Promise<TrashUnusedAttachmentsResult>;
   onEmergencyDisableSnippets: () => void;
   onReenableSnippets: () => void;
   onUpdateKeybinding: (
@@ -235,6 +241,9 @@ export function SettingsView({
   onAdjustZoom,
   onReloadSnippets,
   onListSystemFonts,
+  onOpenAttachmentsFolder,
+  onScanUnusedAttachments,
+  onTrashUnusedAttachments,
   onEmergencyDisableSnippets,
   onReenableSnippets,
   onUpdateKeybinding,
@@ -248,6 +257,56 @@ export function SettingsView({
   const [liveModifierTokens, setLiveModifierTokens] = useState<string[]>([]);
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const fontsLoadedRef = useRef(false);
+  const [unusedReport, setUnusedReport] = useState<UnusedAttachmentsReport | null>(null);
+  const [attachmentsBusy, setAttachmentsBusy] = useState(false);
+  const [attachmentsMessage, setAttachmentsMessage] = useState<string | null>(null);
+  const [attachmentsError, setAttachmentsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUnusedReport(null);
+    setAttachmentsMessage(null);
+    setAttachmentsError(null);
+  }, [vault?.name]);
+
+  const handleScanUnused = useCallback(async () => {
+    setAttachmentsBusy(true);
+    setAttachmentsError(null);
+    setAttachmentsMessage(null);
+    try {
+      const report = await onScanUnusedAttachments();
+      setUnusedReport(report);
+      if (report.files.length === 0) {
+        setAttachmentsMessage("No unused attachments found.");
+      }
+    } catch (err) {
+      setAttachmentsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachmentsBusy(false);
+    }
+  }, [onScanUnusedAttachments]);
+
+  const handleTrashUnused = useCallback(async () => {
+    setAttachmentsBusy(true);
+    setAttachmentsError(null);
+    setAttachmentsMessage(null);
+    try {
+      const result = await onTrashUnusedAttachments();
+      setUnusedReport(null);
+      if (result.trashedCount === 0) {
+        setAttachmentsMessage("No unused attachments to clean.");
+      } else {
+        const suffix =
+          result.failedCount > 0 ? ` (${result.failedCount} failed)` : "";
+        setAttachmentsMessage(
+          `Moved ${result.trashedCount} file${result.trashedCount === 1 ? "" : "s"} (${formatByteSize(result.freedBytes)}) to Trash${suffix}.`,
+        );
+      }
+    } catch (err) {
+      setAttachmentsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAttachmentsBusy(false);
+    }
+  }, [onTrashUnusedAttachments]);
 
   useEffect(() => {
     if (section !== "editor" || fontsLoadedRef.current) {
@@ -1659,6 +1718,141 @@ export function SettingsView({
                         }}
                       />
                     </SettingRow>
+
+                    <SettingRow
+                      settingId="vault.showAttachmentsFolder"
+                      highlighted={highlightedSettingId === "vault.showAttachmentsFolder"}
+                      label="Show Attachments Folder"
+                      htmlFor="show-attachments-folder-switch"
+                      hint={
+                        <>
+                          Show the vault <code>attachments</code> folder in Explorer. Kept hidden by default to keep your note tree clean.
+                        </>
+                      }
+                    >
+                      <button
+                        id="show-attachments-folder-switch"
+                        type="button"
+                        role="switch"
+                        aria-checked={vaultSettings.showAttachmentsFolder}
+                        className="settings-switch"
+                        onClick={() => {
+                          void onUpdateVaultSettings(
+                            {
+                              ...vaultSettings,
+                              showAttachmentsFolder: !vaultSettings.showAttachmentsFolder,
+                            },
+                            { label: "Toggle Show Attachments Folder" },
+                          );
+                        }}
+                      />
+                      <SettingResetButton
+                        disabled={vaultSettings.showAttachmentsFolder === false}
+                        label="Show Attachments Folder"
+                        onClick={() => {
+                          void onUpdateVaultSettings(
+                            { ...vaultSettings, showAttachmentsFolder: false },
+                            { label: "Reset Show Attachments Folder" },
+                          );
+                        }}
+                      />
+                    </SettingRow>
+
+                    <SettingRow
+                      settingId="vault.attachmentsFolder"
+                      highlighted={highlightedSettingId === "vault.attachmentsFolder"}
+                      label="Attachments Folder"
+                      hint={
+                        <>
+                          Pasted and dropped images and PDFs are stored in <code>attachments/</code>. Open it directly in your file manager.
+                        </>
+                      }
+                    >
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={attachmentsBusy}
+                        onClick={() => {
+                          setAttachmentsError(null);
+                          void onOpenAttachmentsFolder().catch((err) => {
+                            setAttachmentsError(
+                              err instanceof Error ? err.message : String(err),
+                            );
+                          });
+                        }}
+                      >
+                        Open Folder
+                      </button>
+                    </SettingRow>
+
+                    <div
+                      data-setting-id="vault.cleanUnusedAttachments"
+                      className={`settings-row settings-row-stacked${rowHighlightClass("vault.cleanUnusedAttachments")}`}
+                    >
+                      <div className="settings-row-top">
+                        <div className="settings-row-info">
+                          <span className="settings-row-label">
+                            Clean Unused Attachments
+                          </span>
+                          <span className="settings-row-hint">
+                            Find files in <code>attachments/</code> not referenced by any note and move them safely to Trash.
+                          </span>
+                        </div>
+                        <div className="settings-control">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={attachmentsBusy}
+                            onClick={() => {
+                              void handleScanUnused();
+                            }}
+                          >
+                            {attachmentsBusy ? "Scanning..." : "Scan Unused"}
+                          </button>
+                          {unusedReport && unusedReport.files.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-danger"
+                              disabled={attachmentsBusy}
+                              onClick={() => {
+                                void handleTrashUnused();
+                              }}
+                            >
+                              Move {unusedReport.files.length} to Trash ({formatByteSize(unusedReport.totalBytes)})
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {attachmentsError && (
+                        <div className="settings-inline-error" role="alert">
+                          {attachmentsError}
+                        </div>
+                      )}
+
+                      {attachmentsMessage && (
+                        <div className="settings-row-hint">{attachmentsMessage}</div>
+                      )}
+
+                      {unusedReport && unusedReport.files.length > 0 && (
+                        <div className="settings-tag-list" role="list" aria-label="Unused attachments">
+                          {unusedReport.files.slice(0, 12).map((item) => (
+                            <span key={item.relativePath} className="settings-tag" role="listitem">
+                              <code className="settings-tag-label">
+                                {item.relativePath.replace(/^attachments\//, "")} ({formatByteSize(item.byteLength)})
+                              </code>
+                            </span>
+                          ))}
+                          {unusedReport.files.length > 12 && (
+                            <span className="settings-tag" role="listitem">
+                              <code className="settings-tag-label">
+                                +{unusedReport.files.length - 12} more
+                              </code>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     <div
                       data-setting-id="vault.excludedFolders"

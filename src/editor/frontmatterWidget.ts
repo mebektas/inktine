@@ -1,4 +1,6 @@
 import {
+  Prec,
+  StateEffect,
   StateField,
   type EditorState,
   type Extension,
@@ -8,6 +10,7 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  keymap,
   WidgetType,
 } from "@codemirror/view";
 import { isValidFrontmatterInnerLines } from "../core/noteInspector";
@@ -16,6 +19,8 @@ import type { EditorMode } from "./livePreview";
 const FRONTMATTER_OPEN_RE = /^---[ \t]*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)[ \t]*$/;
 const FRONTMATTER_KEY_RE = /^([A-Za-z0-9_-]+)[ \t]*:/;
+
+export const setFrontmatterExpandedEffect = StateEffect.define<boolean>();
 
 export interface FrontmatterBlockInfo {
   lineCount: number;
@@ -104,6 +109,7 @@ class FrontmatterSummaryWidget extends WidgetType {
         const targetPos =
           view.state.doc.lines >= 2 ? view.state.doc.line(2).from : 0;
         view.dispatch({
+          effects: setFrontmatterExpandedEffect.of(true),
           selection: { anchor: targetPos },
           scrollIntoView: true,
         });
@@ -139,6 +145,7 @@ class FrontmatterSummaryWidget extends WidgetType {
 export function buildFrontmatterDecorations(
   state: EditorState,
   mode: EditorMode,
+  expanded = false,
 ): DecorationSet {
   if (mode === "source") {
     return Decoration.none;
@@ -147,8 +154,7 @@ export function buildFrontmatterDecorations(
   if (!block) {
     return Decoration.none;
   }
-  const alwaysCollapse = mode === "reading";
-  if (!alwaysCollapse && selectionTouchesFrontmatter(state, block.endOffset)) {
+  if (mode === "live" && expanded) {
     return Decoration.none;
   }
   const decos: Range<Decoration>[] = [
@@ -161,24 +167,119 @@ export function buildFrontmatterDecorations(
 }
 
 /**
- * StateField-backed frontmatter collapse widget. Multi-line `block: true`
- * replace decorations must live in a `StateField` rather than a `ViewPlugin`.
+ * StateField-backed frontmatter collapse widget. In Live mode, frontmatter
+ * stays collapsed unless the user explicitly clicks the Properties bar,
+ * and collapses again as soon as selection moves back into the note body.
  */
 export function createFrontmatterPreviewExtension(mode: EditorMode): Extension {
   if (mode === "source") {
     return [];
   }
-  const field = StateField.define<DecorationSet>({
+
+  const expandedField = StateField.define<boolean>({
+    create() {
+      return false;
+    },
+    update(expanded, tr) {
+      if (mode !== "live") {
+        return false;
+      }
+      let next = expanded;
+      let hasExplicitEffect = false;
+      for (const effect of tr.effects) {
+        if (effect.is(setFrontmatterExpandedEffect)) {
+          next = effect.value;
+          hasExplicitEffect = true;
+        }
+      }
+      const block = findFrontmatterBlock(tr.state.doc);
+      if (!block) {
+        return false;
+      }
+      if (
+        next &&
+        !hasExplicitEffect &&
+        tr.selection !== null &&
+        !selectionTouchesFrontmatter(tr.state, block.endOffset)
+      ) {
+        return false;
+      }
+      return next;
+    },
+  });
+
+  const decoField = StateField.define<DecorationSet>({
     create(state) {
-      return buildFrontmatterDecorations(state, mode);
+      return buildFrontmatterDecorations(
+        state,
+        mode,
+        state.field(expandedField, false) ?? false,
+      );
     },
     update(decos, tr) {
-      if (tr.docChanged || (mode === "live" && tr.selection !== null)) {
-        return buildFrontmatterDecorations(tr.state, mode);
+      const prevExpanded = tr.startState.field(expandedField, false) ?? false;
+      const nextExpanded = tr.state.field(expandedField, false) ?? false;
+      if (tr.docChanged || tr.reconfigured || prevExpanded !== nextExpanded) {
+        return buildFrontmatterDecorations(tr.state, mode, nextExpanded);
       }
       return decos;
     },
     provide: (f) => EditorView.decorations.from(f),
   });
-  return field;
+
+  if (mode !== "live") {
+    return [expandedField, decoField];
+  }
+
+  const frontmatterGuardKeymap = Prec.high(
+    keymap.of([
+      {
+        key: "Escape",
+        run(view) {
+          if (!(view.state.field(expandedField, false) ?? false)) {
+            return false;
+          }
+          const block = findFrontmatterBlock(view.state.doc);
+          const bodyPos =
+            block && block.lineCount < view.state.doc.lines
+              ? view.state.doc.line(block.lineCount + 1).from
+              : view.state.doc.length;
+          view.dispatch({
+            effects: setFrontmatterExpandedEffect.of(false),
+            selection: { anchor: bodyPos },
+            scrollIntoView: true,
+          });
+          return true;
+        },
+      },
+      {
+        key: "Backspace",
+        run(view) {
+          if (
+            view.state.readOnly ||
+            (view.state.field(expandedField, false) ?? false)
+          ) {
+            return false;
+          }
+          const sel = view.state.selection.main;
+          if (view.state.selection.ranges.length !== 1 || !sel.empty) {
+            return false;
+          }
+          const block = findFrontmatterBlock(view.state.doc);
+          if (!block) {
+            return false;
+          }
+          // Protect the collapsed Properties block from accidental Backspace
+          // at the very start of the first body line.
+          const firstBodyStart =
+            block.lineCount < view.state.doc.lines
+              ? view.state.doc.line(block.lineCount + 1).from
+              : block.endOffset;
+          return sel.head <= firstBodyStart;
+        },
+      },
+    ]),
+  );
+
+  return [expandedField, decoField, frontmatterGuardKeymap];
 }

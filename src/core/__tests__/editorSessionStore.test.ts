@@ -3,7 +3,10 @@ import { insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { buildFrontmatterDecorations } from "../../editor/frontmatterWidget";
+import {
+  buildFrontmatterDecorations,
+  setFrontmatterExpandedEffect,
+} from "../../editor/frontmatterWidget";
 import {
   buildMarkdownDecorationsFromState,
   parseCalloutHeader,
@@ -668,9 +671,21 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
     });
     expect(fmRanges).toEqual([[0, 19]]);
 
-    // Moving cursor inside frontmatter expands it for editing
+    // Frontmatter stays collapsed even when cursor moves into it unless explicitly clicked
     const insideFm = state.update({ selection: { anchor: 6 } }).state;
-    const expandedDecos = buildFrontmatterDecorations(insideFm, "live");
+    const stillCollapsed = buildFrontmatterDecorations(insideFm, "live", false);
+    const collapsedRanges: [number, number][] = [];
+    stillCollapsed.between(0, doc.length, (from, to) => {
+      collapsedRanges.push([from, to]);
+    });
+    expect(collapsedRanges).toEqual([[0, 19]]);
+
+    // Explicit click effect expands frontmatter for editing
+    const clickedFm = state.update({
+      effects: setFrontmatterExpandedEffect.of(true),
+      selection: { anchor: 6 },
+    }).state;
+    const expandedDecos = buildFrontmatterDecorations(clickedFm, "live", true);
     const expandedRanges: [number, number][] = [];
     expandedDecos.between(0, doc.length, (from, to) => {
       expandedRanges.push([from, to]);
@@ -702,5 +717,28 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
       "cm-lp-footnote-ref",
     ]);
     expect(hiddenRanges).toContainEqual([refStart + 3, refStart + 4]);
+  });
+
+  it("evicts oldest closed EditorStates beyond the LRU cap while keeping mounted views", () => {
+    const bus = new EventBus<VaultnEvents>();
+    const store = new EditorSessionStore(bus, { maxClosedStates: 2 });
+    const bundle = createMarkdownExtensionBundle({ mode: "live" });
+
+    // Create 3 closed states -> oldest ("a.md") is evicted, "b.md" and "c.md" remain
+    store.getOrCreateState("a.md", "A", bundle.extensions);
+    store.getOrCreateState("b.md", "B", bundle.extensions);
+    store.getOrCreateState("c.md", "C", bundle.extensions);
+
+    expect(store.getState("a.md")).toBeUndefined();
+    expect(store.getState("b.md")).toBeDefined();
+    expect(store.getState("c.md")).toBeDefined();
+
+    // Touch "b.md" so "c.md" becomes the oldest closed entry, then add "d.md"
+    store.getOrCreateState("b.md", "B", bundle.extensions);
+    store.getOrCreateState("d.md", "D", bundle.extensions);
+
+    expect(store.getState("c.md")).toBeUndefined();
+    expect(store.getState("b.md")).toBeDefined();
+    expect(store.getState("d.md")).toBeDefined();
   });
 });

@@ -5,10 +5,14 @@ import {
   BookmarkIcon,
   FileIcon,
   FolderIcon,
+  ImageIcon,
   InspectorIcon,
+  PdfIcon,
   SettingsIcon,
   VaultIcon,
 } from "../components/Icons";
+import { ImagePreviewPane } from "../components/ImagePreviewPane";
+import { PdfPreviewPane } from "../components/PdfPreviewPane";
 import { RightPanel, type RightPanelProps } from "../components/RightPanel";
 import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
@@ -16,6 +20,7 @@ import { WelcomeView } from "../components/WelcomeView";
 import type { ResolvedLinkTarget } from "../editor/linkNavigation";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import type {
+  ConsumeDroppedAttachmentsResult,
   EditorSettings,
   RecentVaultInfo,
   VaultInfo,
@@ -24,6 +29,7 @@ import type { SplitDirection } from "./layoutTree";
 import type { CommandRegistry } from "./commandRegistry";
 import type { DocumentStore } from "./documentStore";
 import type { EditorSessionStore } from "./editorSessionStore";
+import type { VaultMediaCache } from "./mediaFiles";
 import type { SidebarRegistry } from "./sidebarRegistry";
 import type { UnifiedUndoManager } from "./unifiedUndoManager";
 import type { ViewRegistry } from "./viewRegistry";
@@ -34,6 +40,7 @@ export interface MainViewHost {
   editorSettings: EditorSettings;
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
+  mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   onOpenVault: () => void;
@@ -41,6 +48,11 @@ export interface MainViewHost {
   onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onSaveAttachment: (fileName: string, data: Uint8Array) => Promise<string>;
+  onConsumeDroppedAttachments: (
+    dropId: string,
+  ) => Promise<ConsumeDroppedAttachmentsResult>;
+  onImportClipboardFiles: () => Promise<ConsumeDroppedAttachmentsResult>;
   onRenameNote: (
     relativePath: string,
     newFileName: string,
@@ -65,10 +77,14 @@ function MarkdownEditorView({
   documentStore,
   editorSettings,
   editorSessionStore,
+  mediaCache,
   commandRegistry,
   undoManager,
   relativePath,
   onChangeContent,
+  onSaveAttachment,
+  onConsumeDroppedAttachments,
+  onImportClipboardFiles,
   onRenameNote,
   onOpenLink,
   isBookmarked,
@@ -87,10 +103,16 @@ function MarkdownEditorView({
   documentStore: DocumentStore;
   editorSettings: EditorSettings;
   editorSessionStore: EditorSessionStore;
+  mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   relativePath: string;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onSaveAttachment: (fileName: string, data: Uint8Array) => Promise<string>;
+  onConsumeDroppedAttachments: (
+    dropId: string,
+  ) => Promise<ConsumeDroppedAttachmentsResult>;
+  onImportClipboardFiles: () => Promise<ConsumeDroppedAttachmentsResult>;
   onRenameNote: (
     relativePath: string,
     newFileName: string,
@@ -124,9 +146,13 @@ function MarkdownEditorView({
       doc={doc}
       editorSettings={editorSettings}
       editorSessionStore={editorSessionStore}
+      mediaCache={mediaCache}
       commandRegistry={commandRegistry}
       undoManager={undoManager}
       onChangeContent={onChangeContent}
+      onSaveAttachment={onSaveAttachment}
+      onConsumeDroppedAttachments={onConsumeDroppedAttachments}
+      onImportClipboardFiles={onImportClipboardFiles}
       onRenameNote={onRenameNote}
       onOpenLink={onOpenLink}
       isBookmarked={isBookmarked}
@@ -181,10 +207,14 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         documentStore={host.documentStore}
         editorSettings={host.editorSettings}
         editorSessionStore={host.editorSessionStore}
+        mediaCache={host.mediaCache}
         commandRegistry={host.commandRegistry}
         undoManager={host.undoManager}
         relativePath={view.resourceId}
         onChangeContent={host.onChangeContent}
+        onSaveAttachment={host.onSaveAttachment}
+        onConsumeDroppedAttachments={host.onConsumeDroppedAttachments}
+        onImportClipboardFiles={host.onImportClipboardFiles}
         onRenameNote={host.onRenameNote}
         onOpenLink={host.onOpenLink}
         isBookmarked={host.isNoteBookmarked(view.resourceId)}
@@ -199,6 +229,48 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         onReloadFromDisk={host.onReloadFromDisk}
         onKeepMine={host.onKeepMine}
         onCloseExternallyDeleted={host.onCloseExternallyDeleted}
+      />
+    ),
+  });
+
+  registry.registerView({
+    type: "image",
+    title: (resourceId) => baseNameFromRelativePath(resourceId),
+    icon: ImageIcon,
+    allowMultiple: false,
+    resourceKind: "file",
+    render: ({ host, view }) => (
+      <ImagePreviewPane
+        relativePath={view.resourceId}
+        mediaCache={host.mediaCache}
+        isBookmarked={host.isNoteBookmarked(view.resourceId)}
+        onToggleBookmark={host.onToggleBookmarkNote}
+        onSplitFile={host.onSplitNote}
+        onRevealInExplorer={host.onRevealNoteInExplorer}
+        onRevealInFileManager={host.onRevealNoteInFileManager}
+        onGetFullPath={host.onGetNoteFullPath}
+        onTrashFile={host.onTrashNote}
+      />
+    ),
+  });
+
+  registry.registerView({
+    type: "pdf",
+    title: (resourceId) => baseNameFromRelativePath(resourceId),
+    icon: PdfIcon,
+    allowMultiple: false,
+    resourceKind: "file",
+    render: ({ host, view }) => (
+      <PdfPreviewPane
+        relativePath={view.resourceId}
+        mediaCache={host.mediaCache}
+        isBookmarked={host.isNoteBookmarked(view.resourceId)}
+        onToggleBookmark={host.onToggleBookmarkNote}
+        onSplitFile={host.onSplitNote}
+        onRevealInExplorer={host.onRevealNoteInExplorer}
+        onRevealInFileManager={host.onRevealNoteInFileManager}
+        onGetFullPath={host.onGetNoteFullPath}
+        onTrashFile={host.onTrashNote}
       />
     ),
   });

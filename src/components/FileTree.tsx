@@ -3,6 +3,7 @@ import {
   AUTO_EXPAND_HOVER_MS,
   canDropExplorerEntry,
 } from "../core/dragGuard";
+import { isImageFile, isPdfFile } from "../core/mediaFiles";
 import { isMacOS } from "../lib/platform";
 import { usePointerDrag } from "../lib/usePointerDrag";
 import type { TreeNode } from "../types/vault";
@@ -11,6 +12,8 @@ import {
   ChevronRightIcon,
   FileIcon,
   FolderIcon,
+  ImageIcon,
+  PdfIcon,
 } from "./Icons";
 
 export interface OpenFileOptions {
@@ -308,7 +311,15 @@ function TreeBranch({
                   ) : null}
                 </span>
                 <span className="tree-icon">
-                  {isFolder ? <FolderIcon /> : <FileIcon />}
+                  {isFolder ? (
+                    <FolderIcon />
+                  ) : isImageFile(node.relativePath) ? (
+                    <ImageIcon />
+                  ) : isPdfFile(node.relativePath) ? (
+                    <PdfIcon />
+                  ) : (
+                    <FileIcon />
+                  )}
                 </span>
                 <span className="tree-label" title={node.relativePath}>
                   {node.name}

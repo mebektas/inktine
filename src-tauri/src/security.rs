@@ -8,7 +8,9 @@ use crate::state::CssSnippet;
 
 pub const VAULT_META_DIR: &str = ".vaultn";
 pub const VAULT_SNIPPETS_DIR: &str = "snippets";
+pub const ATTACHMENTS_DIR: &str = "attachments";
 pub const MAX_NOTE_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 pub const MAX_SNIPPET_BYTES: u64 = 128 * 1024;
 pub const MAX_SNIPPET_COUNT: usize = 32;

@@ -30,6 +30,7 @@ import {
   vaultnEditorTheme,
   vaultnSyntaxHighlighting,
 } from "./codemirrorTheme";
+import type { InlineImagePreviewOptions } from "./imageWidget";
 import { createMarkdownModeExtension, type EditorMode } from "./livePreview";
 import { createTypingHelpersExtension } from "./typingHelpers";
 
@@ -129,6 +130,7 @@ export function createMarkdownExtensionBundle(options: {
   readOnly?: boolean;
   mode?: EditorMode;
   editorSettings?: EditorSettings;
+  imagePreview?: InlineImagePreviewOptions;
   extraExtensions?: Extension[];
 } = {}): MarkdownExtensionBundle {
   const readOnlyCompartment = new Compartment();
@@ -161,7 +163,7 @@ export function createMarkdownExtensionBundle(options: {
     vaultnEditorTheme,
     vaultnSyntaxHighlighting,
     configCompartment.of(createEditorBehaviorExtensions(settings)),
-    modeCompartment.of(createMarkdownModeExtension(mode)),
+    modeCompartment.of(createMarkdownModeExtension(mode, options.imagePreview)),
     readOnlyCompartment.of([
       EditorState.readOnly.of(isReadOnly),
       EditorView.editable.of(!isReadOnly),

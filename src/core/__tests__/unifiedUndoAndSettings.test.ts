@@ -131,4 +131,44 @@ describe("settingsCatalog", () => {
     const excluded = findSettingById("vault.excludedFolders");
     expect(excluded?.section).toBe("vault");
   });
+
+  it("remaps revealResourcePath and Edit labels across undo/redo stacks on file moves", async () => {
+    const revealed: string[] = [];
+    const undonePaths: string[] = [];
+    const redonePaths: string[] = [];
+    const mgr = new UnifiedUndoManager({
+      onRevealResource: (path) => {
+        revealed.push(path);
+      },
+    });
+
+    mgr.pushExternalStep({
+      scope: "vault",
+      label: "Edit draft.md",
+      revealResourcePath: "projects/draft.md",
+      undo: (resolved) => {
+        undonePaths.push(resolved ?? "missing");
+      },
+      redo: (resolved) => {
+        redonePaths.push(resolved ?? "missing");
+      },
+    });
+
+    mgr.remapResourcePaths("projects", "archive");
+    expect(mgr.peekUndoLabel()).toBe("Edit draft.md");
+
+    mgr.remapResourcePaths("archive/draft.md", "archive/final.md");
+    expect(mgr.peekUndoLabel()).toBe("Edit final.md");
+
+    expect(await mgr.undo()).toBe(true);
+    expect(revealed).toEqual(["archive/final.md"]);
+    expect(undonePaths).toEqual(["archive/final.md"]);
+
+    mgr.remapResourcePaths("archive/final.md", "published/final-v2.md");
+    expect(mgr.peekRedoLabel()).toBe("Edit final-v2.md");
+
+    expect(await mgr.redo()).toBe(true);
+    expect(revealed).toEqual(["archive/final.md", "published/final-v2.md"]);
+    expect(redonePaths).toEqual(["published/final-v2.md"]);
+  });
 });

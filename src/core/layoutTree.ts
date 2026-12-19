@@ -899,7 +899,11 @@ export function closeAllTabs(root: LayoutNode, paneId: string): LayoutNode {
 }
 
 function defaultIsFileBacked(viewType: string): boolean {
-  return viewType === "markdown";
+  return (
+    viewType === "markdown" ||
+    viewType === "image" ||
+    viewType === "pdf"
+  );
 }
 
 function pruneCollapsedLeaves(

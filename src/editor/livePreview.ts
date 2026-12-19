@@ -12,6 +12,10 @@ import {
   createFrontmatterPreviewExtension,
   findFrontmatterBlock,
 } from "./frontmatterWidget";
+import {
+  createImagePreviewExtension,
+  type InlineImagePreviewOptions,
+} from "./imageWidget";
 import { BARE_URL_RE, trimBareUrlMatch } from "./linkNavigation";
 import { createTablePreviewExtension } from "./tableWidget";
 
@@ -553,7 +557,17 @@ export function buildMarkdownDecorationsFromState(
               doc.sliceString(closeParen.from, closeParen.to) === ")";
             if (isInlineLink) {
               linkRanges.push({ from: node.from, to: node.to });
-              decos.push(linkMark.range(openBracket.to, closeBracket.from));
+              const rawDest = doc.sliceString(openParen.to, closeParen.from).trim();
+              const cleanHref = rawDest.startsWith("<") && rawDest.includes(">")
+                ? rawDest.slice(1, rawDest.indexOf(">")).trim()
+                : (rawDest.split(/\s/)[0] ?? "");
+              const mark = cleanHref
+                ? Decoration.mark({
+                    class: "cm-lp-link",
+                    attributes: { "data-link-href": cleanHref },
+                  })
+                : linkMark;
+              decos.push(mark.range(openBracket.to, closeBracket.from));
               if (
                 hideSyntax &&
                 (alwaysHide || !selectionTouchesRange(state, node.from, node.to))
@@ -575,6 +589,9 @@ export function buildMarkdownDecorationsFromState(
         }
 
         if (name === "URL") {
+          if (node.node.parent?.name === "Image") {
+            return;
+          }
           linkRanges.push({ from: node.from, to: node.to });
           if (node.to > node.from) {
             decos.push(linkMark.range(node.from, node.to));
@@ -824,7 +841,10 @@ export function buildMarkdownDecorationsFromState(
   return Decoration.set(decos, true);
 }
 
-export function createMarkdownModeExtension(mode: EditorMode): Extension {
+export function createMarkdownModeExtension(
+  mode: EditorMode,
+  imagePreview?: InlineImagePreviewOptions,
+): Extension {
   const inlinePlugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
@@ -851,9 +871,15 @@ export function createMarkdownModeExtension(mode: EditorMode): Extension {
     },
   );
 
-  return [
+  const extensions: Extension[] = [
     inlinePlugin,
     createFrontmatterPreviewExtension(mode),
     createTablePreviewExtension(mode),
   ];
+
+  if (imagePreview) {
+    extensions.push(createImagePreviewExtension(mode, imagePreview));
+  }
+
+  return extensions;
 }

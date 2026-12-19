@@ -12,7 +12,8 @@ use tauri_plugin_dialog::DialogExt;
 use crate::security::{
     atomic_write_file, file_modified_ms, metadata_modified_ms, parse_safe_relative_components,
     read_bounded_bytes, read_bounded_utf8, read_vault_css_snippets, resolve_existing_path,
-    resolve_new_path, sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
+    resolve_new_path, sha256_hex, ATTACHMENTS_DIR, MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES,
+    MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
     load_app_settings, load_vault_bookmarks, load_vault_layout, load_vault_settings,
@@ -23,9 +24,11 @@ use crate::spotlight::{
     scan_spotlight_file_tags_in_vault, scan_vault_spotlight_index_in_vault, VaultSpotlightIndex,
 };
 use crate::state::{
-    recent_vault_id, sanitize_font_family, sanitize_zoom, AppSettings, AppState, CssSnippet,
-    NodeKind, NoteFileContent, SortOrder, TrashedEntryInfo, TreeNode, VaultBookmarks, VaultInfo,
-    VaultLayout, VaultSettings, VaultTheme, WriteNoteResult,
+    recent_vault_id, sanitize_font_family, sanitize_zoom, AppSettings, AppState,
+    ConsumeDroppedAttachmentsResult, CssSnippet, NodeKind, NoteFileContent, SortOrder,
+    TrashUnusedAttachmentsResult, TrashedEntryInfo, TreeNode, UnusedAttachmentInfo,
+    UnusedAttachmentsReport, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
+    WriteNoteResult,
 };
 use crate::watcher::{is_excluded_folder_segment, SelfWriteRegistry, VaultWatcherHandle};
 
@@ -208,6 +211,7 @@ fn collect_tree(
     depth: usize,
     sort_order: SortOrder,
     show_hidden_files: bool,
+    show_attachments_folder: bool,
     excluded_folders: &[String],
 ) -> Result<Vec<TreeNode>, String> {
     if depth >= MAX_TREE_DEPTH {
@@ -249,6 +253,14 @@ fn collect_tree(
             continue;
         }
 
+        if depth == 0
+            && !show_attachments_folder
+            && file_type.is_dir()
+            && name.eq_ignore_ascii_case(ATTACHMENTS_DIR)
+        {
+            continue;
+        }
+
         let mut segments = prefix_segments.to_vec();
         segments.push(name.to_owned());
         let relative_path = format_rel_path(&segments);
@@ -265,6 +277,7 @@ fn collect_tree(
                 depth + 1,
                 sort_order,
                 show_hidden_files,
+                show_attachments_folder,
                 excluded_folders,
             )
             .unwrap_or_default();
@@ -618,9 +631,11 @@ fn discover_system_fonts() -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn list_css_snippets(state: State<'_, AppState>) -> Result<Vec<CssSnippet>, String> {
+pub async fn list_css_snippets(state: State<'_, AppState>) -> Result<Vec<CssSnippet>, String> {
     let vault_root = require_vault_root(&state)?;
-    read_vault_css_snippets(&vault_root)
+    tauri::async_runtime::spawn_blocking(move || read_vault_css_snippets(&vault_root))
+        .await
+        .map_err(|e| format!("Snippet listing task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -641,6 +656,7 @@ pub async fn list_vault_tree(state: State<'_, AppState>) -> Result<Vec<TreeNode>
             0,
             vault_settings.sort_order,
             vault_settings.show_hidden_files,
+            vault_settings.show_attachments_folder,
             &vault_settings.excluded_folders,
         )
     })
@@ -780,6 +796,577 @@ pub async fn recreate_note(
     })
     .await
     .map_err(|e| format!("Failed to recreate note: {e}"))?
+}
+
+const ALLOWED_ATTACHMENT_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "pdf",
+];
+const MAX_ATTACHMENT_STEM_CHARS: usize = 80;
+
+fn sanitize_attachment_filename(raw_name: &str) -> Result<(String, String), String> {
+    let base = raw_name
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let Some((raw_stem, raw_ext)) = base.rsplit_once('.') else {
+        return Err(String::from("Attachment must have a supported file extension"));
+    };
+    let ext = raw_ext.trim().to_ascii_lowercase();
+    if !ALLOWED_ATTACHMENT_EXTS.contains(&ext.as_str()) {
+        return Err(format!("Unsupported attachment file type: .{ext}"));
+    }
+
+    let mut clean_stem = String::new();
+    let mut prev_dash = false;
+    for ch in raw_stem.trim().chars() {
+        if clean_stem.chars().count() >= MAX_ATTACHMENT_STEM_CHARS {
+            break;
+        }
+        let allowed = ch.is_alphanumeric() || matches!(ch, '-' | '_' | ' ');
+        if allowed {
+            clean_stem.push(ch);
+            prev_dash = false;
+        } else if !prev_dash {
+            clean_stem.push('-');
+            prev_dash = true;
+        }
+    }
+    let clean_stem = clean_stem
+        .trim_matches(|c: char| c == ' ' || c == '-' || c == '.')
+        .to_owned();
+    let stem = if clean_stem.is_empty() {
+        String::from("attachment")
+    } else {
+        clean_stem
+    };
+
+    // Validate through the standard relative path validator to catch reserved OS names.
+    let candidate = format!("{ATTACHMENTS_DIR}/{stem}.{ext}");
+    if parse_safe_relative_components(&candidate).is_err() {
+        return Ok((String::from("attachment"), ext));
+    }
+
+    Ok((stem, ext))
+}
+
+fn ensure_attachments_dir(vault_root: &Path) -> Result<PathBuf, String> {
+    let dir = vault_root.join(ATTACHMENTS_DIR);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(String::from(
+                    "attachments path must be a regular directory inside the vault",
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&dir)
+                .map_err(|e| format!("Failed to create attachments directory: {e}"))?;
+        }
+        Err(err) => {
+            return Err(format!("Failed to inspect attachments directory: {err}"));
+        }
+    }
+    let canonical = fs::canonicalize(&dir)
+        .map_err(|e| format!("Failed to resolve attachments directory: {e}"))?;
+    if !canonical.starts_with(vault_root) || canonical == vault_root {
+        return Err(String::from("attachments directory escapes vault boundary"));
+    }
+    Ok(canonical)
+}
+
+fn save_attachment_in_vault(
+    vault_root: &Path,
+    file_name: &str,
+    data: &[u8],
+    self_writes: Option<&SelfWriteRegistry>,
+) -> Result<String, String> {
+    if data.is_empty() {
+        return Err(String::from("Attachment data cannot be empty"));
+    }
+    if data.len() as u64 > MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "Attachment exceeds maximum allowed size ({} MB)",
+            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let (stem, ext) = sanitize_attachment_filename(file_name)?;
+    let attachments_dir = ensure_attachments_dir(vault_root)?;
+
+    let mut chosen_name: Option<String> = None;
+    for suffix in 0..1000u32 {
+        let candidate_name = if suffix == 0 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{suffix}.{ext}")
+        };
+        let candidate_path = attachments_dir.join(&candidate_name);
+        match fs::symlink_metadata(&candidate_path) {
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                chosen_name = Some(candidate_name);
+                break;
+            }
+            Err(err) => {
+                return Err(format!("Failed to inspect attachment destination: {err}"));
+            }
+        }
+    }
+
+    let final_name =
+        chosen_name.ok_or_else(|| String::from("Could not allocate a unique attachment name"))?;
+    let rel_path = format!("{ATTACHMENTS_DIR}/{final_name}");
+    let target = resolve_new_path(vault_root, &rel_path)?;
+
+    if let Some(registry) = self_writes {
+        registry.record(target.clone(), sha256_hex(data));
+    }
+    atomic_write_file(&target, data)?;
+    Ok(rel_path)
+}
+
+fn read_binary_file_in_vault(vault_root: &Path, relative_path: &str) -> Result<Vec<u8>, String> {
+    let target = resolve_existing_path(vault_root, relative_path)?;
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ALLOWED_ATTACHMENT_EXTS.contains(&ext.as_str()) {
+        return Err(format!("Unsupported binary preview file type: .{ext}"));
+    }
+    read_bounded_bytes(&target, MAX_ATTACHMENT_BYTES)
+}
+
+const MAX_DROPPED_FILES_PER_BATCH: usize = 20;
+
+fn import_dropped_attachments_in_vault(
+    vault_root: &Path,
+    paths: &[PathBuf],
+    self_writes: Option<&SelfWriteRegistry>,
+) -> ConsumeDroppedAttachmentsResult {
+    let mut result = ConsumeDroppedAttachmentsResult::default();
+    if paths.len() > MAX_DROPPED_FILES_PER_BATCH {
+        result.errors.push(format!(
+            "Only the first {MAX_DROPPED_FILES_PER_BATCH} dropped files were processed."
+        ));
+    }
+
+    for source_path in paths.iter().take(MAX_DROPPED_FILES_PER_BATCH) {
+        let display_name = source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment");
+
+        let meta = match fs::symlink_metadata(source_path) {
+            Ok(m) => m,
+            Err(err) => {
+                result
+                    .errors
+                    .push(format!("Could not read {display_name}: {err}"));
+                continue;
+            }
+        };
+
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            result
+                .errors
+                .push(format!("Skipped non-file entry: {display_name}"));
+            continue;
+        }
+
+        if let Err(err) = sanitize_attachment_filename(display_name) {
+            result.errors.push(err);
+            continue;
+        }
+
+        let bytes = match read_bounded_bytes(source_path, MAX_ATTACHMENT_BYTES) {
+            Ok(b) => b,
+            Err(err) => {
+                result.errors.push(format!("{display_name}: {err}"));
+                continue;
+            }
+        };
+
+        match save_attachment_in_vault(vault_root, display_name, &bytes, self_writes) {
+            Ok(rel_path) => result.saved_paths.push(rel_path),
+            Err(err) => result.errors.push(err),
+        }
+    }
+
+    result
+}
+
+fn parse_file_uris_to_paths(raw_lines: &[String]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in raw_lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = trimmed
+            .strip_prefix("file://localhost")
+            .or_else(|| trimmed.strip_prefix("file://"))
+        else {
+            continue;
+        };
+        let decoded = percent_decode_lossy(rest);
+        if decoded.is_empty() {
+            continue;
+        }
+        let candidate = PathBuf::from(decoded);
+        if candidate.is_absolute() {
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
+#[cfg(target_os = "linux")]
+fn read_os_clipboard_file_paths(app: &AppHandle) -> Vec<PathBuf> {
+    use gtk::gdk;
+    use std::sync::mpsc;
+
+    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let scheduled = app.run_on_main_thread(move || {
+        let mut raw_lines: Vec<String> = Vec::new();
+        if let Some(display) = gdk::Display::default()
+            && let Some(clipboard) = gtk::Clipboard::default(&display)
+        {
+            for uri in clipboard.wait_for_uris() {
+                raw_lines.push(uri.to_string());
+            }
+            if raw_lines.is_empty() {
+                let gnome_atom = gdk::Atom::intern("x-special/gnome-copied-files");
+                if let Some(sel) = clipboard.wait_for_contents(&gnome_atom) {
+                    let bytes = sel.data();
+                    if let Ok(text) = std::str::from_utf8(&bytes) {
+                        for line in text.lines() {
+                            raw_lines.push(line.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = tx.send(parse_file_uris_to_paths(&raw_lines));
+    });
+
+    if scheduled.is_err() {
+        return Vec::new();
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_os_clipboard_file_paths(_app: &AppHandle) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[tauri::command]
+pub async fn import_clipboard_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ConsumeDroppedAttachmentsResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    let paths = read_os_clipboard_file_paths(&app);
+    if paths.is_empty() {
+        return Ok(ConsumeDroppedAttachmentsResult::default());
+    }
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        import_dropped_attachments_in_vault(&vault_root, &paths, Some(self_writes.as_ref()))
+    })
+    .await
+    .map_err(|e| format!("Clipboard import task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn consume_dropped_attachments(
+    state: State<'_, AppState>,
+    drop_id: String,
+) -> Result<ConsumeDroppedAttachmentsResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    let paths = state
+        .take_os_drop(&drop_id)
+        .ok_or_else(|| String::from("Dropped file payload expired or was already handled"))?;
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        import_dropped_attachments_in_vault(&vault_root, &paths, Some(self_writes.as_ref()))
+    })
+    .await
+    .map_err(|e| format!("Attachment drop task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_attachment(
+    state: State<'_, AppState>,
+    file_name: String,
+    data: Vec<u8>,
+) -> Result<String, String> {
+    let vault_root = require_vault_root(&state)?;
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        save_attachment_in_vault(&vault_root, &file_name, &data, Some(self_writes.as_ref()))
+    })
+    .await
+    .map_err(|e| format!("Attachment save task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn read_binary_file(
+    state: State<'_, AppState>,
+    relative_path: String,
+) -> Result<tauri::ipc::Response, String> {
+    let vault_root = require_vault_root(&state)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        read_binary_file_in_vault(&vault_root, &relative_path)
+    })
+    .await
+    .map_err(|e| format!("Binary read task failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn collect_attachment_files_recursive(
+    dir: &Path,
+    prefix: &[String],
+    depth: usize,
+    out: &mut Vec<UnusedAttachmentInfo>,
+) {
+    if depth >= MAX_TREE_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry_res in entries {
+        let Ok(entry) = entry_res else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if name.starts_with(".vaultn-tmp-") {
+            continue;
+        }
+        let mut segs = prefix.to_vec();
+        segs.push(name.to_owned());
+        if ft.is_dir() {
+            collect_attachment_files_recursive(&entry.path(), &segs, depth + 1, out);
+        } else if ft.is_file() {
+            let byte_length = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(UnusedAttachmentInfo {
+                relative_path: segs.join("/"),
+                byte_length,
+            });
+        }
+    }
+}
+
+fn collect_note_texts_recursive(
+    dir: &Path,
+    depth: usize,
+    raw_texts: &mut Vec<String>,
+    decoded_texts: &mut Vec<String>,
+) {
+    if depth >= MAX_TREE_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry_res in entries {
+        let Ok(entry) = entry_res else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if ft.is_dir() {
+            if depth == 0
+                && (name.eq_ignore_ascii_case(VAULT_META_DIR)
+                    || name.eq_ignore_ascii_case(ATTACHMENTS_DIR)
+                    || name == ".git")
+            {
+                continue;
+            }
+            if name == ".git" {
+                continue;
+            }
+            collect_note_texts_recursive(&entry.path(), depth + 1, raw_texts, decoded_texts);
+        } else if ft.is_file() {
+            let lower = name.to_ascii_lowercase();
+            let is_text_note = lower.ends_with(".md")
+                || lower.ends_with(".markdown")
+                || lower.ends_with(".txt");
+            if !is_text_note {
+                continue;
+            }
+            if let Ok(content) = read_bounded_utf8(&entry.path(), MAX_NOTE_BYTES) {
+                let decoded = if content.contains('%') {
+                    percent_decode_lossy(&content)
+                } else {
+                    String::new()
+                };
+                raw_texts.push(content);
+                if !decoded.is_empty() {
+                    decoded_texts.push(decoded);
+                }
+            }
+        }
+    }
+}
+
+fn scan_unused_attachments_in_vault(vault_root: &Path) -> Result<UnusedAttachmentsReport, String> {
+    let dir = vault_root.join(ATTACHMENTS_DIR);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(String::from(
+                    "attachments path must be a regular directory inside the vault",
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UnusedAttachmentsReport::default());
+        }
+        Err(err) => {
+            return Err(format!("Failed to inspect attachments directory: {err}"));
+        }
+    }
+
+    let mut all_attachments = Vec::new();
+    let root_prefix = vec![String::from(ATTACHMENTS_DIR)];
+    collect_attachment_files_recursive(&dir, &root_prefix, 1, &mut all_attachments);
+    if all_attachments.is_empty() {
+        return Ok(UnusedAttachmentsReport::default());
+    }
+
+    let mut raw_texts = Vec::new();
+    let mut decoded_texts = Vec::new();
+    collect_note_texts_recursive(vault_root, 0, &mut raw_texts, &mut decoded_texts);
+
+    let mut unused = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for item in all_attachments {
+        let base_name = item
+            .relative_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&item.relative_path);
+        let sub_path = item
+            .relative_path
+            .strip_prefix(&format!("{ATTACHMENTS_DIR}/"))
+            .unwrap_or(base_name);
+
+        let is_referenced = raw_texts
+            .iter()
+            .chain(decoded_texts.iter())
+            .any(|text| text.contains(sub_path) || text.contains(base_name));
+
+        if !is_referenced {
+            total_bytes = total_bytes.saturating_add(item.byte_length);
+            unused.push(item);
+        }
+    }
+
+    unused.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(UnusedAttachmentsReport {
+        files: unused,
+        total_bytes,
+    })
+}
+
+fn trash_unused_attachments_in_vault(
+    vault_root: &Path,
+) -> Result<TrashUnusedAttachmentsResult, String> {
+    let report = scan_unused_attachments_in_vault(vault_root)?;
+    let mut trashed_count = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut failed_count = 0usize;
+
+    for item in report.files {
+        match resolve_existing_path(vault_root, &item.relative_path)
+            .and_then(|target| trash::delete(&target).map_err(|e| format!("{e}")))
+        {
+            Ok(()) => {
+                trashed_count += 1;
+                freed_bytes = freed_bytes.saturating_add(item.byte_length);
+            }
+            Err(_) => {
+                failed_count += 1;
+            }
+        }
+    }
+
+    Ok(TrashUnusedAttachmentsResult {
+        trashed_count,
+        freed_bytes,
+        failed_count,
+    })
+}
+
+#[tauri::command]
+pub async fn open_attachments_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let vault_root = require_vault_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = ensure_attachments_dir(&vault_root)?;
+        open_path_in_file_manager(&dir)
+    })
+    .await
+    .map_err(|e| format!("Failed to open attachments folder: {e}"))?
+}
+
+#[tauri::command]
+pub async fn scan_unused_attachments(
+    state: State<'_, AppState>,
+) -> Result<UnusedAttachmentsReport, String> {
+    let vault_root = require_vault_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || scan_unused_attachments_in_vault(&vault_root))
+        .await
+        .map_err(|e| format!("Failed to scan unused attachments: {e}"))?
+}
+
+#[tauri::command]
+pub async fn trash_unused_attachments(
+    state: State<'_, AppState>,
+) -> Result<TrashUnusedAttachmentsResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || trash_unused_attachments_in_vault(&vault_root))
+        .await
+        .map_err(|e| format!("Failed to clean unused attachments: {e}"))?
 }
 
 #[tauri::command]
@@ -992,20 +1579,25 @@ fn rename_entry_in_vault(
 }
 
 #[tauri::command]
-pub fn rename_entry(
+pub async fn rename_entry(
     state: State<'_, AppState>,
     from_relative_path: String,
     to_relative_path: String,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    let renamed = rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)?;
-    let _ = remap_vault_bookmarks(
-        &vault_root,
-        &from_relative_path,
-        &renamed,
-        Some(&state.self_writes),
-    );
-    Ok(renamed)
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        let renamed = rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)?;
+        let _ = remap_vault_bookmarks(
+            &vault_root,
+            &from_relative_path,
+            &renamed,
+            Some(self_writes.as_ref()),
+        );
+        Ok(renamed)
+    })
+    .await
+    .map_err(|e| format!("Rename task failed: {e}"))?
 }
 
 fn move_entry_in_vault(
@@ -1038,20 +1630,25 @@ fn move_entry_in_vault(
 }
 
 #[tauri::command]
-pub fn move_entry(
+pub async fn move_entry(
     state: State<'_, AppState>,
     source_rel_path: String,
     target_dir_rel_path: String,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    let moved = move_entry_in_vault(&vault_root, &source_rel_path, &target_dir_rel_path)?;
-    let _ = remap_vault_bookmarks(
-        &vault_root,
-        &source_rel_path,
-        &moved,
-        Some(&state.self_writes),
-    );
-    Ok(moved)
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        let moved = move_entry_in_vault(&vault_root, &source_rel_path, &target_dir_rel_path)?;
+        let _ = remap_vault_bookmarks(
+            &vault_root,
+            &source_rel_path,
+            &moved,
+            Some(self_writes.as_ref()),
+        );
+        Ok(moved)
+    })
+    .await
+    .map_err(|e| format!("Move task failed: {e}"))?
 }
 
 fn delete_entry_permanently_in_vault(vault_root: &Path, rel_path: &str) -> Result<(), String> {
@@ -1234,40 +1831,61 @@ where
 }
 
 #[tauri::command]
-pub fn trash_entry(state: State<'_, AppState>, rel_path: String) -> Result<TrashedEntryInfo, String> {
+pub async fn trash_entry(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<TrashedEntryInfo, String> {
     let vault_root = require_vault_root(&state)?;
-    let normalized = format_rel_path(&parse_safe_relative_components(&rel_path)?);
-    let deleted_at_sec = unix_now_secs();
-    trash_entry_in_vault_with(&vault_root, &normalized, os_trash_delete)?;
-    let _ = prune_vault_bookmarks(&vault_root, &normalized, Some(&state.self_writes));
-    Ok(TrashedEntryInfo {
-        relative_path: normalized,
-        deleted_at_sec,
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized = format_rel_path(&parse_safe_relative_components(&rel_path)?);
+        let deleted_at_sec = unix_now_secs();
+        trash_entry_in_vault_with(&vault_root, &normalized, os_trash_delete)?;
+        let _ = prune_vault_bookmarks(&vault_root, &normalized, Some(self_writes.as_ref()));
+        Ok(TrashedEntryInfo {
+            relative_path: normalized,
+            deleted_at_sec,
+        })
     })
+    .await
+    .map_err(|e| format!("Trash task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn restore_trashed_entry(
+pub async fn restore_trashed_entry(
     state: State<'_, AppState>,
     rel_path: String,
     deleted_at_sec: i64,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    restore_trashed_entry_in_vault_with(
-        &vault_root,
-        &rel_path,
-        deleted_at_sec,
-        Some(&state.self_writes),
-        os_trash_restore,
-    )
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_trashed_entry_in_vault_with(
+            &vault_root,
+            &rel_path,
+            deleted_at_sec,
+            Some(self_writes.as_ref()),
+            os_trash_restore,
+        )
+    })
+    .await
+    .map_err(|e| format!("Restore trash task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn delete_entry_permanently(state: State<'_, AppState>, rel_path: String) -> Result<(), String> {
+pub async fn delete_entry_permanently(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<(), String> {
     let vault_root = require_vault_root(&state)?;
-    delete_entry_permanently_in_vault(&vault_root, &rel_path)?;
-    let _ = prune_vault_bookmarks(&vault_root, &rel_path, Some(&state.self_writes));
-    Ok(())
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_entry_permanently_in_vault(&vault_root, &rel_path)?;
+        let _ = prune_vault_bookmarks(&vault_root, &rel_path, Some(self_writes.as_ref()));
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Permanent delete task failed: {e}"))?
 }
 
 fn split_file_stem_ext(file_name: &str) -> (&str, &str) {
@@ -1405,26 +2023,31 @@ where
 }
 
 #[tauri::command]
-pub fn merge_notes(
+pub async fn merge_notes(
     state: State<'_, AppState>,
     source_rel_path: String,
     target_rel_path: String,
 ) -> Result<TrashedEntryInfo, String> {
     let vault_root = require_vault_root(&state)?;
-    let normalized_source = format_rel_path(&parse_safe_relative_components(&source_rel_path)?);
-    let deleted_at_sec = unix_now_secs();
-    merge_notes_in_vault_with(
-        &vault_root,
-        &normalized_source,
-        &target_rel_path,
-        Some(&state.self_writes),
-        os_trash_delete,
-    )?;
-    let _ = prune_vault_bookmarks(&vault_root, &normalized_source, Some(&state.self_writes));
-    Ok(TrashedEntryInfo {
-        relative_path: normalized_source,
-        deleted_at_sec,
+    let self_writes = Arc::clone(&state.self_writes);
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized_source = format_rel_path(&parse_safe_relative_components(&source_rel_path)?);
+        let deleted_at_sec = unix_now_secs();
+        merge_notes_in_vault_with(
+            &vault_root,
+            &normalized_source,
+            &target_rel_path,
+            Some(self_writes.as_ref()),
+            os_trash_delete,
+        )?;
+        let _ = prune_vault_bookmarks(&vault_root, &normalized_source, Some(self_writes.as_ref()));
+        Ok(TrashedEntryInfo {
+            relative_path: normalized_source,
+            deleted_at_sec,
+        })
     })
+    .await
+    .map_err(|e| format!("Merge task failed: {e}"))?
 }
 
 fn resolve_reveal_target(vault_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -1583,7 +2206,7 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
     if trimmed.starts_with('-')
         || trimmed
             .chars()
-            .any(|ch| ch.is_control() || ch.is_whitespace())
+            .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '"')
     {
         return Err(String::from("URL contains invalid characters"));
     }
@@ -1651,14 +2274,18 @@ pub async fn reveal_in_file_manager(
         .map_err(|e| format!("Reveal task failed: {e}"))?
 }
 
+fn get_entry_absolute_path_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, String> {
+    let target = resolve_existing_path(vault_root, rel_path)?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn get_entry_absolute_path(
     state: State<'_, AppState>,
     rel_path: String,
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    let target = resolve_existing_path(&vault_root, &rel_path)?;
-    Ok(target.to_string_lossy().into_owned())
+    get_entry_absolute_path_in_vault(&vault_root, &rel_path)
 }
 
 #[tauri::command]
@@ -1762,7 +2389,7 @@ mod tests {
             let _ = fs::remove_dir_all(&outside);
         }
 
-        let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, &[]).unwrap();
+        let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, false, &[]).unwrap();
         assert!(!tree.iter().any(|n| n.name == ".vaultn"));
         assert!(!tree.iter().any(|n| n.name == "sym.md"));
         assert!(tree.iter().any(|n| n.name == "alpha.md"));
@@ -1861,7 +2488,7 @@ mod tests {
             locked
         };
 
-        let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, &[]).unwrap();
+        let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, false, &[]).unwrap();
         assert!(!tree.iter().any(|n| n.name == ".vaultn"));
         assert!(tree.iter().any(|n| n.name == "visible.md"));
 
@@ -1890,11 +2517,11 @@ mod tests {
         fs::write(root.join(".env"), "SECRET=1").unwrap();
         fs::write(root.join("note.md"), "# Note").unwrap();
 
-        let default_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, &[]).unwrap();
+        let default_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, false, &[]).unwrap();
         assert_eq!(default_tree.len(), 1);
         assert_eq!(default_tree[0].name, "note.md");
 
-        let shown_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, &[]).unwrap();
+        let shown_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, false, &[]).unwrap();
         assert!(!shown_tree.iter().any(|n| n.name == ".vaultn"));
         assert!(!shown_tree.iter().any(|n| n.name.starts_with(".vaultn-tmp-")));
         assert!(shown_tree.iter().any(|n| n.name == ".git"));
@@ -2021,7 +2648,7 @@ mod tests {
             String::from("node_modules"),
             String::from("archive/drafts"),
         ];
-        let asc = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, &excluded).unwrap();
+        let asc = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, false, &excluded).unwrap();
         assert!(!asc.iter().any(|n| n.name == "node_modules"));
         let archive = asc.iter().find(|n| n.name == "archive").unwrap();
         let archive_children = archive.children.as_ref().unwrap();
@@ -2031,7 +2658,7 @@ mod tests {
         let names_asc: Vec<&str> = asc.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names_asc, vec!["archive", "notes", "alpha.md", "zeta.md"]);
 
-        let desc = collect_tree(&root, &[], 0, SortOrder::NameDesc, false, &excluded).unwrap();
+        let desc = collect_tree(&root, &[], 0, SortOrder::NameDesc, false, false, &excluded).unwrap();
         let names_desc: Vec<&str> = desc.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names_desc, vec!["notes", "archive", "zeta.md", "alpha.md"]);
 
@@ -2370,5 +2997,157 @@ mod tests {
         let uri = percent_encode_unix_path_bytes("/tmp/my vault/not ö'1.md".as_bytes());
         assert_eq!(uri, "file:///tmp/my%20vault/not%20%C3%B6%271.md");
         assert_eq!(escape_gvariant_single_quoted("a'b\\c"), "a\\'b\\\\c");
+    }
+
+    #[test]
+    fn save_attachment_and_read_binary_enforce_vault_safety_and_deduplicate() {
+        let root = make_temp_dir("attachments");
+        let registry = SelfWriteRegistry::default();
+
+        let first =
+            save_attachment_in_vault(&root, "Screen Shot (1).PNG", b"\x89PNG\r\n\x1a\nhello", Some(&registry))
+                .unwrap();
+        assert_eq!(first, "attachments/Screen Shot -1.png");
+
+        // Second save with the same name allocates a `-1` suffix without overwriting
+        let second =
+            save_attachment_in_vault(&root, "Screen Shot (1).PNG", b"\x89PNG\r\n\x1a\nworld", Some(&registry))
+                .unwrap();
+        assert_eq!(second, "attachments/Screen Shot -1-1.png");
+
+        let read_back = read_binary_file_in_vault(&root, &first).unwrap();
+        assert_eq!(read_back, b"\x89PNG\r\n\x1a\nhello");
+        assert!(registry.is_suppressed(&root.join(&first), &sha256_hex(&read_back)));
+
+        // Disallowed extensions and empty payloads are rejected
+        assert!(save_attachment_in_vault(&root, "evil.exe", b"mz", None).is_err());
+        assert!(save_attachment_in_vault(&root, "index.html", b"<script>", None).is_err());
+        assert!(save_attachment_in_vault(&root, "empty.png", b"", None).is_err());
+
+        // Traversal, internal `.vaultn`, and non-media extensions are rejected
+        assert!(read_binary_file_in_vault(&root, "../secret.png").is_err());
+        assert!(read_binary_file_in_vault(&root, ".vaultn/settings.json").is_err());
+        fs::write(root.join("secret.key"), b"private").unwrap();
+        assert!(read_binary_file_in_vault(&root, "secret.key").is_err());
+
+        // Reserved OS filenames fall back safely to `attachment.<ext>`
+        let reserved = save_attachment_in_vault(&root, "CON.pdf", b"%PDF-1.7", None).unwrap();
+        assert_eq!(reserved, "attachments/attachment.pdf");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attachments_folder_is_hidden_by_default_and_unused_scan_preserves_referenced() {
+        let root = make_temp_dir("unused-attachments");
+        let used = save_attachment_in_vault(&root, "my diagram.png", b"png-data", None).unwrap();
+        let orphan = save_attachment_in_vault(&root, "stale-shot.png", b"orphan-bytes", None).unwrap();
+        fs::write(
+            root.join("note.md"),
+            "See ![](attachments/my%20diagram.png) for details.\n",
+        )
+        .unwrap();
+
+        let hidden_tree =
+            collect_tree(&root, &[], 0, SortOrder::NameAsc, false, false, &[]).unwrap();
+        assert!(!hidden_tree.iter().any(|n| n.name == "attachments"));
+
+        let visible_tree =
+            collect_tree(&root, &[], 0, SortOrder::NameAsc, false, true, &[]).unwrap();
+        assert!(visible_tree.iter().any(|n| n.name == "attachments"));
+
+        let report = scan_unused_attachments_in_vault(&root).unwrap();
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].relative_path, orphan);
+        assert_eq!(report.total_bytes, b"orphan-bytes".len() as u64);
+        assert!(!report.files.iter().any(|f| f.relative_path == used));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_dropped_attachments_copies_valid_media_and_rejects_unsupported() {
+        let vault_root = make_temp_dir("drop-vault");
+        let external = make_temp_dir("drop-src");
+
+        let img_src = external.join("chart.png");
+        let pdf_src = external.join("manual.pdf");
+        let bad_src = external.join("archive.zip");
+        fs::write(&img_src, b"\x89PNG\r\n\x1a\nok").unwrap();
+        fs::write(&pdf_src, b"%PDF-1.7\n").unwrap();
+        fs::write(&bad_src, b"PK\x03\x04").unwrap();
+
+        let registry = SelfWriteRegistry::default();
+        let res = import_dropped_attachments_in_vault(
+            &vault_root,
+            &[img_src, pdf_src, bad_src],
+            Some(&registry),
+        );
+        assert_eq!(
+            res.saved_paths,
+            vec![
+                String::from("attachments/chart.png"),
+                String::from("attachments/manual.pdf"),
+            ]
+        );
+        assert_eq!(res.errors.len(), 1);
+        assert!(res.errors[0].contains("Unsupported"));
+        assert!(vault_root.join("attachments/chart.png").is_file());
+        assert!(vault_root.join("attachments/manual.pdf").is_file());
+
+        let _ = fs::remove_dir_all(&vault_root);
+        let _ = fs::remove_dir_all(&external);
+    }
+
+    #[test]
+    fn parse_file_uris_handles_gnome_copied_files_and_percent_encoding() {
+        let lines = vec![
+            String::from("copy"),
+            String::from("# comment"),
+            String::from("file:///tmp/my%20doc%20%281%29.pdf"),
+            String::from("file://localhost/tmp/photo.png"),
+            String::from("https://example.com/ignored.png"),
+        ];
+        let parsed = parse_file_uris_to_paths(&lines);
+        assert_eq!(
+            parsed,
+            vec![
+                PathBuf::from("/tmp/my doc (1).pdf"),
+                PathBuf::from("/tmp/photo.png"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_font_family_lines_deduplicates_sorts_and_sanitizes_injection() {
+        let raw = "Ubuntu, DejaVu Sans\nubuntu\nFira Code; color: red\n  \nJetBrains Mono, Arial\n";
+        let parsed = parse_font_family_lines(raw);
+        assert_eq!(
+            parsed,
+            vec![
+                String::from("Arial"),
+                String::from("DejaVu Sans"),
+                String::from("JetBrains Mono"),
+                String::from("Ubuntu"),
+            ]
+        );
+    }
+
+    #[test]
+    fn get_entry_absolute_path_enforces_vault_boundary_and_rejects_meta() {
+        let root = make_temp_dir("abs-path");
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::create_dir_all(root.join(".vaultn")).unwrap();
+        fs::write(root.join("notes/hello.md"), "# Hi").unwrap();
+        fs::write(root.join(".vaultn/settings.json"), "{}").unwrap();
+
+        let ok = get_entry_absolute_path_in_vault(&root, "notes/hello.md").unwrap();
+        assert_eq!(PathBuf::from(&ok), root.join("notes/hello.md"));
+
+        assert!(get_entry_absolute_path_in_vault(&root, "../outside.md").is_err());
+        assert!(get_entry_absolute_path_in_vault(&root, ".vaultn/settings.json").is_err());
+        assert!(get_entry_absolute_path_in_vault(&root, "missing.md").is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

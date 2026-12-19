@@ -7,7 +7,18 @@ import {
   type CommandRegistry,
 } from "../core/commandRegistry";
 import type { EditorSessionStore } from "../core/editorSessionStore";
+import {
+  buildClipboardAttachmentName,
+  formatAttachmentMarkdown,
+  isPdfFile,
+  MAX_ATTACHMENT_BYTES,
+  type VaultMediaCache,
+} from "../core/mediaFiles";
 import type { UnifiedUndoManager } from "../core/unifiedUndoManager";
+import type {
+  ImageContextMenuRequest,
+  InlineImagePreviewOptions,
+} from "../editor/imageWidget";
 import {
   applyInlineFormat,
   applyInternalLink,
@@ -48,9 +59,15 @@ import {
   composeRenamedNoteFileName,
   splitNoteTitleAndExtension,
 } from "../lib/relativePath";
+import { vaultFs } from "../lib/vaultFs";
 import type { SplitDirection } from "../core/layoutTree";
-import type { DocumentState, EditorSettings } from "../types/vault";
+import type {
+  ConsumeDroppedAttachmentsResult,
+  DocumentState,
+  EditorSettings,
+} from "../types/vault";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { isVaultnTabDrag } from "./TabBar";
 import {
   BoldIcon,
   BookmarkIcon,
@@ -68,6 +85,7 @@ import {
   HeadingIcon,
   HighlightIcon,
   HorizontalRuleIcon,
+  ImageIcon,
   ItalicIcon,
   LinkIcon,
   ListBulletIcon,
@@ -94,9 +112,15 @@ interface EditorPaneProps {
   doc: DocumentState;
   editorSettings: EditorSettings;
   editorSessionStore: EditorSessionStore;
+  mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onSaveAttachment: (fileName: string, data: Uint8Array) => Promise<string>;
+  onConsumeDroppedAttachments: (
+    dropId: string,
+  ) => Promise<ConsumeDroppedAttachmentsResult>;
+  onImportClipboardFiles: () => Promise<ConsumeDroppedAttachmentsResult>;
   onRenameNote: (
     relativePath: string,
     newFileName: string,
@@ -140,22 +164,67 @@ function resolveEditorLinkAtPointer(
   relativePath: string,
 ): { target: ResolvedLinkTarget; pos: number; from: number; to: number } | null {
   const targetEl = eventTargetToElement(event.target);
-  if (!targetEl?.closest(".cm-lp-link")) {
+  const linkEl = targetEl?.closest<HTMLElement>(".cm-lp-link");
+  if (!linkEl) {
     return null;
   }
   const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-  if (pos === null) {
+  if (pos !== null) {
+    const span = extractLinkSpanAtPos(view.state, pos);
+    if (span) {
+      const target = classifyLinkTarget(span.target, relativePath);
+      if (target) {
+        return { target, pos, from: span.from, to: span.to };
+      }
+    }
+  }
+  const attrHref = linkEl.dataset.linkHref;
+  if (attrHref) {
+    const target = classifyLinkTarget(attrHref, relativePath);
+    if (target) {
+      const fallbackPos = pos ?? view.posAtDOM(linkEl);
+      return {
+        target,
+        pos: fallbackPos,
+        from: fallbackPos,
+        to: fallbackPos,
+      };
+    }
+  }
+  return null;
+}
+
+function matchHostDropPoint(
+  host: HTMLElement,
+  rawX: number,
+  rawY: number,
+): { x: number; y: number } | null {
+  const rect = host.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
     return null;
   }
-  const span = extractLinkSpanAtPos(view.state, pos);
-  if (!span) {
-    return null;
+  if (
+    rawX >= rect.left &&
+    rawX <= rect.right &&
+    rawY >= rect.top &&
+    rawY <= rect.bottom
+  ) {
+    return { x: rawX, y: rawY };
   }
-  const target = classifyLinkTarget(span.target, relativePath);
-  if (!target) {
-    return null;
+  const dpr = window.devicePixelRatio || 1;
+  if (dpr > 1) {
+    const lx = rawX / dpr;
+    const ly = rawY / dpr;
+    if (
+      lx >= rect.left &&
+      lx <= rect.right &&
+      ly >= rect.top &&
+      ly <= rect.bottom
+    ) {
+      return { x: lx, y: ly };
+    }
   }
-  return { target, pos, from: span.from, to: span.to };
+  return null;
 }
 
 async function copyTextWithFallback(text: string): Promise<void> {
@@ -180,9 +249,13 @@ export function EditorPane({
   doc,
   editorSettings,
   editorSessionStore,
+  mediaCache,
   commandRegistry,
   undoManager,
   onChangeContent,
+  onSaveAttachment,
+  onConsumeDroppedAttachments,
+  onImportClipboardFiles,
   onRenameNote,
   onOpenLink,
   isBookmarked,
@@ -216,8 +289,17 @@ export function EditorPane({
 
   const onChangeContentRef = useRef(onChangeContent);
   onChangeContentRef.current = onChangeContent;
+  const onSaveAttachmentRef = useRef(onSaveAttachment);
+  onSaveAttachmentRef.current = onSaveAttachment;
+  const onConsumeDroppedAttachmentsRef = useRef(onConsumeDroppedAttachments);
+  onConsumeDroppedAttachmentsRef.current = onConsumeDroppedAttachments;
+  const onImportClipboardFilesRef = useRef(onImportClipboardFiles);
+  onImportClipboardFilesRef.current = onImportClipboardFiles;
+  const lastOsDragPointRef = useRef<{ x: number; y: number } | null>(null);
   const onOpenLinkRef = useRef(onOpenLink);
   onOpenLinkRef.current = onOpenLink;
+  const mediaCacheRef = useRef(mediaCache);
+  mediaCacheRef.current = mediaCache;
   const docContentRef = useRef(doc.content);
   docContentRef.current = doc.content;
   const loadFailedRef = useRef(doc.loadFailed);
@@ -234,7 +316,11 @@ export function EditorPane({
     () => splitNoteTitleAndExtension(doc.relativePath).title,
   );
   const [titleError, setTitleError] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
   const [menuState, setMenuState] = useState<EditorContextMenuState | null>(null);
+  const [imageMenuState, setImageMenuState] =
+    useState<ImageContextMenuRequest | null>(null);
   const [moreMenuPos, setMoreMenuPos] = useState<{ x: number; y: number } | null>(
     null,
   );
@@ -254,11 +340,227 @@ export function EditorPane({
 
   useEffect(() => {
     setMenuState(null);
+    setImageMenuState(null);
     setMoreMenuPos(null);
     setTitleError(null);
+    setAttachmentError(null);
+    setIsFileDragOver(false);
     setTitleDraft(splitNoteTitleAndExtension(doc.relativePath).title);
     setEditorModeState(editorSessionStore.getMode(doc.relativePath));
   }, [doc.relativePath, editorSessionStore]);
+
+  const buildImagePreviewOptions = useCallback(
+    (notePath: string): InlineImagePreviewOptions => ({
+      noteRelativePath: notePath,
+      peekImage: (relPath) => mediaCacheRef.current.peek(relPath)?.blobUrl,
+      loadImage: (relPath) =>
+        mediaCacheRef.current.getBlobEntry(relPath).then((entry) => entry.blobUrl),
+      onOpenImage: (relPath) => {
+        onOpenLinkRef.current({ kind: "relative", relativePath: relPath });
+      },
+      onContextMenuImage: (info) => {
+        setMenuState(null);
+        setMoreMenuPos(null);
+        setImageMenuState(info);
+      },
+    }),
+    [],
+  );
+
+  const insertAttachmentFiles = useCallback(
+    async (
+      view: EditorView,
+      notePath: string,
+      files: readonly File[],
+      dropOffset?: number,
+    ) => {
+      if (loadFailedRef.current || editorModeRef.current === "reading") {
+        return;
+      }
+      setAttachmentError(null);
+
+      const snippets: string[] = [];
+      const errors: string[] = [];
+
+      for (const file of files) {
+        const targetName = buildClipboardAttachmentName(file);
+        if (!targetName) {
+          errors.push(`Unsupported attachment type: ${file.name || file.type || "unknown"}`);
+          continue;
+        }
+        if (file.size <= 0) {
+          errors.push(`Attachment is empty: ${file.name || targetName}`);
+          continue;
+        }
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          errors.push(
+            `${file.name || targetName} exceeds the ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB limit.`,
+          );
+          continue;
+        }
+
+        try {
+          const buffer = await file.arrayBuffer();
+          const savedPath = await onSaveAttachmentRef.current(
+            targetName,
+            new Uint8Array(buffer),
+          );
+          snippets.push(formatAttachmentMarkdown(notePath, savedPath));
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      if (errors.length > 0) {
+        setAttachmentError(errors[0]);
+      }
+
+      if (snippets.length === 0) {
+        return;
+      }
+
+      // Ensure view is still mounted for the same document before dispatching.
+      if (viewRef.current !== view) {
+        return;
+      }
+
+      const insertText = snippets.join("\n");
+      const sel = view.state.selection.main;
+      const from =
+        dropOffset !== undefined
+          ? Math.max(0, Math.min(dropOffset, view.state.doc.length))
+          : sel.from;
+      const to = dropOffset !== undefined ? from : sel.to;
+
+      view.dispatch({
+        changes: { from, to, insert: insertText },
+        selection: { anchor: from + insertText.length },
+        scrollIntoView: true,
+      });
+      view.focus();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let active = true;
+    let unlistenDragState: (() => void) | null = null;
+    let unlistenFileDrop: (() => void) | null = null;
+    const notePath = doc.relativePath;
+
+    void vaultFs
+      .subscribeOsDragState((payload) => {
+        if (!active) return;
+        const host = hostRef.current;
+        if (
+          !payload.active ||
+          !host ||
+          loadFailedRef.current ||
+          editorModeRef.current === "reading"
+        ) {
+          lastOsDragPointRef.current = null;
+          setIsFileDragOver(false);
+          return;
+        }
+        const hit = matchHostDropPoint(host, payload.x, payload.y);
+        if (hit) {
+          lastOsDragPointRef.current = hit;
+          setIsFileDragOver(true);
+        } else {
+          lastOsDragPointRef.current = null;
+          setIsFileDragOver(false);
+        }
+      })
+      .then((unlisten) => {
+        if (active) {
+          unlistenDragState = unlisten;
+        } else {
+          unlisten();
+        }
+      });
+
+    void vaultFs
+      .subscribeOsFileDrop((payload) => {
+        if (!active) return;
+        const prevPoint = lastOsDragPointRef.current;
+        lastOsDragPointRef.current = null;
+        setIsFileDragOver(false);
+
+        const host = hostRef.current;
+        const view = viewRef.current;
+        if (
+          !host ||
+          !view ||
+          loadFailedRef.current ||
+          editorModeRef.current === "reading"
+        ) {
+          return;
+        }
+
+        const directHit = matchHostDropPoint(host, payload.x, payload.y);
+        const isZeroCoordFallback =
+          payload.x === 0 &&
+          payload.y === 0 &&
+          document.querySelectorAll(".editor-cm-host").length === 1;
+        const dropPoint =
+          directHit ??
+          (payload.x === 0 && payload.y === 0 ? prevPoint : null);
+        if (!dropPoint && !isZeroCoordFallback) {
+          return;
+        }
+
+        const dropOffset = dropPoint
+          ? (view.posAtCoords({ x: dropPoint.x, y: dropPoint.y }) ??
+              view.state.selection.main.from)
+          : view.state.selection.main.from;
+
+        setAttachmentError(null);
+        void onConsumeDroppedAttachmentsRef
+          .current(payload.dropId)
+          .then((result) => {
+            if (!active || viewRef.current !== view) {
+              return;
+            }
+            if (result.errors.length > 0) {
+              setAttachmentError(result.errors[0]);
+            }
+            if (result.savedPaths.length === 0) {
+              return;
+            }
+            const insertText = result.savedPaths
+              .map((savedPath) => formatAttachmentMarkdown(notePath, savedPath))
+              .join("\n");
+            const safeFrom = Math.max(
+              0,
+              Math.min(dropOffset, view.state.doc.length),
+            );
+            view.dispatch({
+              changes: { from: safeFrom, to: safeFrom, insert: insertText },
+              selection: { anchor: safeFrom + insertText.length },
+              scrollIntoView: true,
+            });
+            view.focus();
+          })
+          .catch((err) => {
+            if (!active) return;
+            setAttachmentError(err instanceof Error ? err.message : String(err));
+          });
+      })
+      .then((unlisten) => {
+        if (active) {
+          unlistenFileDrop = unlisten;
+        } else {
+          unlisten();
+        }
+      });
+
+    return () => {
+      active = false;
+      lastOsDragPointRef.current = null;
+      unlistenDragState?.();
+      unlistenFileDrop?.();
+    };
+  }, [doc.relativePath]);
 
   const commitInlineTitle = useCallback(
     async (focusEditorAfter: boolean) => {
@@ -347,13 +649,15 @@ export function EditorPane({
           scope: "vault",
           label: `Edit ${noteLabel}`,
           revealResourcePath: relativePath,
-          undo: () => {
-            editorSessionStore.undoDocument(relativePath, (path, content) => {
+          undo: (resolvedPath) => {
+            const targetPath = resolvedPath ?? relativePath;
+            editorSessionStore.undoDocument(targetPath, (path, content) => {
               onChangeContentRef.current(path, content);
             });
           },
-          redo: () => {
-            editorSessionStore.redoDocument(relativePath, (path, content) => {
+          redo: (resolvedPath) => {
+            const targetPath = resolvedPath ?? relativePath;
+            editorSessionStore.redoDocument(targetPath, (path, content) => {
               onChangeContentRef.current(path, content);
             });
           },
@@ -431,6 +735,101 @@ export function EditorPane({
         onOpenLinkRef.current(pending.target);
         return true;
       },
+      paste: (event, view) => {
+        if (loadFailedRef.current || editorModeRef.current === "reading") {
+          return false;
+        }
+        const clipboard = event.clipboardData;
+        if (!clipboard) {
+          return false;
+        }
+        const pastedFiles: File[] = [];
+        if (clipboard.files && clipboard.files.length > 0) {
+          for (const file of Array.from(clipboard.files)) {
+            if (buildClipboardAttachmentName(file)) {
+              pastedFiles.push(file);
+            }
+          }
+        } else if (clipboard.items && clipboard.items.length > 0) {
+          for (const item of Array.from(clipboard.items)) {
+            if (item.kind !== "file") continue;
+            const file = item.getAsFile();
+            if (file && buildClipboardAttachmentName(file)) {
+              pastedFiles.push(file);
+            }
+          }
+        }
+        if (pastedFiles.length > 0) {
+          event.preventDefault();
+          void insertAttachmentFiles(view, relativePath, pastedFiles);
+          return true;
+        }
+
+        const types = Array.from(clipboard.types ?? []);
+        const plainText = clipboard.getData("text/plain") ?? "";
+        const trimmedPlain = plainText.trim();
+        const hasFileUriType =
+          types.includes("text/uri-list") ||
+          types.includes("x-special/gnome-copied-files");
+        const looksLikeFilePathPaste =
+          trimmedPlain === "" ||
+          /^file:\/\//i.test(trimmedPlain) ||
+          /^(?:\/|[a-zA-Z]:\\).+\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif|pdf)$/i.test(
+            trimmedPlain,
+          );
+
+        if (!hasFileUriType && !looksLikeFilePathPaste) {
+          return false;
+        }
+
+        event.preventDefault();
+        setAttachmentError(null);
+        void onImportClipboardFilesRef
+          .current()
+          .then((result) => {
+            if (viewRef.current !== view) {
+              return;
+            }
+            if (result.errors.length > 0) {
+              setAttachmentError(result.errors[0]);
+            }
+            if (result.savedPaths.length > 0) {
+              const insertText = result.savedPaths
+                .map((savedPath) =>
+                  formatAttachmentMarkdown(relativePath, savedPath),
+                )
+                .join("\n");
+              const sel = view.state.selection.main;
+              view.dispatch({
+                changes: { from: sel.from, to: sel.to, insert: insertText },
+                selection: { anchor: sel.from + insertText.length },
+                scrollIntoView: true,
+              });
+              view.focus();
+              return;
+            }
+            if (result.errors.length === 0 && plainText.length > 0) {
+              const sel = view.state.selection.main;
+              view.dispatch({
+                changes: { from: sel.from, to: sel.to, insert: plainText },
+                selection: { anchor: sel.from + plainText.length },
+                scrollIntoView: true,
+              });
+              view.focus();
+            }
+          })
+          .catch(() => {
+            if (viewRef.current === view && plainText.length > 0) {
+              const sel = view.state.selection.main;
+              view.dispatch({
+                changes: { from: sel.from, to: sel.to, insert: plainText },
+                selection: { anchor: sel.from + plainText.length },
+                scrollIntoView: true,
+              });
+            }
+          });
+        return true;
+      },
     });
 
     const initialSettings = editorSettingsRef.current;
@@ -438,6 +837,7 @@ export function EditorPane({
       readOnly: initialLoadFailed,
       mode: initialMode,
       editorSettings: initialSettings,
+      imagePreview: buildImagePreviewOptions(relativePath),
       extraExtensions: [
         updateListener,
         linkDomHandlers,
@@ -492,7 +892,14 @@ export function EditorPane({
         appliedBehaviorRef.current = null;
       }
     };
-  }, [doc.relativePath, doc.isLoading, editorSessionStore, undoManager]);
+  }, [
+    buildImagePreviewOptions,
+    doc.relativePath,
+    doc.isLoading,
+    editorSessionStore,
+    insertAttachmentFiles,
+    undoManager,
+  ]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -535,7 +942,10 @@ export function EditorPane({
     view.dispatch({
       effects: [
         bundle.modeCompartment.reconfigure(
-          createMarkdownModeExtension(editorMode),
+          createMarkdownModeExtension(
+            editorMode,
+            buildImagePreviewOptions(doc.relativePath),
+          ),
         ),
         bundle.readOnlyCompartment.reconfigure([
           EditorState.readOnly.of(isReadOnly),
@@ -543,7 +953,7 @@ export function EditorPane({
         ]),
       ],
     });
-  }, [doc.loadFailed, doc.relativePath, editorMode]);
+  }, [buildImagePreviewOptions, doc.loadFailed, doc.relativePath, editorMode]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -687,6 +1097,30 @@ export function EditorPane({
 
   const closeMoreMenu = useCallback(() => {
     setMoreMenuPos(null);
+  }, []);
+
+  const closeImageMenu = useCallback(() => {
+    setImageMenuState(null);
+  }, []);
+
+  const removeImageLineFromNote = useCallback((lineFrom: number, lineTo: number) => {
+    const view = viewRef.current;
+    if (!view || view.state.readOnly) {
+      return;
+    }
+    const safeFrom = Math.max(0, Math.min(lineFrom, view.state.doc.length));
+    const safeTo = Math.max(safeFrom, Math.min(lineTo, view.state.doc.length));
+    const line = view.state.doc.lineAt(safeFrom);
+    const deleteTo =
+      line.number < view.state.doc.lines && safeTo === line.to
+        ? line.to + 1
+        : safeTo;
+    view.dispatch({
+      changes: { from: safeFrom, to: deleteTo, insert: "" },
+      selection: { anchor: safeFrom },
+      scrollIntoView: true,
+    });
+    view.focus();
   }, []);
 
   if (doc.isLoading) {
@@ -1137,6 +1571,111 @@ export function EditorPane({
       ]
     : [];
 
+  const imageMenuItems: ContextMenuEntry[] = imageMenuState
+    ? [
+        {
+          kind: "item",
+          id: "img-open",
+          label: isPdfFile(imageMenuState.relativePath) ? "Open PDF" : "Open Image",
+          icon: ImageIcon,
+          onSelect: () => {
+            onOpenLink({
+              kind: "relative",
+              relativePath: imageMenuState.relativePath,
+            });
+          },
+        },
+        ...(editorMode === "live"
+          ? [
+              {
+                kind: "item" as const,
+                id: "img-edit-md",
+                label: "Edit Markdown",
+                icon: EditIcon,
+                onSelect: () => {
+                  const view = viewRef.current;
+                  if (!view) return;
+                  const pos = Math.max(
+                    0,
+                    Math.min(imageMenuState.lineFrom, view.state.doc.length),
+                  );
+                  view.dispatch({
+                    selection: { anchor: pos },
+                    scrollIntoView: true,
+                  });
+                  view.focus();
+                },
+              },
+            ]
+          : []),
+        { kind: "separator", id: "img-sep-path" },
+        {
+          kind: "item",
+          id: "img-copy-rel",
+          label: "Copy Relative Path",
+          icon: CopyIcon,
+          onSelect: () => {
+            void copyTextWithFallback(imageMenuState.relativePath);
+          },
+        },
+        {
+          kind: "item",
+          id: "img-copy-full",
+          label: "Copy Full Path",
+          icon: CopyIcon,
+          onSelect: () => {
+            void onGetFullPath(imageMenuState.relativePath)
+              .then((fullPath) => copyTextWithFallback(fullPath))
+              .catch(() => copyTextWithFallback(imageMenuState.relativePath));
+          },
+        },
+        {
+          kind: "item",
+          id: "img-reveal-explorer",
+          label: "Reveal in Explorer",
+          icon: FolderIcon,
+          onSelect: () => onRevealInExplorer(imageMenuState.relativePath),
+        },
+        {
+          kind: "item",
+          id: "img-reveal-fm",
+          label: "Reveal in File Manager",
+          icon: RevealFileIcon,
+          onSelect: () => onRevealInFileManager(imageMenuState.relativePath),
+        },
+        ...(!isReadOnlyMode
+          ? [
+              { kind: "separator" as const, id: "img-sep-delete" },
+              {
+                kind: "item" as const,
+                id: "img-remove-note",
+                label: "Remove from Note",
+                icon: TrashIcon,
+                onSelect: () =>
+                  removeImageLineFromNote(
+                    imageMenuState.lineFrom,
+                    imageMenuState.lineTo,
+                  ),
+              },
+              {
+                kind: "item" as const,
+                id: "img-remove-and-trash",
+                label: "Remove & Move File to Trash",
+                icon: TrashIcon,
+                danger: true,
+                onSelect: () => {
+                  removeImageLineFromNote(
+                    imageMenuState.lineFrom,
+                    imageMenuState.lineTo,
+                  );
+                  onTrashNote(imageMenuState.relativePath);
+                },
+              },
+            ]
+          : []),
+      ]
+    : [];
+
   return (
     <div className="pane-host">
       <div className="editor-floating-controls">
@@ -1260,6 +1799,21 @@ export function EditorPane({
         </div>
       )}
 
+      {attachmentError && (
+        <div className="editor-conflict-bar is-deleted" role="alert">
+          <span className="editor-conflict-text">{attachmentError}</span>
+          <div className="editor-conflict-actions">
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setAttachmentError(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {editorSettings.showInlineTitle && (
         <div className="editor-inline-title-wrap">
           <input
@@ -1320,7 +1874,45 @@ export function EditorPane({
 
       <div
         ref={hostRef}
-        className={`editor-cm-host${editorSettings.showInlineTitle ? "" : " is-no-inline-title"}`}
+        className={`editor-cm-host${editorSettings.showInlineTitle ? "" : " is-no-inline-title"}${isFileDragOver ? " is-file-drag-over" : ""}`}
+        onDragOver={(e) => {
+          if (isReadOnlyMode || isVaultnTabDrag(e.dataTransfer)) {
+            return;
+          }
+          if (!Array.from(e.dataTransfer.types).includes("Files")) {
+            return;
+          }
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          if (!isFileDragOver) {
+            setIsFileDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsFileDragOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          setIsFileDragOver(false);
+          if (isReadOnlyMode || isVaultnTabDrag(e.dataTransfer)) {
+            return;
+          }
+          const droppedFiles = Array.from(e.dataTransfer.files);
+          if (droppedFiles.length === 0) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          const view = viewRef.current;
+          if (!view) {
+            return;
+          }
+          const dropPos =
+            view.posAtCoords({ x: e.clientX, y: e.clientY }) ??
+            view.state.selection.main.from;
+          void insertAttachmentFiles(view, doc.relativePath, droppedFiles, dropPos);
+        }}
         onClick={(e) => {
           if (e.button !== 0 || e.ctrlKey || e.metaKey) {
             return;
@@ -1390,6 +1982,20 @@ export function EditorPane({
             : null
         }
         onClose={closeMoreMenu}
+      />
+
+      <ContextMenu
+        menu={
+          imageMenuState
+            ? {
+                x: imageMenuState.x,
+                y: imageMenuState.y,
+                label: "Image actions",
+                items: imageMenuItems,
+              }
+            : null
+        }
+        onClose={closeImageMenu}
       />
     </div>
   );
