@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CssSnippet, VaultTheme } from "../../types/vault";
+import {
+  areEditorSettingsEqual,
+  areVaultThemesEqual,
+} from "../appRuntime";
+import { DEFAULT_EDITOR_SETTINGS } from "../editorSettings";
 import { EventBus, type VaultnEvents } from "../eventBus";
 import { SnippetManager, selectActiveSnippets } from "../snippetManager";
 import {
@@ -134,6 +139,36 @@ describe("RGB themeEngine", () => {
 
     expect(saved).toEqual([t1, t3]);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("detects darkSurface and editor setting changes in equality helpers", () => {
+    expect(
+      areVaultThemesEqual(DEFAULT_VAULT_THEME, { ...DEFAULT_VAULT_THEME }),
+    ).toBe(true);
+    expect(
+      areVaultThemesEqual(DEFAULT_VAULT_THEME, {
+        ...DEFAULT_VAULT_THEME,
+        darkSurface: "midnight",
+      }),
+    ).toBe(false);
+    expect(
+      areVaultThemesEqual(DEFAULT_VAULT_THEME, {
+        ...DEFAULT_VAULT_THEME,
+        darkSurface: "slate",
+      }),
+    ).toBe(false);
+
+    expect(
+      areEditorSettingsEqual(DEFAULT_EDITOR_SETTINGS, {
+        ...DEFAULT_EDITOR_SETTINGS,
+      }),
+    ).toBe(true);
+    expect(
+      areEditorSettingsEqual(DEFAULT_EDITOR_SETTINGS, {
+        ...DEFAULT_EDITOR_SETTINGS,
+        showInlineTitle: !DEFAULT_EDITOR_SETTINGS.showInlineTitle,
+      }),
+    ).toBe(false);
   });
 });
 

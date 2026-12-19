@@ -1,6 +1,6 @@
 [package]
 name = "vaultn"
-version = "0.1.0"
+version = "0.3.6"
 description = "A lightweight, local-first Markdown note-taking app"
 authors = ["mebektas"]
 edition = "2024"
