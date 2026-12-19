@@ -20,7 +20,7 @@ pub const MIN_WINDOW_HEIGHT: u32 = 480;
 pub const MAX_WINDOW_DIMENSION: u32 = 16_384;
 pub const MAX_KEYBINDINGS: usize = 128;
 pub const MAX_KEYBINDING_CHARS: usize = 64;
-pub const MAX_DISABLED_SNIPPETS: usize = 64;
+pub const MAX_ENABLED_SNIPPETS: usize = 64;
 pub const MAX_RECENT_VAULTS: usize = 10;
 pub const MAX_EXCLUDED_FOLDERS: usize = 128;
 pub const MAX_EXCLUDED_FOLDER_CHARS: usize = 256;
@@ -872,7 +872,7 @@ pub struct VaultTheme {
     pub use_custom_accent: bool,
     pub accent_color: String,
     pub editor_font_size: u16,
-    pub disabled_snippets: Vec<String>,
+    pub enabled_snippets: Vec<String>,
 }
 
 impl Default for VaultTheme {
@@ -883,7 +883,7 @@ impl Default for VaultTheme {
             use_custom_accent: false,
             accent_color: String::from(DEFAULT_ACCENT_COLOR),
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
-            disabled_snippets: Vec::new(),
+            enabled_snippets: Vec::new(),
         }
     }
 }
@@ -895,14 +895,14 @@ impl VaultTheme {
             .editor_font_size
             .clamp(MIN_EDITOR_FONT_SIZE, MAX_EDITOR_FONT_SIZE);
 
-        let mut names: Vec<String> = std::mem::take(&mut self.disabled_snippets)
+        let mut names: Vec<String> = std::mem::take(&mut self.enabled_snippets)
             .into_iter()
             .filter(|name| is_valid_snippet_file_name(name))
             .collect();
         names.sort();
         names.dedup();
-        names.truncate(MAX_DISABLED_SNIPPETS);
-        self.disabled_snippets = names;
+        names.truncate(MAX_ENABLED_SNIPPETS);
+        self.enabled_snippets = names;
         self
     }
 }
@@ -1369,7 +1369,7 @@ mod tests {
             use_custom_accent: true,
             accent_color: String::from("  #1A88E0  "),
             editor_font_size: 99,
-            disabled_snippets: vec![
+            enabled_snippets: vec![
                 String::from("b.css"),
                 String::from("a.css"),
                 String::from("b.css"),
@@ -1383,7 +1383,7 @@ mod tests {
         assert_eq!(clean.mode, ThemeMode::Light);
         assert_eq!(clean.accent_color, "#1a88e0");
         assert_eq!(clean.editor_font_size, MAX_EDITOR_FONT_SIZE);
-        assert_eq!(clean.disabled_snippets, vec!["a.css", "b.css"]);
+        assert_eq!(clean.enabled_snippets, vec!["a.css", "b.css"]);
 
         let invalid_color = VaultTheme {
             accent_color: String::from("#fff; } body { display: none;"),
@@ -1395,13 +1395,13 @@ mod tests {
         assert_eq!(invalid_color.editor_font_size, MIN_EDITOR_FONT_SIZE);
 
         let many = VaultTheme {
-            disabled_snippets: (0..MAX_DISABLED_SNIPPETS + 10)
+            enabled_snippets: (0..MAX_ENABLED_SNIPPETS + 10)
                 .map(|i| format!("s{i:03}.css"))
                 .collect(),
             ..VaultTheme::default()
         }
         .sanitized();
-        assert_eq!(many.disabled_snippets.len(), MAX_DISABLED_SNIPPETS);
+        assert_eq!(many.enabled_snippets.len(), MAX_ENABLED_SNIPPETS);
     }
 
     #[test]

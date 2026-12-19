@@ -25,7 +25,7 @@ export interface UndoStep extends UndoStepInput {
 
 export interface UndoNotification {
   id: number;
-  kind: "undo" | "redo" | "error";
+  kind: "undo" | "redo" | "info" | "error";
   message: string;
 }
 
@@ -241,6 +241,15 @@ export class UnifiedUndoManager {
     if (this.undoStack.length !== prevUndo || this.redoStack.length !== prevRedo) {
       this.publish();
     }
+  }
+
+  notify(message: string, kind: "info" | "error" = "info"): void {
+    this.lastNotification = {
+      id: this.notificationSeq++,
+      kind,
+      message,
+    };
+    this.publish();
   }
 
   clearNotification(): void {

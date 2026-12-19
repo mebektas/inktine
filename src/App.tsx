@@ -595,7 +595,7 @@ export default function App() {
       vaultThemeRef.current = next;
       setVaultTheme(next);
       applyVaultThemeToDocument(next);
-      core.snippetManager.apply(snippetsRef.current, next.disabledSnippets);
+      core.snippetManager.apply(snippetsRef.current, next.enabledSnippets);
       core.themePersister.schedule(next);
     },
     [core.snippetManager, core.themePersister],
@@ -613,7 +613,7 @@ export default function App() {
         prev.useCustomAccent === next.useCustomAccent &&
         prev.accentColor === next.accentColor &&
         prev.editorFontSize === next.editorFontSize &&
-        areStringArraysEqual(prev.disabledSnippets, next.disabledSnippets)
+        areStringArraysEqual(prev.enabledSnippets, next.enabledSnippets)
       ) {
         return;
       }
@@ -660,7 +660,7 @@ export default function App() {
       const loaded = await core.vaultService.listCssSnippets();
       snippetsRef.current = loaded;
       setSnippets(loaded);
-      core.snippetManager.apply(loaded, vaultThemeRef.current.disabledSnippets);
+      core.snippetManager.apply(loaded, vaultThemeRef.current.enabledSnippets);
     } catch (err) {
       setSidebarError(formatError(err));
     }
@@ -671,13 +671,9 @@ export default function App() {
     if (!vaultRef.current) {
       return;
     }
-    const allSnippetNames = snippetsRef.current.map((s) => s.name);
     const nextTheme = sanitizeVaultTheme({
       ...vaultThemeRef.current,
-      disabledSnippets: [
-        ...vaultThemeRef.current.disabledSnippets,
-        ...allSnippetNames,
-      ],
+      enabledSnippets: [],
     });
     vaultThemeRef.current = nextTheme;
     setVaultTheme(nextTheme);
@@ -872,7 +868,7 @@ export default function App() {
       applyVaultThemeToDocument(theme);
       snippetsRef.current = loadedSnippets;
       setSnippets(loadedSnippets);
-      core.snippetManager.apply(loadedSnippets, theme.disabledSnippets);
+      core.snippetManager.apply(loadedSnippets, theme.enabledSnippets);
 
       if (restoreSavedLayout) {
         const isFileBacked = (viewType: string) =>
@@ -1088,14 +1084,14 @@ export default function App() {
           cur.useCustomAccent === next.useCustomAccent &&
           cur.accentColor === next.accentColor &&
           cur.editorFontSize === next.editorFontSize &&
-          areStringArraysEqual(cur.disabledSnippets, next.disabledSnippets)
+          areStringArraysEqual(cur.enabledSnippets, next.enabledSnippets)
         ) {
           return;
         }
         vaultThemeRef.current = next;
         setVaultTheme(next);
         applyVaultThemeToDocument(next);
-        core.snippetManager.apply(snippetsRef.current, next.disabledSnippets);
+        core.snippetManager.apply(snippetsRef.current, next.enabledSnippets);
       }),
       core.eventBus.on("tree:refreshed", ({ tree: nextTree }) => {
         treeRef.current = nextTree;
@@ -2195,6 +2191,7 @@ export default function App() {
         await core.vaultService.refreshTree();
         refreshSpotlightFileTags(duplicatedPath);
         await handleOpenFile(duplicatedPath, { openInNewTab: true });
+        core.undoManager.notify(`Duplicated "${baseNameFromRelativePath(relativePath)}"`);
         let trashedInfo: { relativePath: string; deletedAtSec: number } | null = null;
         core.undoManager.pushStep({
           label: `Duplicate "${baseNameFromRelativePath(relativePath)}"`,
@@ -2317,6 +2314,7 @@ export default function App() {
         await core.documentStore.flushAll();
         let trashed = await core.vaultService.trashEntry(relativePath);
         await core.vaultService.refreshTree();
+        core.undoManager.notify(`Moved "${baseNameFromRelativePath(relativePath)}" to Trash`);
         if (!isMacOS()) {
           core.undoManager.pushStep({
             label: `Move "${baseNameFromRelativePath(relativePath)}" to Trash`,
@@ -2848,6 +2846,9 @@ export default function App() {
     },
     onTrashNote: (relativePath) => {
       void handleTrashEntry(relativePath);
+    },
+    onNotify: (message, kind) => {
+      core.undoManager.notify(message, kind);
     },
     onReloadFromDisk: (relativePath) => {
       void core.documentStore.resolveConflictReload(relativePath);

@@ -1,5 +1,6 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
+import { findSearchMatches } from "../../editor/inNoteSearch";
 import {
   applyInlineFormatToTarget,
   applyInternalLinkToTarget,
@@ -271,5 +272,36 @@ describe("Markdown editor formatting commands", () => {
     const currencyTarget = createTarget("Costs $10 and $20 today", 0);
     expect(clearFormattingInTarget(currencyTarget)).toBe(false);
     expect(currencyTarget.state.doc.toString()).toBe("Costs $10 and $20 today");
+  });
+
+  it("finds in-note matches with case sensitivity, regex, and invalid-regex safety", () => {
+    const text = "Vaultn vaultn VAULTN 2026";
+    expect(
+      findSearchMatches(text, "vaultn", { caseSensitive: false, useRegex: false }),
+    ).toEqual({
+      matches: [
+        { from: 0, to: 6 },
+        { from: 7, to: 13 },
+        { from: 14, to: 20 },
+      ],
+      error: null,
+    });
+
+    expect(
+      findSearchMatches(text, "Vaultn", { caseSensitive: true, useRegex: false })
+        .matches,
+    ).toEqual([{ from: 0, to: 6 }]);
+
+    expect(
+      findSearchMatches(text, "\\d+", { caseSensitive: false, useRegex: true })
+        .matches,
+    ).toEqual([{ from: 21, to: 25 }]);
+
+    const bad = findSearchMatches(text, "[unclosed", {
+      caseSensitive: false,
+      useRegex: true,
+    });
+    expect(bad.matches).toEqual([]);
+    expect(bad.error).not.toBeNull();
   });
 });

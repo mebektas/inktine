@@ -134,7 +134,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       useCustomAccent: false,
       accentColor: "#0078d4",
       editorFontSize: 14,
-      disabledSnippets: [],
+      enabledSnippets: [],
     }),
     writeVaultTheme: vi.fn().mockImplementation((t) => Promise.resolve(t)),
     readVaultLayout: vi.fn().mockResolvedValue({

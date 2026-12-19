@@ -35,11 +35,11 @@ describe("RGB themeEngine", () => {
       useCustomAccent: true,
       accentColor: "#FF6B35",
       editorFontSize: 99,
-      disabledSnippets: ["b.css", "a.css", "b.css", "not-css.txt", ""],
+      enabledSnippets: ["b.css", "a.css", "b.css", "not-css.txt", ""],
     });
     expect(clean.accentColor).toBe("#ff6b35");
     expect(clean.editorFontSize).toBe(MAX_EDITOR_FONT_SIZE);
-    expect(clean.disabledSnippets).toEqual(["a.css", "b.css"]);
+    expect(clean.enabledSnippets).toEqual(["a.css", "b.css"]);
 
     const clamped = sanitizeVaultTheme({
       ...DEFAULT_VAULT_THEME,
@@ -144,11 +144,14 @@ describe("SnippetManager & active snippet selection", () => {
     { name: "broken.css", content: "", error: "File is not valid UTF-8" },
   ];
 
-  it("filters out disabled and errored snippets, and returns none during emergency disable", () => {
+  it("applies only explicitly opted-in non-errored snippets, and returns none during emergency disable", () => {
+    expect(selectActiveSnippets(sampleSnippets, [], false)).toEqual([]);
     expect(
-      selectActiveSnippets(sampleSnippets, ["b.css"], false).map((s) => s.name),
+      selectActiveSnippets(sampleSnippets, ["a.css", "broken.css"], false).map(
+        (s) => s.name,
+      ),
     ).toEqual(["a.css"]);
-    expect(selectActiveSnippets(sampleSnippets, [], true)).toEqual([]);
+    expect(selectActiveSnippets(sampleSnippets, ["a.css"], true)).toEqual([]);
   });
 
   it("emits snippets:emergency-disabled and supports re-enabling and clearing", () => {
@@ -219,6 +222,9 @@ describe("SnippetManager & active snippet selection", () => {
       const manager = new SnippetManager(bus);
 
       manager.apply(sampleSnippets, []);
+      expect(headNodes).toHaveLength(0);
+
+      manager.apply(sampleSnippets, ["a.css", "b.css"]);
       expect(headNodes.map((n) => n.attrs["data-vaultn-snippet"])).toEqual([
         "a.css",
         "b.css",
@@ -227,7 +233,7 @@ describe("SnippetManager & active snippet selection", () => {
       manager.clear();
       expect(headNodes).toHaveLength(0);
 
-      manager.apply(sampleSnippets, ["b.css"]);
+      manager.apply(sampleSnippets, ["a.css"]);
       expect(headNodes.map((n) => n.attrs["data-vaultn-snippet"])).toEqual([
         "a.css",
       ]);

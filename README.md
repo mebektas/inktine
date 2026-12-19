@@ -1,32 +1,51 @@
 # vaultn
 
-A lightweight, local-first, cross-platform Markdown note-taking application built with **Tauri v2**, **Rust**, **React**, and **TypeScript**.
+A lightweight, local-first, privacy-focused Markdown note-taking desktop application built with **Tauri v2**, **Rust**, **React**, **TypeScript**, and **CodeMirror 6**.
 
-> **Status:** Early development — Phase 1 (core shell, vault management, and sandboxed file operations) in progress.
+> **Status:** Active development (`v0.3` complete, preparing `v0.4`). Built for **Linux, Windows, and macOS**.
 
-## Goals
+## Why vaultn?
 
-- **Local-first & private:** Plain Markdown files stored on your disk. Zero telemetry, zero external network requests by default, strict Content Security Policy (CSP).
-- **Lightweight:** Native WebView shell powered by Tauri v2 and a Rust backend instead of a bundled Chromium runtime.
-- **Cross-platform:** Designed for Linux, Windows, and macOS (with mobile support planned later).
-- **Minimal UI:** Clean, distraction-free 3-pane layout without heavy UI frameworks.
+- **Local-first and private by default:** Your notes live as plain Markdown files on your disk. Zero telemetry, zero external network requests, and a strict Content Security Policy (CSP).
+- **Native desktop footprint:** Powered by Tauri v2 (system WebView + native Rust backend) instead of bundling an embedded Chromium runtime.
+- **Modular core without arbitrary JS plugins:** Extensibility is built on typed internal registries (`EventBus`, `CommandRegistry`, `ViewRegistry`, `SidebarRegistry`) and user-managed, opt-in CSS snippets (`.vaultn/snippets/*.css`).
 
-## Architecture & Security Principles
+## Implemented Features (`v0.3`)
 
-- Vault file operations are routed through custom Rust commands rather than exposing broad filesystem APIs to the frontend.
-- Active vault boundaries are enforced on the Rust side using path canonicalization and symlink checks to prevent path traversal outside the selected vault.
-- Application settings are kept separate from per-vault configuration (`.vaultn/`).
+- **CodeMirror 6 Markdown Editor:**
+  - Live Preview, Source, and Reading modes with per-note mode persistence.
+  - GFM tables, syntax-highlighted fenced code blocks, callouts (`> [!NOTE]`, `> [!WARNING]`, etc.), clickable links, and superscript footnotes.
+  - Inline editable note title, nested right-click formatting & insert menus, typing helpers (auto-pair brackets, selection wrapping), and native in-note Find & Replace (`Ctrl+F` / `Ctrl+H` with case-sensitivity and regex).
+- **Workspace & Navigation:**
+  - Custom frameless window, N-ary split panes, tab drag-and-drop, tab pinning, and per-pane back/forward history.
+  - Explorer with Pointer Events drag-and-drop, smart `YYYY-MM-DD` note creation, Bookmarks tree, and swappable left/right sidebar docks.
+  - **Vaultbar (`Alt+Enter`):** Single-box fuzzy file/folder search (`Tab` scoping), `>` commands, `,` settings jump, and `/` tag filtering.
+  - **Active Inspector Panel:** Interactive heading Outline (click-to-jump), YAML Frontmatter Properties editor with click-to-expand in-editor summary bar, and live Word/Character/Line/Read-Time stats.
+- **Local Media & Attachments:**
+  - Paste screenshots or copied files (`Ctrl+V`) and native OS drag-and-drop directly into the editor; saved atomically into `attachments/` (hidden in Explorer by default, managed in Settings with one-click unused-attachment cleanup).
+  - Inline image previews, clickable PDF attachment cards, single-`Backspace` media removal, and dedicated Image (100% Fit + drag-to-pan) & lazy-loaded `pdfjs-dist` PDF preview tabs.
+- **Reliability & Personalization:**
+  - `350ms` silent autosave with external file-watcher (`notify`) conflict detection (`mtime` + SHA-256 compare-and-swap).
+  - Unified chronological Undo/Redo (`Mod+Z` / `Mod+Shift+Z`) spanning editor history, file operations, bookmarks, and settings.
+  - RGB Theme Engine with dark surface tones (`Classic`, `Midnight`, `Slate`), system font picker, customizable Hotkeys, and opt-in CSS snippets with emergency disable (`Mod+Shift+Alt+C`).
+
+## Security & Architecture Guarantees
+
+- **Sandboxed Rust filesystem boundary:** All vault reads, writes, moves, and deletes run through custom Rust commands with path canonicalization, symlink rejection, bounded read limits, and atomic temp-file writes. Broad Tauri FS/shell plugins are never exposed to the frontend.
+- **Zero `unsafe` Rust and strict frontend hygiene:** No `unsafe` blocks in `src-tauri/src/`, no `innerHTML` / `dangerouslySetInnerHTML` / `eval`, zero TypeScript `any`, and strict CSP (`script-src 'self'; object-src 'none'; frame-src 'none'`).
+- **OS-verified media ingestion:** Drag-and-drop and clipboard file imports are validated directly inside Rust against extension allowlists and size caps (25 MB) without accepting arbitrary disk paths from the frontend.
+- **Separated configuration:** Global preferences live in `app_config_dir/settings.json` (never leaking absolute vault paths across IPC), while per-vault metadata stays isolated in `<vault>/.vaultn/`.
 
 ## Tech Stack
 
-- **Backend:** Rust, Tauri v2
-- **Frontend:** React, TypeScript, Vite, vanilla CSS (`tokens.css`)
+- **Backend:** Rust, Tauri v2, `notify`, `trash`, `serde`
+- **Frontend:** React 19, TypeScript (strict), CodeMirror 6, `pdfjs-dist`, Vite, modular vanilla CSS (`src/styles/`)
 
 ## Development
 
 ### Prerequisites
 
-- Rust toolchain (`cargo`, `rustc`)
+- Rust toolchain (`rustup`, `cargo`, `rustc`)
 - Node.js & npm
 - Platform-specific [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
@@ -37,7 +56,16 @@ npm install
 npm run tauri dev
 ```
 
-### Build
+### Verify tests, lints, and build
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+npm test
+npm run build
+```
+
+### Build desktop bundle
 
 ```bash
 npm run tauri build
@@ -45,9 +73,9 @@ npm run tauri build
 
 ## Roadmap
 
-- **Phase 1:** 3-pane shell, vault selection, file/folder CRUD, tabbed plain-text editor, security baseline.
-- **Phase 2:** CodeMirror 6 editor, Markdown preview, media handling.
-- **Phase 3:** Visual canvas / diagram support and optional local-first AI integration via the Rust backend.
+- **`v0.4`:** Incremental Rust full-text search index, `[[wikilinks]]` with automatic rename refactoring, Backlinks panel, `#tag` tree, and Local + Global Graph View.
+- **Pre-release Security & Sync:** Client-side Zero-Knowledge Encrypted Git Sync (keys stored in OS Keyring) and automated cross-platform GitHub Actions release pipeline with SHA-256 checksums and build provenance.
+- **`v0.5` - `v0.7`:** Diagram Studio (Excalidraw canvas + offline Mermaid), local Calendar/Agenda with standalone background notifier, and strictly folder-scoped opt-in AI assistant.
 
 ## License
 

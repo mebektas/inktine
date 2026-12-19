@@ -266,13 +266,13 @@ mod tests {
             use_custom_accent: true,
             accent_color: String::from("#FF6B35"),
             editor_font_size: 100,
-            disabled_snippets: vec![String::from("wide.css"), String::from("wide.css")],
+            enabled_snippets: vec![String::from("wide.css"), String::from("wide.css")],
             ..VaultTheme::default()
         };
         let saved = save_vault_theme(&root, &theme).unwrap();
         assert_eq!(saved.accent_color, "#ff6b35");
         assert_eq!(saved.editor_font_size, MAX_EDITOR_FONT_SIZE);
-        assert_eq!(saved.disabled_snippets, vec!["wide.css"]);
+        assert_eq!(saved.enabled_snippets, vec!["wide.css"]);
 
         let loaded = load_vault_theme(&root).unwrap();
         assert_eq!(loaded, saved);
@@ -288,12 +288,12 @@ mod tests {
         fs::create_dir_all(root.join(VAULT_META_DIR)).unwrap();
         fs::write(
             root.join(VAULT_META_DIR).join(VAULT_THEME_FILE),
-            r#"{ "accentColor": "javascript:alert(1)", "disabledSnippets": ["../../etc/passwd", "ok.css"] }"#,
+            r#"{ "accentColor": "javascript:alert(1)", "enabledSnippets": ["../../etc/passwd", "ok.css"] }"#,
         )
         .unwrap();
         let loaded = load_vault_theme(&root).unwrap();
         assert_eq!(loaded.accent_color, DEFAULT_ACCENT_COLOR);
-        assert_eq!(loaded.disabled_snippets, vec!["ok.css"]);
+        assert_eq!(loaded.enabled_snippets, vec!["ok.css"]);
 
         fs::write(root.join(VAULT_META_DIR).join(VAULT_THEME_FILE), "{ not json").unwrap();
         assert!(load_vault_theme(&root).is_err());

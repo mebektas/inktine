@@ -1,7 +1,7 @@
 import { undoDepth } from "@codemirror/commands";
 import { EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   formatShortcutTokens,
   type CommandRegistry,
@@ -19,6 +19,10 @@ import type {
   ImageContextMenuRequest,
   InlineImagePreviewOptions,
 } from "../editor/imageWidget";
+import {
+  findSearchMatches,
+  setSearchHighlightEffect,
+} from "../editor/inNoteSearch";
 import {
   applyInlineFormat,
   applyInternalLink,
@@ -69,11 +73,14 @@ import type {
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { isVaultnTabDrag } from "./TabBar";
 import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
   BoldIcon,
   BookmarkIcon,
   BookOpenIcon,
   CalloutIcon,
   ClearFormatIcon,
+  CloseIcon,
   CommentIcon,
   CopyIcon,
   CutIcon,
@@ -135,6 +142,7 @@ interface EditorPaneProps {
   onGetFullPath: (relativePath: string) => Promise<string>;
   onStartRenameInExplorer: (relativePath: string) => void;
   onTrashNote: (relativePath: string) => void;
+  onNotify: (message: string, kind?: "info" | "error") => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -267,6 +275,7 @@ export function EditorPane({
   onGetFullPath,
   onStartRenameInExplorer,
   onTrashNote,
+  onNotify,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
@@ -324,6 +333,14 @@ export function EditorPane({
   const [moreMenuPos, setMoreMenuPos] = useState<{ x: number; y: number } | null>(
     null,
   );
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchUseRegex, setSearchUseRegex] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pendingLinkClickRef = useRef<{
     target: ResolvedLinkTarget;
     x: number;
@@ -345,6 +362,9 @@ export function EditorPane({
     setTitleError(null);
     setAttachmentError(null);
     setIsFileDragOver(false);
+    setSearchOpen(false);
+    setReplaceOpen(false);
+    setActiveMatchIdx(0);
     setTitleDraft(splitNoteTitleAndExtension(doc.relativePath).title);
     setEditorModeState(editorSessionStore.getMode(doc.relativePath));
   }, [doc.relativePath, editorSessionStore]);
@@ -1095,6 +1115,107 @@ export function EditorPane({
     [doc.loadFailed],
   );
 
+  const searchResult = useMemo(() => {
+    if (!searchOpen || !searchQuery) {
+      return { matches: [], error: null as string | null };
+    }
+    return findSearchMatches(doc.content, searchQuery, {
+      caseSensitive: searchCaseSensitive,
+      useRegex: searchUseRegex,
+    });
+  }, [doc.content, searchCaseSensitive, searchOpen, searchQuery, searchUseRegex]);
+
+  const safeMatchIndex =
+    searchResult.matches.length > 0
+      ? ((activeMatchIdx % searchResult.matches.length) +
+          searchResult.matches.length) %
+        searchResult.matches.length
+      : -1;
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+    view.dispatch({
+      effects: setSearchHighlightEffect.of({
+        matches: searchOpen ? searchResult.matches : [],
+        activeIndex: searchOpen ? safeMatchIndex : -1,
+      }),
+    });
+  }, [safeMatchIndex, searchOpen, searchResult.matches]);
+
+  const openSearchBar = useCallback((withReplace: boolean) => {
+    const view = viewRef.current;
+    if (view) {
+      const sel = view.state.selection.main;
+      if (!sel.empty && sel.to - sel.from <= 120) {
+        const selectedText = view.state.doc.sliceString(sel.from, sel.to);
+        if (!selectedText.includes("\n")) {
+          setSearchQuery(selectedText);
+          setActiveMatchIdx(0);
+        }
+      }
+    }
+    setSearchOpen(true);
+    setReplaceOpen(withReplace && editorModeRef.current !== "reading");
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, []);
+
+  const closeSearchBar = useCallback(() => {
+    setSearchOpen(false);
+    setReplaceOpen(false);
+    viewRef.current?.focus();
+  }, []);
+
+  const jumpToSearchMatch = useCallback(
+    (delta: 1 | -1) => {
+      const count = searchResult.matches.length;
+      if (count === 0) return;
+      const nextIdx = (((safeMatchIndex < 0 ? 0 : safeMatchIndex) + delta) % count + count) % count;
+      setActiveMatchIdx(nextIdx);
+      const match = searchResult.matches[nextIdx];
+      const view = viewRef.current;
+      if (view && match) {
+        view.dispatch({
+          effects: EditorView.scrollIntoView(match.from, { y: "center" }),
+        });
+      }
+    },
+    [safeMatchIndex, searchResult.matches],
+  );
+
+  const handleReplaceCurrent = useCallback(() => {
+    const view = viewRef.current;
+    if (!view || view.state.readOnly || safeMatchIndex < 0) return;
+    const match = searchResult.matches[safeMatchIndex];
+    if (!match) return;
+    view.dispatch({
+      changes: { from: match.from, to: match.to, insert: replaceText },
+      selection: { anchor: match.from + replaceText.length },
+      scrollIntoView: true,
+    });
+  }, [replaceText, safeMatchIndex, searchResult.matches]);
+
+  const handleReplaceAll = useCallback(() => {
+    const view = viewRef.current;
+    if (!view || view.state.readOnly || searchResult.matches.length === 0) return;
+    view.dispatch({
+      changes: searchResult.matches.map((m) => ({
+        from: m.from,
+        to: m.to,
+        insert: replaceText,
+      })),
+    });
+    setActiveMatchIdx(0);
+    onNotify(
+      `Replaced ${searchResult.matches.length} match${searchResult.matches.length === 1 ? "" : "es"}`,
+    );
+  }, [onNotify, replaceText, searchResult.matches]);
+
   const closeMoreMenu = useCallback(() => {
     setMoreMenuPos(null);
   }, []);
@@ -1531,7 +1652,9 @@ export function EditorPane({
           label: "Copy Relative Path",
           icon: LinkIcon,
           onSelect: () => {
-            void copyTextWithFallback(doc.relativePath);
+            void copyTextWithFallback(doc.relativePath).then(() => {
+              onNotify("Copied relative path");
+            });
           },
         },
         {
@@ -1542,6 +1665,9 @@ export function EditorPane({
           onSelect: () => {
             void onGetFullPath(doc.relativePath)
               .then((fullPath) => copyTextWithFallback(fullPath))
+              .then(() => {
+                onNotify("Copied full path");
+              })
               .catch(() => copyTextWithFallback(doc.relativePath));
           },
         },
@@ -1615,7 +1741,9 @@ export function EditorPane({
           label: "Copy Relative Path",
           icon: CopyIcon,
           onSelect: () => {
-            void copyTextWithFallback(imageMenuState.relativePath);
+            void copyTextWithFallback(imageMenuState.relativePath).then(() => {
+              onNotify("Copied relative path");
+            });
           },
         },
         {
@@ -1626,6 +1754,9 @@ export function EditorPane({
           onSelect: () => {
             void onGetFullPath(imageMenuState.relativePath)
               .then((fullPath) => copyTextWithFallback(fullPath))
+              .then(() => {
+                onNotify("Copied full path");
+              })
               .catch(() => copyTextWithFallback(imageMenuState.relativePath));
           },
         },
@@ -1677,7 +1808,161 @@ export function EditorPane({
     : [];
 
   return (
-    <div className="pane-host">
+    <div
+      className="pane-host"
+      onKeyDown={(e) => {
+        const mod = isMacOS() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+        if (mod && !e.altKey && !e.shiftKey && e.code === "KeyF") {
+          e.preventDefault();
+          e.stopPropagation();
+          openSearchBar(false);
+          return;
+        }
+        if (mod && !e.altKey && !e.shiftKey && e.code === "KeyH") {
+          e.preventDefault();
+          e.stopPropagation();
+          openSearchBar(true);
+        }
+      }}
+    >
+      {searchOpen && (
+        <div
+          className="editor-search-card"
+          role="search"
+          aria-label="Find in note"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              closeSearchBar();
+            }
+          }}
+        >
+          <div className="editor-search-row">
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="editor-search-input"
+              placeholder="Find in note..."
+              value={searchQuery}
+              aria-label="Find query"
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setActiveMatchIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  jumpToSearchMatch(e.shiftKey ? -1 : 1);
+                }
+              }}
+            />
+            <span className="editor-search-count">
+              {searchResult.error
+                ? "Regex err"
+                : !searchQuery
+                  ? ""
+                  : searchResult.matches.length === 0
+                    ? "0 / 0"
+                    : `${safeMatchIndex + 1} / ${searchResult.matches.length}`}
+            </span>
+            <button
+              type="button"
+              className={`editor-search-toggle${searchCaseSensitive ? " is-active" : ""}`}
+              title="Match Case"
+              aria-pressed={searchCaseSensitive}
+              onClick={() => setSearchCaseSensitive((v) => !v)}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              className={`editor-search-toggle${searchUseRegex ? " is-active" : ""}`}
+              title="Use Regular Expression"
+              aria-pressed={searchUseRegex}
+              onClick={() => setSearchUseRegex((v) => !v)}
+            >
+              .*
+            </button>
+            <button
+              type="button"
+              className="editor-search-btn"
+              title="Previous Match (Shift+Enter)"
+              aria-label="Previous Match"
+              disabled={searchResult.matches.length === 0}
+              onClick={() => jumpToSearchMatch(-1)}
+            >
+              <ArrowLeftIcon />
+            </button>
+            <button
+              type="button"
+              className="editor-search-btn"
+              title="Next Match (Enter)"
+              aria-label="Next Match"
+              disabled={searchResult.matches.length === 0}
+              onClick={() => jumpToSearchMatch(1)}
+            >
+              <ArrowRightIcon />
+            </button>
+            {!isReadOnlyMode && (
+              <button
+                type="button"
+                className={`editor-search-toggle${replaceOpen ? " is-active" : ""}`}
+                title="Toggle Replace (Ctrl+H)"
+                aria-pressed={replaceOpen}
+                onClick={() => setReplaceOpen((v) => !v)}
+              >
+                Rep
+              </button>
+            )}
+            <button
+              type="button"
+              className="editor-search-btn"
+              title="Close (Esc)"
+              aria-label="Close Search"
+              onClick={closeSearchBar}
+            >
+              <CloseIcon />
+            </button>
+          </div>
+
+          {replaceOpen && !isReadOnlyMode && (
+            <div className="editor-search-row">
+              <input
+                type="text"
+                className="editor-search-input"
+                placeholder="Replace with..."
+                value={replaceText}
+                aria-label="Replace text"
+                onChange={(e) => setReplaceText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleReplaceCurrent();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={searchResult.matches.length === 0}
+                onClick={handleReplaceCurrent}
+              >
+                Replace
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={searchResult.matches.length === 0}
+                onClick={handleReplaceAll}
+              >
+                All
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="editor-floating-controls">
         {showError && (
           <span

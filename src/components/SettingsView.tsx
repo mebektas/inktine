@@ -366,7 +366,7 @@ export function SettingsView({
       }
     };
   }, []);
-  const disabledSet = new Set(vaultTheme.disabledSnippets);
+  const enabledSet = new Set(vaultTheme.enabledSnippets);
   const conflictedIds = new Set(
     shortcutConflicts.flatMap((conflict) => conflict.commandIds),
   );
@@ -541,10 +541,10 @@ export function SettingsView({
   const toggleSnippet = (name: string) => {
     onUpdateVaultTheme(
       (prev) => {
-        const nextDisabled = prev.disabledSnippets.includes(name)
-          ? prev.disabledSnippets.filter((item) => item !== name)
-          : [...prev.disabledSnippets, name].sort();
-        return { ...prev, disabledSnippets: nextDisabled };
+        const nextEnabled = prev.enabledSnippets.includes(name)
+          ? prev.enabledSnippets.filter((item) => item !== name)
+          : [...prev.enabledSnippets, name].sort();
+        return { ...prev, enabledSnippets: nextEnabled };
       },
       { label: `Toggle CSS snippet ${name}` },
     );
@@ -1196,7 +1196,7 @@ export function SettingsView({
                           onUpdateVaultTheme(
                             (prev) => ({
                               ...DEFAULT_VAULT_THEME,
-                              disabledSnippets: prev.disabledSnippets,
+                              enabledSnippets: prev.enabledSnippets,
                             }),
                             { label: "Reset Appearance theme" },
                           )
@@ -1547,7 +1547,7 @@ export function SettingsView({
                         const enabled =
                           !hasError &&
                           !snippetsEmergencyDisabled &&
-                          !disabledSet.has(snippet.name);
+                          enabledSet.has(snippet.name);
 
                         return (
                           <div key={snippet.name} className="settings-row">
@@ -1559,8 +1559,8 @@ export function SettingsView({
                                 </span>
                               ) : (
                                 <span className="settings-row-hint">
-                                  {disabledSet.has(snippet.name)
-                                    ? "Disabled in theme.json"
+                                  {!enabledSet.has(snippet.name)
+                                    ? "Off by default (enable to apply)"
                                     : snippetsEmergencyDisabled
                                       ? "Suspended by emergency disable"
                                       : "Active"}

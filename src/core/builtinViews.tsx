@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { lazy, Suspense, useSyncExternalStore } from "react";
 import { BookmarksPanel, type BookmarksPanelProps } from "../components/BookmarksPanel";
 import { EditorPane } from "../components/EditorPane";
 import {
@@ -12,11 +12,22 @@ import {
   VaultIcon,
 } from "../components/Icons";
 import { ImagePreviewPane } from "../components/ImagePreviewPane";
-import { PdfPreviewPane } from "../components/PdfPreviewPane";
 import { RightPanel, type RightPanelProps } from "../components/RightPanel";
-import { SettingsView, type SettingsViewProps } from "../components/SettingsView";
+import type { SettingsViewProps } from "../components/SettingsView";
 import { Sidebar, type SidebarProps } from "../components/Sidebar";
 import { WelcomeView } from "../components/WelcomeView";
+
+const LazyPdfPreviewPane = lazy(() =>
+  import("../components/PdfPreviewPane").then((mod) => ({
+    default: mod.PdfPreviewPane,
+  })),
+);
+
+const LazySettingsView = lazy(() =>
+  import("../components/SettingsView").then((mod) => ({
+    default: mod.SettingsView,
+  })),
+);
 import type { ResolvedLinkTarget } from "../editor/linkNavigation";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import type {
@@ -67,6 +78,7 @@ export interface MainViewHost {
   onGetNoteFullPath: (relativePath: string) => Promise<string>;
   onStartRenameNoteInExplorer: (relativePath: string) => void;
   onTrashNote: (relativePath: string) => void;
+  onNotify: (message: string, kind?: "info" | "error") => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -96,6 +108,7 @@ function MarkdownEditorView({
   onGetFullPath,
   onStartRenameInExplorer,
   onTrashNote,
+  onNotify,
   onReloadFromDisk,
   onKeepMine,
   onCloseExternallyDeleted,
@@ -127,6 +140,7 @@ function MarkdownEditorView({
   onGetFullPath: (relativePath: string) => Promise<string>;
   onStartRenameInExplorer: (relativePath: string) => void;
   onTrashNote: (relativePath: string) => void;
+  onNotify: (message: string, kind?: "info" | "error") => void;
   onReloadFromDisk: (relativePath: string) => void;
   onKeepMine: (relativePath: string) => void;
   onCloseExternallyDeleted: (relativePath: string) => void;
@@ -164,6 +178,7 @@ function MarkdownEditorView({
       onGetFullPath={onGetFullPath}
       onStartRenameInExplorer={onStartRenameInExplorer}
       onTrashNote={onTrashNote}
+      onNotify={onNotify}
       onReloadFromDisk={onReloadFromDisk}
       onKeepMine={onKeepMine}
       onCloseExternallyDeleted={onCloseExternallyDeleted}
@@ -226,6 +241,7 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         onGetFullPath={host.onGetNoteFullPath}
         onStartRenameInExplorer={host.onStartRenameNoteInExplorer}
         onTrashNote={host.onTrashNote}
+        onNotify={host.onNotify}
         onReloadFromDisk={host.onReloadFromDisk}
         onKeepMine={host.onKeepMine}
         onCloseExternallyDeleted={host.onCloseExternallyDeleted}
@@ -250,6 +266,7 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         onRevealInFileManager={host.onRevealNoteInFileManager}
         onGetFullPath={host.onGetNoteFullPath}
         onTrashFile={host.onTrashNote}
+        onNotify={host.onNotify}
       />
     ),
   });
@@ -261,17 +278,26 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
     allowMultiple: false,
     resourceKind: "file",
     render: ({ host, view }) => (
-      <PdfPreviewPane
-        relativePath={view.resourceId}
-        mediaCache={host.mediaCache}
-        isBookmarked={host.isNoteBookmarked(view.resourceId)}
-        onToggleBookmark={host.onToggleBookmarkNote}
-        onSplitFile={host.onSplitNote}
-        onRevealInExplorer={host.onRevealNoteInExplorer}
-        onRevealInFileManager={host.onRevealNoteInFileManager}
-        onGetFullPath={host.onGetNoteFullPath}
-        onTrashFile={host.onTrashNote}
-      />
+      <Suspense
+        fallback={
+          <div className="pane-host">
+            <div className="editor-loading">Loading PDF viewer...</div>
+          </div>
+        }
+      >
+        <LazyPdfPreviewPane
+          relativePath={view.resourceId}
+          mediaCache={host.mediaCache}
+          isBookmarked={host.isNoteBookmarked(view.resourceId)}
+          onToggleBookmark={host.onToggleBookmarkNote}
+          onSplitFile={host.onSplitNote}
+          onRevealInExplorer={host.onRevealNoteInExplorer}
+          onRevealInFileManager={host.onRevealNoteInFileManager}
+          onGetFullPath={host.onGetNoteFullPath}
+          onTrashFile={host.onTrashNote}
+          onNotify={host.onNotify}
+        />
+      </Suspense>
     ),
   });
 
@@ -281,7 +307,17 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
     icon: SettingsIcon,
     allowMultiple: false,
     resourceKind: "none",
-    render: ({ host }) => <SettingsView {...host.settingsProps} />,
+    render: ({ host }) => (
+      <Suspense
+        fallback={
+          <div className="pane-host">
+            <div className="editor-loading">Loading Settings...</div>
+          </div>
+        }
+      >
+        <LazySettingsView {...host.settingsProps} />
+      </Suspense>
+    ),
   });
 }
 

@@ -33,6 +33,7 @@ export interface PdfPreviewPaneProps {
   onRevealInFileManager: (relativePath: string) => void;
   onGetFullPath: (relativePath: string) => Promise<string>;
   onTrashFile: (relativePath: string) => void;
+  onNotify: (message: string, kind?: "info" | "error") => void;
 }
 
 const MIN_PDF_ZOOM = 0.5;
@@ -63,6 +64,7 @@ export function PdfPreviewPane({
   onRevealInFileManager,
   onGetFullPath,
   onTrashFile,
+  onNotify,
 }: PdfPreviewPaneProps) {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [byteLength, setByteLength] = useState<number | null>(null);
@@ -278,7 +280,9 @@ export function PdfPreviewPane({
         label: "Copy Relative Path",
         icon: CopyIcon,
         onSelect: () => {
-          void navigator.clipboard.writeText(relativePath);
+          void navigator.clipboard.writeText(relativePath).then(() => {
+            onNotify("Copied relative path");
+          });
         },
       },
       {
@@ -288,7 +292,9 @@ export function PdfPreviewPane({
         icon: CopyIcon,
         onSelect: () => {
           void onGetFullPath(relativePath).then((fullPath) => {
-            void navigator.clipboard.writeText(fullPath);
+            void navigator.clipboard.writeText(fullPath).then(() => {
+              onNotify("Copied full path");
+            });
           });
         },
       },
@@ -319,6 +325,7 @@ export function PdfPreviewPane({
     [
       isBookmarked,
       onGetFullPath,
+      onNotify,
       onRevealInExplorer,
       onRevealInFileManager,
       onSplitFile,

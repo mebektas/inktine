@@ -4,30 +4,31 @@ import type { VaultnEventBus } from "./eventBus";
 const SNIPPET_ATTR = "data-vaultn-snippet";
 
 /**
- * Pure filter returning only valid, enabled snippets in deterministic order.
+ * Pure opt-in filter returning only valid snippets explicitly enabled by the user
+ * in deterministic order. Discovered snippets remain off until opted in.
  */
 export function selectActiveSnippets(
   snippets: readonly CssSnippet[],
-  disabledNames: readonly string[],
+  enabledNames: readonly string[],
   emergencyDisabled: boolean,
 ): CssSnippet[] {
-  if (emergencyDisabled) {
+  if (emergencyDisabled || enabledNames.length === 0) {
     return [];
   }
-  const disabled = new Set(disabledNames);
+  const enabled = new Set(enabledNames);
   return snippets.filter(
-    (snippet) => snippet.error === null && !disabled.has(snippet.name),
+    (snippet) => snippet.error === null && enabled.has(snippet.name),
   );
 }
 
 /**
- * Injects enabled vault CSS snippets into `document.head` as isolated `<style>`
+ * Injects opted-in vault CSS snippets into `document.head` as isolated `<style>`
  * nodes and supports instant emergency disable if user CSS breaks the UI.
  */
 export class SnippetManager {
   private emergencyDisabled = false;
   private snippets: CssSnippet[] = [];
-  private disabledNames: string[] = [];
+  private enabledNames: string[] = [];
 
   constructor(private readonly eventBus: VaultnEventBus) {}
 
@@ -35,9 +36,9 @@ export class SnippetManager {
     return this.emergencyDisabled;
   }
 
-  apply(snippets: readonly CssSnippet[], disabledNames: readonly string[]): void {
+  apply(snippets: readonly CssSnippet[], enabledNames: readonly string[]): void {
     this.snippets = [...snippets];
-    this.disabledNames = [...disabledNames];
+    this.enabledNames = [...enabledNames];
     this.syncDom();
   }
 
@@ -57,7 +58,7 @@ export class SnippetManager {
 
   clear(): void {
     this.snippets = [];
-    this.disabledNames = [];
+    this.enabledNames = [];
     this.emergencyDisabled = false;
     this.removeAllStyleNodes();
   }
@@ -69,7 +70,7 @@ export class SnippetManager {
 
     const active = selectActiveSnippets(
       this.snippets,
-      this.disabledNames,
+      this.enabledNames,
       this.emergencyDisabled,
     );
 

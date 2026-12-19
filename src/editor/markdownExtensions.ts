@@ -31,6 +31,7 @@ import {
   vaultnSyntaxHighlighting,
 } from "./codemirrorTheme";
 import type { InlineImagePreviewOptions } from "./imageWidget";
+import { createSearchHighlightExtension } from "./inNoteSearch";
 import { createMarkdownModeExtension, type EditorMode } from "./livePreview";
 import { createTypingHelpersExtension } from "./typingHelpers";
 
@@ -162,6 +163,7 @@ export function createMarkdownExtensionBundle(options: {
     ]),
     vaultnEditorTheme,
     vaultnSyntaxHighlighting,
+    createSearchHighlightExtension(),
     configCompartment.of(createEditorBehaviorExtensions(settings)),
     modeCompartment.of(createMarkdownModeExtension(mode, options.imagePreview)),
     readOnlyCompartment.of([

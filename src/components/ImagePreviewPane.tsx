@@ -30,6 +30,7 @@ export interface ImagePreviewPaneProps {
   onRevealInFileManager: (relativePath: string) => void;
   onGetFullPath: (relativePath: string) => Promise<string>;
   onTrashFile: (relativePath: string) => void;
+  onNotify: (message: string, kind?: "info" | "error") => void;
 }
 
 const MIN_ZOOM = 0.25;
@@ -50,6 +51,7 @@ export function ImagePreviewPane({
   onRevealInFileManager,
   onGetFullPath,
   onTrashFile,
+  onNotify,
 }: ImagePreviewPaneProps) {
   const [entry, setEntry] = useState<MediaBlobEntry | null>(() =>
     mediaCache.peek(relativePath) ?? null,
@@ -233,7 +235,9 @@ export function ImagePreviewPane({
         label: "Copy Relative Path",
         icon: CopyIcon,
         onSelect: () => {
-          void navigator.clipboard.writeText(relativePath);
+          void navigator.clipboard.writeText(relativePath).then(() => {
+            onNotify("Copied relative path");
+          });
         },
       },
       {
@@ -243,7 +247,9 @@ export function ImagePreviewPane({
         icon: CopyIcon,
         onSelect: () => {
           void onGetFullPath(relativePath).then((fullPath) => {
-            void navigator.clipboard.writeText(fullPath);
+            void navigator.clipboard.writeText(fullPath).then(() => {
+              onNotify("Copied full path");
+            });
           });
         },
       },
@@ -274,6 +280,7 @@ export function ImagePreviewPane({
     [
       isBookmarked,
       onGetFullPath,
+      onNotify,
       onRevealInExplorer,
       onRevealInFileManager,
       onSplitFile,

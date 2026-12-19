@@ -154,7 +154,7 @@ export interface VaultTheme {
   useCustomAccent: boolean;
   accentColor: string;
   editorFontSize: number;
-  disabledSnippets: string[];
+  enabledSnippets: string[];
 }
 
 export interface CssSnippet {

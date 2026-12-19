@@ -1,8 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-// @ts-expect-error type error without @types/node package
-import process from "node:process";
-const host = process.env.TAURI_DEV_HOST;
+
+const host = (
+  globalThis as { process?: { env?: Record<string, string | undefined> } }
+).process?.env?.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
@@ -27,6 +28,26 @@ export default defineConfig(() => ({
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
+    },
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /node_modules\/(react|react-dom|scheduler)\//,
+              priority: 20,
+            },
+            {
+              name: "vendor-codemirror",
+              test: /node_modules\/(@codemirror\/(state|view|commands|language|lang-markdown|autocomplete|lint|search)|@lezer\/(common|highlight|lr|markdown))\//,
+              priority: 15,
+            },
+          ],
+        },
+      },
     },
   },
 }));

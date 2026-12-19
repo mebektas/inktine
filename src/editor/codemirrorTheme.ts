@@ -469,6 +469,15 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     fontWeight: "600",
     letterSpacing: "0.04em",
   },
+  ".cm-search-match": {
+    backgroundColor: "var(--editor-highlight-bg)",
+    borderRadius: "2px",
+  },
+  ".cm-search-match-active": {
+    backgroundColor: "var(--accent-muted)",
+    outline: "1px solid var(--accent)",
+    borderRadius: "2px",
+  },
 });
 
 const vaultnHighlightStyle = HighlightStyle.define([
