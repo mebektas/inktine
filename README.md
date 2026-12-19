@@ -4,6 +4,8 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 
 > **Status:** Active development (`v0.3` complete, preparing `v0.4`). Built for **Linux, Windows, and macOS**.
 
+![vaultn desktop workspace](docs/screenshots/preview.png)
+
 ## Why vaultn?
 
 - **Local-first and private by default:** Your notes live as plain Markdown files on your disk. Zero telemetry, zero external network requests, and a strict Content Security Policy (CSP).
