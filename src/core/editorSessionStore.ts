@@ -50,10 +50,18 @@ export interface EditorSessionStoreOptions {
  * Unmounted (`closed`) states are bounded by an LRU limit so long-running
  * sessions do not accumulate unbounded history in RAM.
  */
+export interface PendingEditorReveal {
+  offset?: number;
+  lineNumber?: number;
+  column?: number;
+  headingText?: string;
+}
+
 export class EditorSessionStore {
   private readonly statesByPath = new Map<string, EditorState>();
   private readonly modesByPath = new Map<string, EditorMode>();
   private readonly viewsByPath = new Map<string, Set<EditorView>>();
+  private readonly pendingRevealsByPath = new Map<string, PendingEditorReveal>();
   private readonly replayingPaths = new Set<string>();
   private readonly unsubscribers: (() => void)[] = [];
   private readonly maxClosedStates: number;
@@ -202,6 +210,13 @@ export class EditorSessionStore {
       this.viewsByPath.set(relativePath, set);
     }
     set.add(view);
+    const pending = this.pendingRevealsByPath.get(relativePath);
+    if (pending) {
+      this.pendingRevealsByPath.delete(relativePath);
+      queueMicrotask(() => {
+        this.applyRevealToView(view, pending);
+      });
+    }
     return () => {
       const current = this.viewsByPath.get(relativePath);
       if (!current) {
@@ -261,6 +276,59 @@ export class EditorSessionStore {
       }
     }
     return fallback;
+  }
+
+  private resolveRevealOffset(
+    view: EditorView,
+    reveal: PendingEditorReveal,
+  ): number {
+    const doc = view.state.doc;
+    if (reveal.headingText) {
+      const needle = reveal.headingText.trim().toLowerCase();
+      for (let lineNo = 1; lineNo <= doc.lines; lineNo += 1) {
+        const line = doc.line(lineNo);
+        const match = /^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*$/.exec(line.text);
+        if (match && match[1].trim().toLowerCase() === needle) {
+          return line.from;
+        }
+      }
+    }
+    if (reveal.lineNumber !== undefined) {
+      const clampedLine = Math.max(1, Math.min(reveal.lineNumber, doc.lines));
+      const line = doc.line(clampedLine);
+      const col = Math.max(0, Math.min(reveal.column ?? 0, line.length));
+      return line.from + col;
+    }
+    return Math.max(0, Math.min(reveal.offset ?? 0, doc.length));
+  }
+
+  private applyRevealToView(
+    view: EditorView,
+    reveal: PendingEditorReveal,
+  ): void {
+    const targetOffset = this.resolveRevealOffset(view, reveal);
+    view.dispatch({
+      selection: { anchor: targetOffset },
+      effects: EditorView.scrollIntoView(targetOffset, {
+        y: "center",
+        yMargin: 28,
+      }),
+    });
+    view.focus();
+  }
+
+  /**
+   * Reveals a target offset, line number, or heading immediately if the note is
+   * mounted, or queues it to run as soon as the note's editor mounts.
+   */
+  scheduleReveal(relativePath: string, reveal: PendingEditorReveal): void {
+    const view = this.getPrimaryView(relativePath);
+    if (view) {
+      this.pendingRevealsByPath.delete(relativePath);
+      this.applyRevealToView(view, reveal);
+      return;
+    }
+    this.pendingRevealsByPath.set(relativePath, reveal);
   }
 
   /**
@@ -378,5 +446,6 @@ export class EditorSessionStore {
   clearAll(): void {
     this.statesByPath.clear();
     this.modesByPath.clear();
+    this.pendingRevealsByPath.clear();
   }
 }

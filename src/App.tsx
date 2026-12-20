@@ -32,6 +32,10 @@ import { listAllNoteFiles } from "./core/explorerUtils";
 import type { PaneTab } from "./core/layoutTree";
 import { resolveFileViewType } from "./core/mediaFiles";
 import type { SidebarViewDescriptor } from "./core/sidebarRegistry";
+import {
+  buildNewNotePathForWikilink,
+  resolveWikilinkTarget,
+} from "./editor/wikilinks";
 import { useAppPreferences } from "./hooks/useAppPreferences";
 import { useBookmarkActions } from "./hooks/useBookmarkActions";
 import { useFileActions } from "./hooks/useFileActions";
@@ -77,6 +81,10 @@ export default function App() {
   const [activeRightPanelId, setActiveRightPanelId] =
     useState<string>("inspector");
   const [activePanelDrag, setActivePanelDrag] = useState<PanelDragState | null>(
+    null,
+  );
+  const [vaultBarInitialInput, setVaultBarInitialInput] = useState("");
+  const [vaultBarInitialTag, setVaultBarInitialTag] = useState<string | null>(
     null,
   );
 
@@ -155,6 +163,8 @@ export default function App() {
     handleResizeSplitDivider,
     handleOpenSettings,
     navigateToSetting,
+    handleOpenGlobalGraph,
+    handleOpenLocalGraph,
     handleCloseExternallyDeleted,
     handleSelectTab,
     resolveTabMeta,
@@ -169,6 +179,8 @@ export default function App() {
     spotlightIndex,
     windowMaximized,
     setWindowMaximized,
+    indexVersion,
+    wikilinkCandidates,
     refreshSpotlightIndex,
     refreshSpotlightFileTags,
     handleOpenVault,
@@ -212,25 +224,6 @@ export default function App() {
     lastUndoNotification: undoSnapshot.lastNotification,
   });
 
-  const { registeredCommands, shortcutConflicts } = useGlobalCommands({
-    core,
-    layoutRootRef,
-    focusedPaneIdRef,
-    userKeybindings,
-    setVaultBarOpen,
-    handleAdjustZoom,
-    handleClosePane,
-    handleCloseTab,
-    handleEmergencyDisableSnippets,
-    handleFocusPane,
-    handleNavigateHistory,
-    handleOpenSettings,
-    handleSplitPane,
-    handleSwapSidebars,
-    handleToggleRightPanel,
-    handleToggleSidebar,
-  });
-
   const focusSidebarPanelById = useCallback(
     (panelId: string) => {
       const settings = appSettingsRef.current;
@@ -248,6 +241,63 @@ export default function App() {
     },
     [appSettingsRef, updateAppSettings],
   );
+
+  const handleToggleVaultBar = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setVaultBarInitialInput("");
+      setVaultBarInitialTag(null);
+      setVaultBarOpen(next);
+    },
+    [],
+  );
+
+  const handleOpenFullTextSearch = useCallback(() => {
+    setVaultBarInitialTag(null);
+    setVaultBarInitialInput("?");
+    setVaultBarOpen(true);
+  }, []);
+
+  const handleOpenVaultBarQuery = useCallback((initialInput: string) => {
+    setVaultBarInitialTag(null);
+    setVaultBarInitialInput(initialInput);
+    setVaultBarOpen(true);
+  }, []);
+
+  const handleOpenTagInVaultBar = useCallback((tag: string) => {
+    setVaultBarInitialInput("/");
+    setVaultBarInitialTag(tag);
+    setVaultBarOpen(true);
+  }, []);
+
+  const handleOpenLocalGraphForActive = useCallback(() => {
+    if (!activeNotePath) {
+      handleOpenGlobalGraph();
+      return;
+    }
+    handleOpenLocalGraph(activeNotePath);
+  }, [activeNotePath, handleOpenGlobalGraph, handleOpenLocalGraph]);
+
+  const { registeredCommands, shortcutConflicts } = useGlobalCommands({
+    core,
+    layoutRootRef,
+    focusedPaneIdRef,
+    userKeybindings,
+    setVaultBarOpen: handleToggleVaultBar,
+    handleAdjustZoom,
+    handleClosePane,
+    handleCloseTab,
+    handleEmergencyDisableSnippets,
+    handleFocusPane,
+    handleNavigateHistory,
+    handleOpenSettings,
+    handleOpenGlobalGraph,
+    handleOpenLocalGraphForActive,
+    handleOpenFullTextSearch,
+    handleSplitPane,
+    handleSwapSidebars,
+    handleToggleRightPanel,
+    handleToggleSidebar,
+  });
 
   const handleMoveSidebarPanel = useCallback(
     (
@@ -360,6 +410,69 @@ export default function App() {
 
   const allNoteFiles = useMemo(() => listAllNoteFiles(tree), [tree]);
 
+  const handleCreateAndOpenWikilink = useCallback(
+    async (rawTarget: string, sourcePath = "") => {
+      if (!vaultRef.current) {
+        return;
+      }
+      const nextPath = buildNewNotePathForWikilink(
+        rawTarget,
+        sourcePath,
+        vaultSettingsRef.current.defaultNoteExtension,
+      );
+      if (!nextPath) {
+        return;
+      }
+      try {
+        const created = await core.vaultService.createNote(nextPath);
+        await core.vaultService.refreshTree();
+        await handleOpenFile(created.relativePath);
+        core.undoManager.notify(`Created "${created.name}"`);
+      } catch (err) {
+        if (formatError(err) === "Target already exists") {
+          await handleOpenFile(nextPath);
+          return;
+        }
+        setSidebarError(formatError(err));
+      }
+    },
+    [core.undoManager, core.vaultService, handleOpenFile, vaultSettingsRef],
+  );
+
+  const handleOpenWikilink = useCallback(
+    (rawTarget: string, heading: string | null, sourcePath: string) => {
+      if (!rawTarget.trim()) {
+        if (heading) {
+          core.editorSessionStore.scheduleReveal(sourcePath, {
+            headingText: heading,
+          });
+        }
+        return;
+      }
+      const resolved = resolveWikilinkTarget(
+        rawTarget,
+        sourcePath,
+        wikilinkCandidates,
+      );
+      if (resolved) {
+        if (heading) {
+          core.editorSessionStore.scheduleReveal(resolved, {
+            headingText: heading,
+          });
+        }
+        void handleOpenFile(resolved);
+        return;
+      }
+      void handleCreateAndOpenWikilink(rawTarget, sourcePath);
+    },
+    [
+      core.editorSessionStore,
+      handleCreateAndOpenWikilink,
+      handleOpenFile,
+      wikilinkCandidates,
+    ],
+  );
+
   const mainViewHost: MainViewHost = {
     vault,
     recentVaults: appSettings.recentVaults,
@@ -369,6 +482,8 @@ export default function App() {
     mediaCache: core.mediaCache,
     commandRegistry: core.commandRegistry,
     undoManager: core.undoManager,
+    wikilinkCandidates,
+    indexVersion,
     onOpenVault: () => {
       void handleOpenVault();
     },
@@ -380,6 +495,12 @@ export default function App() {
     },
     onNewNote: () => {
       void handleCreateSmartNote(selectedFolderPath);
+    },
+    onOpenNoteFromGraph: (relativePath, options) => {
+      void handleOpenFile(relativePath, options);
+    },
+    onCreateUnresolvedNote: (rawTarget, sourcePath) => {
+      void handleCreateAndOpenWikilink(rawTarget, sourcePath ?? "");
     },
     onChangeContent: (relativePath, nextContent) => {
       core.documentStore.updateContent(relativePath, nextContent);
@@ -409,6 +530,10 @@ export default function App() {
         void vaultFs.openExternalUrl(target.url).catch((err) => {
           setSidebarError(formatError(err));
         });
+      } else if (target.kind === "tag") {
+        handleOpenTagInVaultBar(target.tag);
+      } else if (target.kind === "wikilink") {
+        handleOpenWikilink(target.rawTarget, target.heading, target.sourcePath);
       } else {
         const viewType = resolveFileViewType(target.relativePath);
         void handleOpenFile(target.relativePath, {
@@ -564,12 +689,24 @@ export default function App() {
       onMoveBookmarkNode: handleMoveBookmarkNode,
     },
     inspector: {
+      vault,
       activeFilePath: activeNotePath,
+      indexVersion,
       documentStore: core.documentStore,
       editorSessionStore: core.editorSessionStore,
       onChangeContent: (relativePath, nextContent) => {
         core.documentStore.updateContent(relativePath, nextContent);
       },
+      onOpenMention: (relativePath, reveal, options) => {
+        core.editorSessionStore.scheduleReveal(relativePath, {
+          lineNumber: reveal.lineNumber,
+          column: reveal.column,
+        });
+        void handleOpenFile(relativePath, options);
+      },
+      onOpenWikilink: handleOpenWikilink,
+      onOpenLocalGraph: handleOpenLocalGraph,
+      onOpenVaultBarQuery: handleOpenVaultBarQuery,
     },
   };
 
@@ -594,6 +731,7 @@ export default function App() {
       vault={vault}
       recentVaults={appSettings.recentVaults}
       settingsOpen={activeTab?.viewType === "settings"}
+      graphOpen={activeTab?.viewType === "graph"}
       onOpenVault={() => {
         void handleOpenVault();
       }}
@@ -603,6 +741,7 @@ export default function App() {
       onCloseVault={() => {
         void handleCloseVault();
       }}
+      onOpenGraph={handleOpenGlobalGraph}
       onOpenSettings={handleOpenSettings}
     />
   );
@@ -729,7 +868,11 @@ export default function App() {
         zoomLevel={appSettings.zoomLevel}
         maximized={windowMaximized}
         vaultBarShortcut={core.commandRegistry.getShortcut("vaultbar.open")}
-        onOpenVaultBar={() => setVaultBarOpen(true)}
+        onOpenVaultBar={() => {
+          setVaultBarInitialInput("");
+          setVaultBarInitialTag(null);
+          setVaultBarOpen(true);
+        }}
         onMaximizedChange={setWindowMaximized}
         onToggleSidebar={handleToggleSidebar}
         onToggleRightPanel={handleToggleRightPanel}
@@ -800,6 +943,8 @@ export default function App() {
 
       <VaultBarModal
         open={vaultBarOpen}
+        initialInput={vaultBarInitialInput}
+        initialTag={vaultBarInitialTag}
         vault={vault}
         index={spotlightIndex}
         commands={registeredCommands}
@@ -811,12 +956,24 @@ export default function App() {
         onOpenFile={(path, options) => {
           void handleOpenFile(path, options);
         }}
+        onOpenSearchMatch={(relativePath, reveal, options) => {
+          core.editorSessionStore.scheduleReveal(relativePath, {
+            lineNumber: reveal.lineNumber,
+            column: reveal.column,
+            offset: reveal.offset,
+          });
+          void handleOpenFile(relativePath, options);
+        }}
         onRevealFolder={handleRevealFolder}
         onExecuteCommand={(commandId) => {
           core.commandRegistry.execute(commandId);
         }}
         onNavigateToSetting={navigateToSetting}
-        onClose={() => setVaultBarOpen(false)}
+        onClose={() => {
+          setVaultBarOpen(false);
+          setVaultBarInitialInput("");
+          setVaultBarInitialTag(null);
+        }}
       />
 
       {undoSnapshot.lastNotification && (

@@ -4,20 +4,27 @@ import type {
   AppSettings,
   ConsumeDroppedAttachmentsResult,
   CssSnippet,
+  NoteBacklinksResponse,
   NoteFileContent,
   OsDragStatePayload,
   OsFileDropPayload,
+  TagCountEntry,
   TrashUnusedAttachmentsResult,
   TrashedEntryInfo,
   TreeNode,
   UnusedAttachmentsReport,
   VaultBookmarks,
   VaultFsChangeBatch,
+  VaultGraphData,
   VaultInfo,
   VaultLayout,
+  VaultSearchQuery,
+  VaultSearchResponse,
   VaultSettings,
   VaultSpotlightIndex,
   VaultTheme,
+  WikilinkCandidate,
+  WikilinkRewriteResult,
   WriteNoteResult,
 } from "../types/vault";
 
@@ -220,6 +227,54 @@ export const vaultFs = {
 
   scanSpotlightFileTags(relativePath: string): Promise<string[]> {
     return invoke<string[]>("scan_spotlight_file_tags", { relativePath });
+  },
+
+  searchVault(query: VaultSearchQuery): Promise<VaultSearchResponse> {
+    return invoke<VaultSearchResponse>("search_vault", { query });
+  },
+
+  getNoteBacklinks(
+    relativePath: string,
+    includeUnlinked = false,
+  ): Promise<NoteBacklinksResponse> {
+    return invoke<NoteBacklinksResponse>("get_note_backlinks", {
+      relativePath,
+      includeUnlinked,
+    });
+  },
+
+  getVaultTags(): Promise<TagCountEntry[]> {
+    return invoke<TagCountEntry[]>("get_vault_tags");
+  },
+
+  getWikilinkCandidates(): Promise<WikilinkCandidate[]> {
+    return invoke<WikilinkCandidate[]>("get_wikilink_candidates");
+  },
+
+  getVaultGraph(options: {
+    centerPath?: string | null;
+    depth?: number;
+    includeOrphans?: boolean;
+    tagFilter?: string | null;
+    queryFilter?: string | null;
+  } = {}): Promise<VaultGraphData> {
+    return invoke<VaultGraphData>("get_vault_graph", {
+      centerPath: options.centerPath ?? null,
+      depth: options.depth ?? 1,
+      includeOrphans: options.includeOrphans ?? true,
+      tagFilter: options.tagFilter ?? null,
+      queryFilter: options.queryFilter ?? null,
+    });
+  },
+
+  rewriteWikilinksForMove(
+    fromRelativePath: string,
+    toRelativePath: string,
+  ): Promise<WikilinkRewriteResult> {
+    return invoke<WikilinkRewriteResult>("rewrite_wikilinks_for_move", {
+      fromRelativePath,
+      toRelativePath,
+    });
   },
 
   async subscribeVaultFsChanged(

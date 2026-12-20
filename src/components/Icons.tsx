@@ -837,3 +837,19 @@ export function ZoomOutIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function GraphIcon({ className }: IconProps) {
+  return (
+    <svg className={className} width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M4.8 6.4L10.4 4.2M4.8 9.2L10.6 11.4M11.6 5.6L11.8 10.2"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+      />
+      <circle cx="3.5" cy="7.8" r="2.1" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="11.8" cy="3.8" r="1.9" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="12" cy="12" r="1.9" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}

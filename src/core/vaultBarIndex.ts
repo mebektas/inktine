@@ -9,7 +9,12 @@ import type {
   VaultSpotlightIndex,
 } from "../types/vault";
 
-export type VaultBarMode = "files" | "commands" | "settings" | "tags";
+export type VaultBarMode =
+  | "files"
+  | "fulltext"
+  | "commands"
+  | "settings"
+  | "tags";
 
 export interface ParsedVaultBarQuery {
   mode: VaultBarMode;
@@ -35,6 +40,9 @@ export const EMPTY_SPOTLIGHT_INDEX: VaultSpotlightIndex = {
 };
 
 export function parseVaultBarInput(raw: string): ParsedVaultBarQuery {
+  if (raw.startsWith("?")) {
+    return { mode: "fulltext", query: raw.slice(1).trim() };
+  }
   if (raw.startsWith(">")) {
     return { mode: "commands", query: raw.slice(1).trim() };
   }

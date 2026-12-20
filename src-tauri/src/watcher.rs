@@ -13,6 +13,8 @@ use crate::security::{
     read_bounded_bytes, sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
     VAULT_SNIPPETS_DIR,
 };
+use crate::state::VaultSettings;
+use crate::vault_index::VaultIndex;
 
 pub const SELF_WRITE_TTL: Duration = Duration::from_millis(1500);
 pub const WATCHER_DEBOUNCE_WINDOW: Duration = Duration::from_millis(120);
@@ -470,13 +472,34 @@ pub struct VaultWatcherHandle {
     thread: Option<JoinHandle<()>>,
 }
 
+fn sync_index_with_batch(
+    vault_index: &Arc<Mutex<VaultIndex>>,
+    vault_root: &Path,
+    vault_settings: &VaultSettings,
+    batch: &VaultFsChangeBatch,
+) {
+    if let Ok(mut idx) = vault_index.lock() {
+        for deleted in &batch.deleted_files {
+            idx.remove_prefix(vault_root, deleted);
+        }
+        for modified in &batch.modified_files {
+            idx.upsert_from_disk(vault_root, modified, vault_settings);
+        }
+        if batch.tree_changed && batch.modified_files.is_empty() && batch.deleted_files.is_empty() {
+            idx.rebuild(vault_root, vault_settings);
+        }
+    }
+}
+
 impl VaultWatcherHandle {
     pub fn start(
         app: AppHandle,
         vault_root: PathBuf,
-        excluded_folders: Vec<String>,
+        vault_settings: VaultSettings,
         self_writes: Arc<SelfWriteRegistry>,
+        vault_index: Arc<Mutex<VaultIndex>>,
     ) -> Result<Self, String> {
+        let excluded_folders = vault_settings.excluded_folders.clone();
         let (tx, rx) = mpsc::channel::<WatcherMessage>();
         let event_tx = tx.clone();
 
@@ -528,6 +551,12 @@ impl VaultWatcherHandle {
                         if !acc.is_empty() {
                             let batch = acc.take_batch();
                             if !batch.is_empty() {
+                                sync_index_with_batch(
+                                    &vault_index,
+                                    &vault_root,
+                                    &vault_settings,
+                                    &batch,
+                                );
                                 let _ = app.emit(VAULT_FS_CHANGED_EVENT, batch);
                             }
                         }
@@ -542,6 +571,12 @@ impl VaultWatcherHandle {
                     if !acc.is_empty() {
                         let batch = acc.take_batch();
                         if !batch.is_empty() {
+                            sync_index_with_batch(
+                                &vault_index,
+                                &vault_root,
+                                &vault_settings,
+                                &batch,
+                            );
                             let _ = app.emit(VAULT_FS_CHANGED_EVENT, batch);
                         }
                     }

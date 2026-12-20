@@ -1,6 +1,6 @@
 [package]
 name = "vaultn"
-version = "0.3.6"
+version = "0.4.0"
 description = "A lightweight, local-first Markdown note-taking app"
 authors = ["mebektas"]
 edition = "2024"
@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 trash = "5"
 notify = "8"
+regex = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

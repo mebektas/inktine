@@ -13,10 +13,13 @@ import {
   type VaultBarEntryHit,
   type VaultBarTagHit,
 } from "../core/vaultBarIndex";
+import { formatError } from "../lib/errors";
 import { isMacOS } from "../lib/platform";
 import { parentRelativePath } from "../lib/relativePath";
 import { useEscapeKey } from "../lib/useEscapeKey";
+import { vaultFs } from "../lib/vaultFs";
 import type {
+  SearchLineMatch,
   SpotlightFileEntry,
   VaultInfo,
   VaultSpotlightIndex,
@@ -34,6 +37,8 @@ import { ShortcutBadges } from "./ShortcutBadges";
 
 interface VaultBarModalProps {
   open: boolean;
+  initialInput?: string;
+  initialTag?: string | null;
   vault: VaultInfo | null;
   index: VaultSpotlightIndex;
   commands: CommandDescriptor[];
@@ -41,21 +46,61 @@ interface VaultBarModalProps {
   redoLabel: string | null;
   getEffectiveShortcut: (commandId: string) => string | null;
   onOpenFile: (relativePath: string, options?: OpenFileOptions) => void;
+  onOpenSearchMatch: (
+    relativePath: string,
+    reveal: { lineNumber: number; column: number; offset: number },
+    options?: OpenFileOptions,
+  ) => void;
   onRevealFolder: (folderPath: string) => void;
   onExecuteCommand: (commandId: string) => void;
   onNavigateToSetting: (settingId: string) => void;
   onClose: () => void;
 }
 
+interface FullTextMatchHit {
+  relativePath: string;
+  fileName: string;
+  match: SearchLineMatch;
+}
+
 type VaultBarResultItem =
   | { kind: "entry"; entry: VaultBarEntryHit }
+  | { kind: "fulltext"; hit: FullTextMatchHit }
   | { kind: "command"; command: CommandDescriptor; displayTitle: string }
   | { kind: "setting"; setting: SettingCatalogEntry }
   | { kind: "tag"; tagHit: VaultBarTagHit }
   | { kind: "tagged-file"; file: SpotlightFileEntry };
 
+function renderHighlightedSnippet(match: SearchLineMatch) {
+  const { lineText, matchStart, matchEnd } = match;
+  if (matchEnd <= matchStart || matchStart >= lineText.length) {
+    return <span className="vaultbar-fulltext-snippet">{lineText.trim() || " "}</span>;
+  }
+  const safeStart = Math.max(0, Math.min(matchStart, lineText.length));
+  const safeEnd = Math.max(safeStart, Math.min(matchEnd, lineText.length));
+  const clipStart = safeStart > 32 ? safeStart - 32 : 0;
+  const clipEnd =
+    lineText.length - safeEnd > 72 ? safeEnd + 72 : lineText.length;
+
+  const prefix =
+    (clipStart > 0 ? "..." : "") + lineText.slice(clipStart, safeStart);
+  const hit = lineText.slice(safeStart, safeEnd);
+  const suffix =
+    lineText.slice(safeEnd, clipEnd) + (clipEnd < lineText.length ? "..." : "");
+
+  return (
+    <span className="vaultbar-fulltext-snippet">
+      {prefix}
+      <mark className="search-match-mark">{hit}</mark>
+      {suffix}
+    </span>
+  );
+}
+
 export function VaultBarModal({
   open,
+  initialInput = "",
+  initialTag = null,
   vault,
   index,
   commands,
@@ -63,6 +108,7 @@ export function VaultBarModal({
   redoLabel,
   getEffectiveShortcut,
   onOpenFile,
+  onOpenSearchMatch,
   onRevealFolder,
   onExecuteCommand,
   onNavigateToSetting,
@@ -72,23 +118,36 @@ export function VaultBarModal({
   const [folderScope, setFolderScope] = useState<string | null>(null);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [useRegex, setUseRegex] = useState(false);
+  const [fullTextHits, setFullTextHits] = useState<FullTextMatchHit[]>([]);
+  const [fullTextLoading, setFullTextLoading] = useState(false);
+  const [fullTextError, setFullTextError] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const fullTextSeqRef = useRef(0);
   const isMac = isMacOS();
 
   useEffect(() => {
     if (!open) {
       return;
     }
-    setRawInput("");
+    setRawInput(initialTag ? "/" : initialInput);
     setFolderScope(null);
-    setActiveTag(null);
+    setActiveTag(initialTag ?? null);
     setSelectedIndex(0);
+    setFullTextHits([]);
+    setFullTextError(null);
+    setFullTextLoading(false);
     requestAnimationFrame(() => {
-      inputRef.current?.focus();
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
     });
-  }, [open]);
+  }, [initialInput, initialTag, open]);
 
   const parsed = useMemo(() => parseVaultBarInput(rawInput), [rawInput]);
 
@@ -102,7 +161,75 @@ export function VaultBarModal({
     }
   }, [activeTag, folderScope, parsed.mode]);
 
+  // Query incremental Rust full-text search index when in `?` mode.
+  useEffect(() => {
+    if (!open || parsed.mode !== "fulltext" || !vault) {
+      fullTextSeqRef.current += 1;
+      setFullTextHits([]);
+      setFullTextError(null);
+      setFullTextLoading(false);
+      return;
+    }
+    if (!parsed.query) {
+      fullTextSeqRef.current += 1;
+      setFullTextHits([]);
+      setFullTextError(null);
+      setFullTextLoading(false);
+      return;
+    }
+
+    const seq = ++fullTextSeqRef.current;
+    setFullTextLoading(true);
+    const timer = setTimeout(() => {
+      void vaultFs
+        .searchVault({
+          query: parsed.query,
+          caseSensitive,
+          useRegex,
+          maxResults: 80,
+        })
+        .then((res) => {
+          if (fullTextSeqRef.current !== seq) {
+            return;
+          }
+          const flat: FullTextMatchHit[] = [];
+          for (const file of res.files) {
+            for (const match of file.matches) {
+              flat.push({
+                relativePath: file.relativePath,
+                fileName: file.name,
+                match,
+              });
+              if (flat.length >= 100) {
+                break;
+              }
+            }
+            if (flat.length >= 100) {
+              break;
+            }
+          }
+          setFullTextHits(flat);
+          setFullTextError(null);
+          setFullTextLoading(false);
+        })
+        .catch((err) => {
+          if (fullTextSeqRef.current !== seq) {
+            return;
+          }
+          setFullTextHits([]);
+          setFullTextError(formatError(err));
+          setFullTextLoading(false);
+        });
+    }, 110);
+
+    return () => clearTimeout(timer);
+  }, [caseSensitive, open, parsed.mode, parsed.query, useRegex, vault]);
+
   const items = useMemo<VaultBarResultItem[]>(() => {
+    if (parsed.mode === "fulltext") {
+      return fullTextHits.map((hit) => ({ kind: "fulltext", hit }));
+    }
+
     if (parsed.mode === "commands") {
       const scored = commands
         .map((command) => {
@@ -117,7 +244,10 @@ export function VaultBarModal({
           return score !== null ? { command, displayTitle, score } : null;
         })
         .filter((item): item is NonNullable<typeof item> => item !== null)
-        .sort((a, b) => b.score - a.score || a.displayTitle.localeCompare(b.displayTitle));
+        .sort(
+          (a, b) =>
+            b.score - a.score || a.displayTitle.localeCompare(b.displayTitle),
+        );
 
       return scored.map(({ command, displayTitle }) => ({
         kind: "command",
@@ -162,6 +292,7 @@ export function VaultBarModal({
     activeTag,
     commands,
     folderScope,
+    fullTextHits,
     index,
     parsed.mode,
     parsed.query,
@@ -195,14 +326,26 @@ export function VaultBarModal({
     return null;
   }
 
-  const activateItem = (item: VaultBarResultItem) => {
+  const activateItem = (item: VaultBarResultItem, openInNewTab = false) => {
     switch (item.kind) {
       case "entry":
         if (item.entry.kind === "folder") {
           onRevealFolder(item.entry.relativePath);
         } else {
-          onOpenFile(item.entry.relativePath);
+          onOpenFile(item.entry.relativePath, { openInNewTab });
         }
+        onClose();
+        break;
+      case "fulltext":
+        onOpenSearchMatch(
+          item.hit.relativePath,
+          {
+            lineNumber: item.hit.match.lineNumber,
+            column: item.hit.match.matchStart,
+            offset: item.hit.match.offset,
+          },
+          { openInNewTab },
+        );
         onClose();
         break;
       case "command":
@@ -221,7 +364,7 @@ export function VaultBarModal({
         requestAnimationFrame(() => inputRef.current?.focus());
         break;
       case "tagged-file":
-        onOpenFile(item.file.relativePath);
+        onOpenFile(item.file.relativePath, { openInNewTab });
         onClose();
         break;
     }
@@ -244,7 +387,11 @@ export function VaultBarModal({
     }
     if (event.key === "Tab") {
       const selected = items[selectedIndex];
-      if (selected && selected.kind === "entry" && selected.entry.kind === "folder") {
+      if (
+        selected &&
+        selected.kind === "entry" &&
+        selected.entry.kind === "folder"
+      ) {
         event.preventDefault();
         setFolderScope(selected.entry.relativePath);
         setRawInput("");
@@ -273,27 +420,39 @@ export function VaultBarModal({
     }
     if (event.key === "Enter" && items[selectedIndex]) {
       event.preventDefault();
-      activateItem(items[selectedIndex]);
+      activateItem(items[selectedIndex], event.metaKey || event.ctrlKey);
     }
   };
 
   const modeBadgeLabel =
-    parsed.mode === "commands"
-      ? "Commands"
-      : parsed.mode === "settings"
-        ? "Settings"
-        : parsed.mode === "tags"
-          ? "Tags"
-          : "Files";
+    parsed.mode === "fulltext"
+      ? "Content"
+      : parsed.mode === "commands"
+        ? "Commands"
+        : parsed.mode === "settings"
+          ? "Settings"
+          : parsed.mode === "tags"
+            ? "Tags"
+            : "Files";
 
   const emptyMessage =
-    parsed.mode === "files" && !vault
-      ? "Open a vault to search files and folders, or type > for commands and , for settings."
-      : parsed.mode === "tags" && !vault
-        ? "Open a vault to browse tags."
-        : parsed.mode === "tags" && !activeTag && index.files.length > 0
-          ? "No #tags found in this vault."
-          : "No matching results.";
+    parsed.mode === "fulltext"
+      ? !vault
+        ? "Open a vault to search note contents."
+        : fullTextError
+          ? fullTextError
+          : fullTextLoading
+            ? "Searching..."
+            : !parsed.query || parsed.query.toLowerCase() === "tag:"
+              ? "Type after ? to search note contents or ?tag:name to filter by tag."
+              : `No content matches for "${parsed.query}".`
+      : parsed.mode === "files" && !vault
+        ? "Open a vault to search files and folders, or type > for commands and , for settings."
+        : parsed.mode === "tags" && !vault
+          ? "Open a vault to browse tags."
+          : parsed.mode === "tags" && !activeTag && index.files.length > 0
+            ? "No #tags found in this vault."
+            : "No matching results.";
 
   return (
     <div
@@ -354,7 +513,7 @@ export function VaultBarModal({
                 ? `Search inside ${folderScope}...`
                 : activeTag
                   ? `Filter notes tagged #${activeTag}...`
-                  : "Search files, > commands, , settings, / tags..."
+                  : "Search files, ? content, > commands, , settings, / tags..."
             }
             aria-label="Vaultbar query"
             onChange={(e) => {
@@ -363,6 +522,34 @@ export function VaultBarModal({
             }}
             onKeyDown={handleInputKeyDown}
           />
+          {parsed.mode === "fulltext" && (
+            <div className="vaultbar-search-flags">
+              <button
+                type="button"
+                className={`search-flag-btn${caseSensitive ? " is-active" : ""}`}
+                aria-pressed={caseSensitive}
+                title="Match case"
+                onClick={() => {
+                  setCaseSensitive((prev) => !prev);
+                  inputRef.current?.focus();
+                }}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                className={`search-flag-btn${useRegex ? " is-active" : ""}`}
+                aria-pressed={useRegex}
+                title="Use regular expression"
+                onClick={() => {
+                  setUseRegex((prev) => !prev);
+                  inputRef.current?.focus();
+                }}
+              >
+                .*
+              </button>
+            </div>
+          )}
           <span className="vaultbar-mode-pill">{modeBadgeLabel}</span>
         </div>
 
@@ -373,10 +560,43 @@ export function VaultBarModal({
           aria-label="Vaultbar results"
         >
           {items.length === 0 ? (
-            <div className="modal-picker-empty">{emptyMessage}</div>
+            <div
+              className={`modal-picker-empty${fullTextError ? " is-error" : ""}`}
+            >
+              {emptyMessage}
+            </div>
           ) : (
             items.map((item, idx) => {
               const isSelected = idx === selectedIndex;
+
+              if (item.kind === "fulltext") {
+                return (
+                  <button
+                    key={`ft:${item.hit.relativePath}:${item.hit.match.lineNumber}:${item.hit.match.matchStart}:${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`vaultbar-item${isSelected ? " is-selected" : ""}`}
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onClick={(e) =>
+                      activateItem(item, e.metaKey || e.ctrlKey)
+                    }
+                  >
+                    <span className="vaultbar-item-icon">
+                      <FileIcon />
+                    </span>
+                    <span className="vaultbar-item-main">
+                      <span className="vaultbar-item-title">
+                        {item.hit.fileName}
+                        <span className="vaultbar-fulltext-line">
+                          L{item.hit.match.lineNumber}
+                        </span>
+                      </span>
+                      {renderHighlightedSnippet(item.hit.match)}
+                    </span>
+                  </button>
+                );
+              }
 
               if (item.kind === "entry") {
                 const parent = parentRelativePath(item.entry.relativePath);
@@ -389,13 +609,17 @@ export function VaultBarModal({
                     aria-selected={isSelected}
                     className={`vaultbar-item${isSelected ? " is-selected" : ""}`}
                     onMouseEnter={() => setSelectedIndex(idx)}
-                    onClick={() => activateItem(item)}
+                    onClick={(e) =>
+                      activateItem(item, e.metaKey || e.ctrlKey)
+                    }
                   >
                     <span className="vaultbar-item-icon">
                       {isFolder ? <FolderIcon /> : <FileIcon />}
                     </span>
                     <span className="vaultbar-item-main">
-                      <span className="vaultbar-item-title">{item.entry.name}</span>
+                      <span className="vaultbar-item-title">
+                        {item.entry.name}
+                      </span>
                       {parent && (
                         <span className="vaultbar-item-sub">{parent}</span>
                       )}
@@ -487,7 +711,8 @@ export function VaultBarModal({
                       #{item.tagHit.tag}
                     </span>
                     <span className="vaultbar-item-count">
-                      {item.tagHit.count} note{item.tagHit.count === 1 ? "" : "s"}
+                      {item.tagHit.count} note
+                      {item.tagHit.count === 1 ? "" : "s"}
                     </span>
                   </button>
                 );
@@ -502,14 +727,18 @@ export function VaultBarModal({
                   aria-selected={isSelected}
                   className={`vaultbar-item${isSelected ? " is-selected" : ""}`}
                   onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={() => activateItem(item)}
+                  onClick={(e) => activateItem(item, e.metaKey || e.ctrlKey)}
                 >
                   <span className="vaultbar-item-icon">
                     <FileIcon />
                   </span>
                   <span className="vaultbar-item-main">
-                    <span className="vaultbar-item-title">{item.file.name}</span>
-                    {parent && <span className="vaultbar-item-sub">{parent}</span>}
+                    <span className="vaultbar-item-title">
+                      {item.file.name}
+                    </span>
+                    {parent && (
+                      <span className="vaultbar-item-sub">{parent}</span>
+                    )}
                   </span>
                 </button>
               );

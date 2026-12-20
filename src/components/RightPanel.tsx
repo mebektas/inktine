@@ -18,19 +18,51 @@ import {
   type FrontmatterProperty,
   type FrontmatterValueKind,
 } from "../core/noteInspector";
+import { vaultFs } from "../lib/vaultFs";
+import type {
+  NoteBacklinksResponse,
+  TagCountEntry,
+  VaultInfo,
+} from "../types/vault";
+import type { OpenFileOptions } from "./FileTree";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
+  FileIcon,
+  GraphIcon,
+  LinkIcon,
   PlusIcon,
+  SearchIcon,
+  TagIcon,
 } from "./Icons";
 
 export interface RightPanelProps {
+  vault: VaultInfo | null;
   activeFilePath: string | null;
+  indexVersion: number;
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
   onChangeContent: (relativePath: string, nextContent: string) => void;
+  onOpenMention: (
+    relativePath: string,
+    reveal: { lineNumber: number; column?: number },
+    options?: OpenFileOptions,
+  ) => void;
+  onOpenWikilink: (
+    rawTarget: string,
+    heading: string | null,
+    sourcePath: string,
+  ) => void;
+  onOpenLocalGraph: (relativePath: string) => void;
+  onOpenVaultBarQuery: (initialInput: string) => void;
 }
+
+const EMPTY_BACKLINKS: NoteBacklinksResponse = {
+  linked: [],
+  unlinked: [],
+  outgoing: [],
+};
 
 function formatModifiedTime(mtimeMs: number | null): string {
   if (mtimeMs === null || !Number.isFinite(mtimeMs)) {
@@ -284,10 +316,16 @@ function PropertyEditorRow({
 }
 
 export function RightPanel({
+  vault,
   activeFilePath,
+  indexVersion,
   documentStore,
   editorSessionStore,
   onChangeContent,
+  onOpenMention,
+  onOpenWikilink,
+  onOpenLocalGraph,
+  onOpenVaultBarQuery,
 }: RightPanelProps) {
   const doc = useSyncExternalStore(documentStore.subscribe, () =>
     activeFilePath ? documentStore.get(activeFilePath) : undefined,
@@ -297,7 +335,13 @@ export function RightPanel({
     outline: true,
     properties: true,
     info: true,
+    backlinks: false,
+    outgoing: false,
+    tags: false,
   });
+  const [backlinksData, setBacklinksData] =
+    useState<NoteBacklinksResponse>(EMPTY_BACKLINKS);
+  const [vaultTags, setVaultTags] = useState<TagCountEntry[]>([]);
   const [addingProperty, setAddingProperty] = useState(false);
   const [newPropKey, setNewPropKey] = useState("");
   const [newPropKind, setNewPropKind] = useState<FrontmatterValueKind>("text");
@@ -312,6 +356,55 @@ export function RightPanel({
     setNewPropBool(false);
     setPropFormError(null);
   }, [activeFilePath]);
+
+  useEffect(() => {
+    if (!vault || !activeFilePath) {
+      setBacklinksData(EMPTY_BACKLINKS);
+      return;
+    }
+    let cancelled = false;
+    void vaultFs
+      .getNoteBacklinks(activeFilePath, false)
+      .then((res) => {
+        if (!cancelled) {
+          setBacklinksData(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBacklinksData(EMPTY_BACKLINKS);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFilePath, indexVersion, vault]);
+
+  useEffect(() => {
+    if (!vault) {
+      setVaultTags([]);
+      return;
+    }
+    let cancelled = false;
+    void vaultFs
+      .getVaultTags()
+      .then((entries) => {
+        if (!cancelled) {
+          const sorted = [...entries].sort(
+            (a, b) => b.count - a.count || a.tag.localeCompare(b.tag),
+          );
+          setVaultTags(sorted);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVaultTags([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [indexVersion, vault]);
 
   const content = doc?.content ?? "";
   const frontmatter = useMemo(() => parseFrontmatter(content), [content]);
@@ -714,6 +807,216 @@ export function RightPanel({
                   </span>
                 </div>
               </div>
+            </div>
+          )}
+        </section>
+
+        {/* Backlinks Section */}
+        <section className="inspector-section" aria-label="Backlinks">
+          <div className="inspector-section-header">
+            <button
+              type="button"
+              className="inspector-section-toggle"
+              aria-expanded={openSections.backlinks}
+              onClick={() =>
+                setOpenSections((prev) => ({
+                  ...prev,
+                  backlinks: !prev.backlinks,
+                }))
+              }
+            >
+              {openSections.backlinks ? (
+                <ChevronDownIcon className="inspector-chevron" />
+              ) : (
+                <ChevronRightIcon className="inspector-chevron" />
+              )}
+              <span className="inspector-section-title">Backlinks</span>
+              <span className="inspector-count">
+                {backlinksData.linked.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="inspector-icon-btn"
+              aria-label="Open Local Graph"
+              title="Open Local Graph"
+              onClick={() => onOpenLocalGraph(doc.relativePath)}
+            >
+              <GraphIcon />
+            </button>
+          </div>
+
+          {openSections.backlinks && (
+            <div className="inspector-section-body">
+              {backlinksData.linked.length === 0 ? (
+                <div className="inspector-muted-note">
+                  No notes link here yet.
+                </div>
+              ) : (
+                <div className="inspector-links-list" role="list">
+                  {backlinksData.linked.map((item, idx) => (
+                    <button
+                      key={`${item.sourcePath}:${item.lineNumber}:${idx}`}
+                      type="button"
+                      role="listitem"
+                      className="inspector-backlink-card"
+                      title={item.sourcePath}
+                      onClick={(e) =>
+                        onOpenMention(
+                          item.sourcePath,
+                          { lineNumber: item.lineNumber },
+                          { openInNewTab: e.metaKey || e.ctrlKey },
+                        )
+                      }
+                    >
+                      <div className="inspector-backlink-head">
+                        <FileIcon className="inspector-link-icon" />
+                        <span className="inspector-backlink-name">
+                          {item.sourceName}
+                        </span>
+                        <span className="inspector-backlink-line">
+                          L{item.lineNumber}
+                        </span>
+                      </div>
+                      <div className="inspector-backlink-snippet">
+                        {item.lineText.trim()}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Outgoing Links Section */}
+        <section className="inspector-section" aria-label="Outgoing Links">
+          <div className="inspector-section-header">
+            <button
+              type="button"
+              className="inspector-section-toggle"
+              aria-expanded={openSections.outgoing}
+              onClick={() =>
+                setOpenSections((prev) => ({
+                  ...prev,
+                  outgoing: !prev.outgoing,
+                }))
+              }
+            >
+              {openSections.outgoing ? (
+                <ChevronDownIcon className="inspector-chevron" />
+              ) : (
+                <ChevronRightIcon className="inspector-chevron" />
+              )}
+              <span className="inspector-section-title">Outgoing Links</span>
+              <span className="inspector-count">
+                {backlinksData.outgoing.length}
+              </span>
+            </button>
+          </div>
+
+          {openSections.outgoing && (
+            <div className="inspector-section-body">
+              {backlinksData.outgoing.length === 0 ? (
+                <div className="inspector-muted-note">
+                  No outgoing wikilinks in this note.
+                </div>
+              ) : (
+                <div className="inspector-links-list" role="list">
+                  {backlinksData.outgoing.map((item, idx) => (
+                    <button
+                      key={`${item.rawTarget}:${item.heading ?? ""}:${item.lineNumber}:${idx}`}
+                      type="button"
+                      role="listitem"
+                      className={`inspector-outgoing-row${item.resolvedPath ? "" : " is-unresolved"}`}
+                      title={
+                        item.resolvedPath ?? `Create "${item.rawTarget}"`
+                      }
+                      onClick={() =>
+                        onOpenWikilink(
+                          item.rawTarget,
+                          item.heading ?? null,
+                          doc.relativePath,
+                        )
+                      }
+                    >
+                      <LinkIcon className="inspector-link-icon" />
+                      <span className="inspector-outgoing-label">
+                        {item.alias ??
+                          (item.heading
+                            ? `${item.rawTarget || "This note"} > ${item.heading}`
+                            : item.rawTarget)}
+                      </span>
+                      {!item.resolvedPath && (
+                        <span className="inspector-ghost-badge">New</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Tags Section */}
+        <section className="inspector-section" aria-label="Tags">
+          <div className="inspector-section-header">
+            <button
+              type="button"
+              className="inspector-section-toggle"
+              aria-expanded={openSections.tags}
+              onClick={() =>
+                setOpenSections((prev) => ({
+                  ...prev,
+                  tags: !prev.tags,
+                }))
+              }
+            >
+              {openSections.tags ? (
+                <ChevronDownIcon className="inspector-chevron" />
+              ) : (
+                <ChevronRightIcon className="inspector-chevron" />
+              )}
+              <span className="inspector-section-title">Tags</span>
+              <span className="inspector-count">{vaultTags.length}</span>
+            </button>
+            <button
+              type="button"
+              className="inspector-icon-btn"
+              aria-label="Search tags in Vaultbar"
+              title="Search tags in Vaultbar (?tag:)"
+              onClick={() => onOpenVaultBarQuery("?tag:")}
+            >
+              <SearchIcon />
+            </button>
+          </div>
+
+          {openSections.tags && (
+            <div className="inspector-section-body">
+              {vaultTags.length === 0 ? (
+                <div className="inspector-muted-note">
+                  No #tags found in this vault.
+                </div>
+              ) : (
+                <div className="inspector-tags-list" role="list">
+                  {vaultTags.map((entry) => (
+                    <button
+                      key={entry.tag}
+                      type="button"
+                      role="listitem"
+                      className="inspector-tag-row"
+                      title={`Search ?tag:${entry.tag} in Vaultbar`}
+                      onClick={() =>
+                        onOpenVaultBarQuery(`?tag:${entry.tag}`)
+                      }
+                    >
+                      <TagIcon className="inspector-tag-icon" />
+                      <span className="inspector-tag-label">#{entry.tag}</span>
+                      <span className="inspector-tag-count">{entry.count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>

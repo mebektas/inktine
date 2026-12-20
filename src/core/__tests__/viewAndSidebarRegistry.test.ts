@@ -27,13 +27,17 @@ describe("ViewRegistry & SidebarRegistry", () => {
     expect(registry.isFileBacked("markdown")).toBe(true);
     expect(registry.isFileBacked("image")).toBe(true);
     expect(registry.isFileBacked("pdf")).toBe(true);
+    expect(registry.isFileBacked("local-graph")).toBe(true);
     expect(registry.isFileBacked("welcome")).toBe(false);
+    expect(registry.isFileBacked("graph")).toBe(false);
     expect(registry.isFileBacked("settings")).toBe(false);
     expect(registry.listViews().map((v) => v.type)).toEqual([
       "welcome",
       "markdown",
       "image",
       "pdf",
+      "graph",
+      "local-graph",
       "settings",
     ]);
 

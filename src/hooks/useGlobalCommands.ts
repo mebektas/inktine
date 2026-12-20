@@ -39,6 +39,9 @@ export interface UseGlobalCommandsParams {
   handleFocusPane: (paneId: string) => void;
   handleNavigateHistory: (paneId: string, delta: -1 | 1) => void;
   handleOpenSettings: () => void;
+  handleOpenGlobalGraph: () => void;
+  handleOpenLocalGraphForActive: () => void;
+  handleOpenFullTextSearch: () => void;
   handleSplitPane: (paneId: string, direction: SplitDirection) => void;
   handleSwapSidebars: () => void;
   handleToggleRightPanel: () => void;
@@ -58,6 +61,9 @@ export function useGlobalCommands({
   handleFocusPane,
   handleNavigateHistory,
   handleOpenSettings,
+  handleOpenGlobalGraph,
+  handleOpenLocalGraphForActive,
+  handleOpenFullTextSearch,
   handleSplitPane,
   handleSwapSidebars,
   handleToggleRightPanel,
@@ -328,6 +334,26 @@ export function useGlobalCommands({
         execute: () => handleAdjustZoom("reset"),
       }),
       core.commandRegistry.register({
+        id: "search.inVault",
+        title: "Search Note Contents",
+        category: "Navigation",
+        defaultShortcut: "Mod+Shift+KeyF",
+        execute: handleOpenFullTextSearch,
+      }),
+      core.commandRegistry.register({
+        id: "view.openGlobalGraph",
+        title: "Open Graph View",
+        category: "View",
+        defaultShortcut: "Mod+Shift+KeyG",
+        execute: handleOpenGlobalGraph,
+      }),
+      core.commandRegistry.register({
+        id: "view.openLocalGraph",
+        title: "Open Local Graph",
+        category: "View",
+        execute: handleOpenLocalGraphForActive,
+      }),
+      core.commandRegistry.register({
         id: "app.openSettings",
         title: "Open Settings",
         category: "App",
@@ -375,6 +401,9 @@ export function useGlobalCommands({
     handleEmergencyDisableSnippets,
     handleFocusPane,
     handleNavigateHistory,
+    handleOpenFullTextSearch,
+    handleOpenGlobalGraph,
+    handleOpenLocalGraphForActive,
     handleOpenSettings,
     handleSplitPane,
     handleSwapSidebars,

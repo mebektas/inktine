@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { isTauriRuntime } from "../../lib/platform";
 import { ResetIcon } from "../Icons";
 
-export const APP_VERSION = __APP_VERSION__;
+export const APP_VERSION = __APP_VERSION__.replace(/\.0$/, "");
 
 export function rowHighlightClass(
   highlightedSettingId: string | null,

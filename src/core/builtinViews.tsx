@@ -1,10 +1,12 @@
 import { lazy, Suspense, useSyncExternalStore } from "react";
 import { BookmarksPanel, type BookmarksPanelProps } from "../components/BookmarksPanel";
 import { EditorPane } from "../components/EditorPane";
+import { GraphViewPane } from "../components/GraphViewPane";
 import {
   BookmarkIcon,
   FileIcon,
   FolderIcon,
+  GraphIcon,
   ImageIcon,
   InspectorIcon,
   PdfIcon,
@@ -28,6 +30,7 @@ const LazySettingsView = lazy(() =>
     default: mod.SettingsView,
   })),
 );
+import type { OpenFileOptions } from "../components/FileTree";
 import type { ResolvedLinkTarget } from "../editor/linkNavigation";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import type {
@@ -35,6 +38,7 @@ import type {
   EditorSettings,
   RecentVaultInfo,
   VaultInfo,
+  WikilinkCandidate,
 } from "../types/vault";
 import type { SplitDirection } from "./layoutTree";
 import type { CommandRegistry } from "./commandRegistry";
@@ -54,10 +58,14 @@ export interface MainViewHost {
   mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
+  wikilinkCandidates: readonly WikilinkCandidate[];
+  indexVersion: number;
   onOpenVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
+  onOpenNoteFromGraph: (relativePath: string, options?: OpenFileOptions) => void;
+  onCreateUnresolvedNote: (rawTarget: string, sourcePath?: string) => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
   onSaveAttachment: (fileName: string, data: Uint8Array) => Promise<string>;
   onConsumeDroppedAttachments: (
@@ -92,6 +100,7 @@ function MarkdownEditorView({
   mediaCache,
   commandRegistry,
   undoManager,
+  wikilinkCandidates,
   relativePath,
   onChangeContent,
   onSaveAttachment,
@@ -119,6 +128,7 @@ function MarkdownEditorView({
   mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
+  wikilinkCandidates: readonly WikilinkCandidate[];
   relativePath: string;
   onChangeContent: (relativePath: string, nextContent: string) => void;
   onSaveAttachment: (fileName: string, data: Uint8Array) => Promise<string>;
@@ -163,6 +173,7 @@ function MarkdownEditorView({
       mediaCache={mediaCache}
       commandRegistry={commandRegistry}
       undoManager={undoManager}
+      wikilinkCandidates={wikilinkCandidates}
       onChangeContent={onChangeContent}
       onSaveAttachment={onSaveAttachment}
       onConsumeDroppedAttachments={onConsumeDroppedAttachments}
@@ -225,6 +236,7 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
         mediaCache={host.mediaCache}
         commandRegistry={host.commandRegistry}
         undoManager={host.undoManager}
+        wikilinkCandidates={host.wikilinkCandidates}
         relativePath={view.resourceId}
         onChangeContent={host.onChangeContent}
         onSaveAttachment={host.onSaveAttachment}
@@ -298,6 +310,46 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
           onNotify={host.onNotify}
         />
       </Suspense>
+    ),
+  });
+
+  registry.registerView({
+    type: "graph",
+    title: () => "Graph View",
+    icon: GraphIcon,
+    allowMultiple: false,
+    resourceKind: "none",
+    render: ({ host }) => (
+      <GraphViewPane
+        vault={host.vault}
+        mode="global"
+        centerPath={null}
+        indexVersion={host.indexVersion}
+        onOpenNote={host.onOpenNoteFromGraph}
+        onCreateUnresolvedNote={(rawTarget) =>
+          host.onCreateUnresolvedNote(rawTarget)
+        }
+      />
+    ),
+  });
+
+  registry.registerView({
+    type: "local-graph",
+    title: (resourceId) => `Graph: ${baseNameFromRelativePath(resourceId)}`,
+    icon: GraphIcon,
+    allowMultiple: true,
+    resourceKind: "file",
+    render: ({ host, view }) => (
+      <GraphViewPane
+        vault={host.vault}
+        mode="local"
+        centerPath={view.resourceId}
+        indexVersion={host.indexVersion}
+        onOpenNote={host.onOpenNoteFromGraph}
+        onCreateUnresolvedNote={(rawTarget) =>
+          host.onCreateUnresolvedNote(rawTarget, view.resourceId)
+        }
+      />
     ),
   });
 

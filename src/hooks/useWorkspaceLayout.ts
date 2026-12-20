@@ -202,6 +202,87 @@ export function useWorkspaceLayout({
     [handleOpenSettings],
   );
 
+  const handleOpenGlobalGraph = useCallback(() => {
+    setSelectedFolderPath(null);
+    const existing = findTabByViewType(layoutRootRef.current, "graph");
+    if (existing) {
+      const existingLeaf = findLeaf(layoutRootRef.current, existing.paneId);
+      if (existingLeaf && existingLeaf.activeTabId !== existing.tab.id) {
+        flushActiveDocumentInPane(existing.paneId);
+      }
+      const nextRoot = selectTabInPane(
+        layoutRootRef.current,
+        existing.paneId,
+        existing.tab.id,
+      );
+      commitLayout(nextRoot, existing.paneId);
+      return;
+    }
+
+    const targetPaneId = resolveFocusedPaneId(
+      layoutRootRef.current,
+      focusedPaneIdRef.current,
+    );
+    flushActiveDocumentInPane(targetPaneId);
+    const graphTab: PaneTab = {
+      id: "graph",
+      viewType: "graph",
+      resourceId: "graph",
+      title: "Graph View",
+    };
+    const nextRoot = openTabInPane(
+      layoutRootRef.current,
+      targetPaneId,
+      graphTab,
+      { mode: "new-tab" },
+    );
+    commitLayout(nextRoot, targetPaneId);
+  }, [commitLayout, flushActiveDocumentInPane, setSelectedFolderPath]);
+
+  const handleOpenLocalGraph = useCallback(
+    (relativePath: string) => {
+      setSelectedFolderPath(null);
+      for (const leaf of listLeaves(layoutRootRef.current)) {
+        const existing = leaf.tabs.find(
+          (tab) =>
+            tab.viewType === "local-graph" && tab.resourceId === relativePath,
+        );
+        if (existing) {
+          if (leaf.activeTabId !== existing.id) {
+            flushActiveDocumentInPane(leaf.id);
+          }
+          const nextRoot = selectTabInPane(
+            layoutRootRef.current,
+            leaf.id,
+            existing.id,
+          );
+          commitLayout(nextRoot, leaf.id);
+          return;
+        }
+      }
+
+      const targetPaneId = resolveFocusedPaneId(
+        layoutRootRef.current,
+        focusedPaneIdRef.current,
+      );
+      flushActiveDocumentInPane(targetPaneId);
+      const localGraphTab: PaneTab = {
+        id: `local-graph:${relativePath}:${nextTabSeqRef.current++}`,
+        viewType: "local-graph",
+        resourceId: relativePath,
+        title: `Graph: ${relativePath}`,
+      };
+      const nextRoot = openTabInPane(
+        layoutRootRef.current,
+        targetPaneId,
+        localGraphTab,
+        { mode: "new-tab" },
+      );
+      commitLayout(nextRoot, targetPaneId);
+    },
+    [commitLayout, flushActiveDocumentInPane, setSelectedFolderPath],
+  );
+
   const handleFocusPane = useCallback(
     (paneId: string) => {
       if (paneId === focusedPaneIdRef.current) {
@@ -547,6 +628,8 @@ export function useWorkspaceLayout({
     handleResizeSplitDivider,
     handleOpenSettings,
     navigateToSetting,
+    handleOpenGlobalGraph,
+    handleOpenLocalGraph,
     handleCloseExternallyDeleted,
     handleSelectTab,
     resolveTabMeta,

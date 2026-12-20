@@ -57,6 +57,16 @@ import {
   externalSyncAnnotation,
   type MarkdownExtensionBundle,
 } from "../editor/markdownExtensions";
+import {
+  createInlineTagDecorationsExtension,
+} from "../editor/inlineTags";
+import {
+  createWikilinkAutocompleteExtension,
+  createWikilinkDecorationsExtension,
+  extractWikilinkAtPos,
+  isCaretStrictlyInsideRange,
+  parseWikilinkInner,
+} from "../editor/wikilinks";
 import { isMacOS } from "../lib/platform";
 import {
   baseNameFromRelativePath,
@@ -69,6 +79,7 @@ import type {
   ConsumeDroppedAttachmentsResult,
   DocumentState,
   EditorSettings,
+  WikilinkCandidate,
 } from "../types/vault";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { isVaultnTabDrag } from "./TabBar";
@@ -122,6 +133,7 @@ interface EditorPaneProps {
   mediaCache: VaultMediaCache;
   commandRegistry: CommandRegistry;
   undoManager: UnifiedUndoManager;
+  wikilinkCandidates: readonly WikilinkCandidate[];
   onChangeContent: (relativePath: string, nextContent: string) => void;
   onSaveAttachment: (fileName: string, data: Uint8Array) => Promise<string>;
   onConsumeDroppedAttachments: (
@@ -178,12 +190,54 @@ function resolveEditorLinkAtPointer(
   }
   const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
   if (pos !== null) {
+    const wiki = extractWikilinkAtPos(view.state, pos);
+    if (wiki) {
+      return {
+        target: {
+          kind: "wikilink",
+          rawTarget: wiki.target,
+          heading: wiki.heading,
+          sourcePath: relativePath,
+        },
+        pos,
+        from: wiki.from,
+        to: wiki.to,
+      };
+    }
     const span = extractLinkSpanAtPos(view.state, pos);
     if (span) {
       const target = classifyLinkTarget(span.target, relativePath);
       if (target) {
         return { target, pos, from: span.from, to: span.to };
       }
+    }
+  }
+  const attrTagName = linkEl.dataset.tagName;
+  if (attrTagName) {
+    const fallbackPos = pos ?? view.posAtDOM(linkEl);
+    return {
+      target: { kind: "tag", tag: attrTagName },
+      pos: fallbackPos,
+      from: fallbackPos,
+      to: fallbackPos,
+    };
+  }
+  const attrWikiRaw = linkEl.dataset.wikilinkRaw;
+  if (attrWikiRaw && attrWikiRaw.startsWith("[[") && attrWikiRaw.endsWith("]]")) {
+    const parsed = parseWikilinkInner(attrWikiRaw.slice(2, -2));
+    if (parsed) {
+      const fallbackPos = pos ?? view.posAtDOM(linkEl);
+      return {
+        target: {
+          kind: "wikilink",
+          rawTarget: parsed.target,
+          heading: parsed.heading,
+          sourcePath: relativePath,
+        },
+        pos: fallbackPos,
+        from: fallbackPos,
+        to: fallbackPos,
+      };
     }
   }
   const attrHref = linkEl.dataset.linkHref;
@@ -260,6 +314,7 @@ export function EditorPane({
   mediaCache,
   commandRegistry,
   undoManager,
+  wikilinkCandidates,
   onChangeContent,
   onSaveAttachment,
   onConsumeDroppedAttachments,
@@ -309,6 +364,8 @@ export function EditorPane({
   onOpenLinkRef.current = onOpenLink;
   const mediaCacheRef = useRef(mediaCache);
   mediaCacheRef.current = mediaCache;
+  const wikilinkCandidatesRef = useRef(wikilinkCandidates);
+  wikilinkCandidatesRef.current = wikilinkCandidates;
   const docContentRef = useRef(doc.content);
   docContentRef.current = doc.content;
   const loadFailedRef = useRef(doc.loadFailed);
@@ -707,9 +764,13 @@ export function EditorPane({
           return true;
         }
 
-        // If cursor is already inside this link, allow normal clicking to edit it.
+        // If cursor is already strictly inside this link, allow normal clicking to edit it.
+        // Caret sitting at the outer boundary (e.g. right after typing `]]`) still opens on click.
         const sel = view.state.selection.main;
-        if (view.hasFocus && sel.from <= hit.to && sel.to >= hit.from) {
+        if (
+          view.hasFocus &&
+          isCaretStrictlyInsideRange(sel.from, sel.to, hit.from, hit.to)
+        ) {
           return false;
         }
 
@@ -861,6 +922,11 @@ export function EditorPane({
       extraExtensions: [
         updateListener,
         linkDomHandlers,
+        createInlineTagDecorationsExtension(),
+        createWikilinkAutocompleteExtension(
+          relativePath,
+          () => wikilinkCandidatesRef.current,
+        ),
         EditorView.contentAttributes.of({
           "aria-label": `Editor for ${relativePath}`,
           spellcheck: "false",
@@ -890,6 +956,19 @@ export function EditorPane({
     const view = new EditorView({
       state: initialState,
       parent: host,
+    });
+    view.dispatch({
+      effects: bundle.modeCompartment.reconfigure([
+        createMarkdownModeExtension(
+          initialMode,
+          buildImagePreviewOptions(relativePath),
+        ),
+        createWikilinkDecorationsExtension({
+          sourcePath: relativePath,
+          getCandidates: () => wikilinkCandidatesRef.current,
+          hideSyntax: initialMode !== "source",
+        }),
+      ]),
     });
     viewRef.current = view;
     const unregisterView = editorSessionStore.registerView(relativePath, view);
@@ -961,12 +1040,17 @@ export function EditorPane({
     const isReadOnly = doc.loadFailed || editorMode === "reading";
     view.dispatch({
       effects: [
-        bundle.modeCompartment.reconfigure(
+        bundle.modeCompartment.reconfigure([
           createMarkdownModeExtension(
             editorMode,
             buildImagePreviewOptions(doc.relativePath),
           ),
-        ),
+          createWikilinkDecorationsExtension({
+            sourcePath: doc.relativePath,
+            getCandidates: () => wikilinkCandidatesRef.current,
+            hideSyntax: editorMode !== "source",
+          }),
+        ]),
         bundle.readOnlyCompartment.reconfigure([
           EditorState.readOnly.of(isReadOnly),
           EditorView.editable.of(!isReadOnly),
@@ -974,6 +1058,33 @@ export function EditorPane({
       ],
     });
   }, [buildImagePreviewOptions, doc.loadFailed, doc.relativePath, editorMode]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const bundle = bundleRef.current;
+    if (!view || !bundle || doc.isLoading) {
+      return;
+    }
+    view.dispatch({
+      effects: bundle.modeCompartment.reconfigure([
+        createMarkdownModeExtension(
+          editorMode,
+          buildImagePreviewOptions(doc.relativePath),
+        ),
+        createWikilinkDecorationsExtension({
+          sourcePath: doc.relativePath,
+          getCandidates: () => wikilinkCandidatesRef.current,
+          hideSyntax: editorMode !== "source",
+        }),
+      ]),
+    });
+  }, [
+    buildImagePreviewOptions,
+    doc.isLoading,
+    doc.relativePath,
+    editorMode,
+    wikilinkCandidates,
+  ]);
 
   useEffect(() => {
     const view = viewRef.current;

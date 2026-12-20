@@ -4066,10 +4066,11 @@ dependencies = [
 
 [[package]]
 name = "vaultn"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "gtk",
  "notify",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

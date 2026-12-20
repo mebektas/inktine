@@ -34,9 +34,11 @@ import {
   parentRelativePath,
   replaceBaseName,
 } from "../lib/relativePath";
+import { vaultFs } from "../lib/vaultFs";
 import type {
   AppSettings,
   NodeKind,
+  RewrittenWikilinkFile,
   SortOrder,
   TreeNode,
   VaultBookmarks,
@@ -318,6 +320,36 @@ export function useFileActions({
     [focusedPaneIdRef, nextTabSeqRef, splitPaneWithTab],
   );
 
+  const applyRewriteUndo = useCallback(
+    async (files: readonly RewrittenWikilinkFile[]) => {
+      for (const file of files) {
+        if (file.previousContent !== undefined) {
+          await core.documentStore.flush(file.relativePath);
+          await core.vaultService.saveNote(
+            file.relativePath,
+            file.previousContent,
+            null,
+          );
+          if (core.documentStore.get(file.relativePath)) {
+            await core.documentStore.reload(file.relativePath);
+          }
+        }
+      }
+    },
+    [core.documentStore, core.vaultService],
+  );
+
+  const reloadRewrittenDocs = useCallback(
+    async (files: readonly RewrittenWikilinkFile[]) => {
+      for (const file of files) {
+        if (core.documentStore.get(file.relativePath)) {
+          await core.documentStore.reload(file.relativePath);
+        }
+      }
+    },
+    [core.documentStore],
+  );
+
   const handleRenameEntry = useCallback(
     async (relativePath: string, newName: string): Promise<string | null> => {
       setSidebarError(null);
@@ -341,7 +373,16 @@ export function useFileActions({
           relativePath,
           nextRelativePath,
         );
+        let rewrite = await vaultFs
+          .rewriteWikilinksForMove(relativePath, renamedTo)
+          .catch(() => ({ updatedFiles: [], totalReplacements: 0 }));
+        await reloadRewrittenDocs(rewrite.updatedFiles);
         await core.vaultService.refreshTree();
+        if (rewrite.totalReplacements > 0) {
+          core.undoManager.notify(
+            `Updated ${rewrite.totalReplacements} link${rewrite.totalReplacements === 1 ? "" : "s"} in ${rewrite.updatedFiles.length} note${rewrite.updatedFiles.length === 1 ? "" : "s"}`,
+          );
+        }
         const fromLabel = baseNameFromRelativePath(relativePath);
         const toLabel = baseNameFromRelativePath(renamedTo);
         core.undoManager.pushStep({
@@ -349,12 +390,20 @@ export function useFileActions({
           scope: "vault",
           undo: async () => {
             await core.documentStore.flushAll();
+            await applyRewriteUndo(rewrite.updatedFiles);
             await core.vaultService.renameEntry(renamedTo, relativePath);
+            await vaultFs
+              .rewriteWikilinksForMove(renamedTo, relativePath)
+              .catch(() => {});
             await core.vaultService.refreshTree();
           },
           redo: async () => {
             await core.documentStore.flushAll();
             await core.vaultService.renameEntry(relativePath, renamedTo);
+            rewrite = await vaultFs
+              .rewriteWikilinksForMove(relativePath, renamedTo)
+              .catch(() => ({ updatedFiles: [], totalReplacements: 0 }));
+            await reloadRewrittenDocs(rewrite.updatedFiles);
             await core.vaultService.refreshTree();
           },
         });
@@ -365,7 +414,14 @@ export function useFileActions({
         return message;
       }
     },
-    [core.documentStore, core.undoManager, core.vaultService, setSidebarError],
+    [
+      applyRewriteUndo,
+      core.documentStore,
+      core.undoManager,
+      core.vaultService,
+      reloadRewrittenDocs,
+      setSidebarError,
+    ],
   );
 
   const handleDuplicateNote = useCallback(
@@ -610,23 +666,40 @@ export function useFileActions({
           sourcePath,
           targetDirPath,
         );
+        let rewrite = await vaultFs
+          .rewriteWikilinksForMove(sourcePath, movedPath)
+          .catch(() => ({ updatedFiles: [], totalReplacements: 0 }));
+        await reloadRewrittenDocs(rewrite.updatedFiles);
         if (targetDirPath) {
           setExpandedFolders((prev) =>
             prev[targetDirPath] ? prev : { ...prev, [targetDirPath]: true },
           );
         }
         await core.vaultService.refreshTree();
+        if (rewrite.totalReplacements > 0) {
+          core.undoManager.notify(
+            `Updated ${rewrite.totalReplacements} link${rewrite.totalReplacements === 1 ? "" : "s"} in ${rewrite.updatedFiles.length} note${rewrite.updatedFiles.length === 1 ? "" : "s"}`,
+          );
+        }
         core.undoManager.pushStep({
           label: `Move "${baseNameFromRelativePath(sourcePath)}"`,
           scope: "vault",
           undo: async () => {
             await core.documentStore.flushAll();
+            await applyRewriteUndo(rewrite.updatedFiles);
             await core.vaultService.moveEntry(movedPath, originalParentDir);
+            await vaultFs
+              .rewriteWikilinksForMove(movedPath, sourcePath)
+              .catch(() => {});
             await core.vaultService.refreshTree();
           },
           redo: async () => {
             await core.documentStore.flushAll();
             await core.vaultService.moveEntry(sourcePath, targetDirPath);
+            rewrite = await vaultFs
+              .rewriteWikilinksForMove(sourcePath, movedPath)
+              .catch(() => ({ updatedFiles: [], totalReplacements: 0 }));
+            await reloadRewrittenDocs(rewrite.updatedFiles);
             await core.vaultService.refreshTree();
           },
         });
@@ -635,9 +708,11 @@ export function useFileActions({
       }
     },
     [
+      applyRewriteUndo,
       core.documentStore,
       core.undoManager,
       core.vaultService,
+      reloadRewrittenDocs,
       setExpandedFolders,
       setSidebarError,
     ],

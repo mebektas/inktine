@@ -6,15 +6,17 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from "./ContextMenu";
-import { SettingsIcon, VaultIcon } from "./Icons";
+import { GraphIcon, SettingsIcon, VaultIcon } from "./Icons";
 
 interface SidebarFooterProps {
   vault: VaultInfo | null;
   recentVaults: RecentVaultInfo[];
   settingsOpen: boolean;
+  graphOpen: boolean;
   onOpenVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onCloseVault: () => void;
+  onOpenGraph: () => void;
   onOpenSettings: () => void;
 }
 
@@ -22,9 +24,11 @@ export function SidebarFooter({
   vault,
   recentVaults,
   settingsOpen,
+  graphOpen,
   onOpenVault,
   onOpenRecentVault,
   onCloseVault,
+  onOpenGraph,
   onOpenSettings,
 }: SidebarFooterProps) {
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
@@ -92,6 +96,19 @@ export function SidebarFooter({
           {vault ? vault.name : "Open Vault..."}
         </span>
       </button>
+
+      {vault && (
+        <button
+          type="button"
+          className={`sidebar-footer-btn${graphOpen ? " is-active" : ""}`}
+          aria-pressed={graphOpen}
+          aria-label="Open Graph View"
+          title={`Graph View (${mod}+Shift+G)`}
+          onClick={onOpenGraph}
+        >
+          <GraphIcon />
+        </button>
+      )}
 
       <button
         type="button"

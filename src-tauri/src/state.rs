@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::security::{is_valid_snippet_file_name, parse_safe_relative_components};
+use crate::vault_index::VaultIndex;
 use crate::watcher::{SelfWriteRegistry, VaultWatcherHandle};
 
 pub const DEFAULT_ZOOM: f64 = 1.0;
@@ -66,6 +67,8 @@ pub struct AppState {
     pub self_writes: Arc<SelfWriteRegistry>,
     /// Active background filesystem watcher for the currently open vault.
     pub watcher: Mutex<Option<VaultWatcherHandle>>,
+    /// Incremental in-memory vault index powering full-text search, wikilinks, backlinks, tags, and graph.
+    pub vault_index: Arc<Mutex<VaultIndex>>,
     /// Short-lived OS-verified file drop payloads awaiting one-time consumption.
     pending_os_drops: Mutex<HashMap<String, PendingOsDrop>>,
     drop_seq: AtomicU64,

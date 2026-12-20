@@ -30,6 +30,10 @@ use crate::state::{
     UnusedAttachmentsReport, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
     WriteNoteResult,
 };
+use crate::vault_index::{
+    NoteBacklinksResponse, TagCountEntry, VaultGraphData, VaultSearchQuery, VaultSearchResponse,
+    WikilinkCandidate, WikilinkRewriteResult,
+};
 use crate::watcher::{is_excluded_folder_segment, SelfWriteRegistry, VaultWatcherHandle};
 
 fn vault_name_from_path(path: &Path) -> String {
@@ -57,14 +61,13 @@ fn canonicalize_vault_dir(path: &Path) -> Result<PathBuf, String> {
 
 fn start_vault_watcher(app: &AppHandle, state: &AppState, vault_root: &Path) {
     state.stop_watcher();
-    let excluded = load_vault_settings(vault_root)
-        .unwrap_or_default()
-        .excluded_folders;
+    let settings = load_vault_settings(vault_root).unwrap_or_default();
     let handle = VaultWatcherHandle::start(
         app.clone(),
         vault_root.to_path_buf(),
-        excluded,
+        settings,
         Arc::clone(&state.self_writes),
+        Arc::clone(&state.vault_index),
     )
     .ok();
     state.set_watcher(handle);
@@ -363,6 +366,9 @@ fn activate_vault(
         name: vault_name_from_path(&canonical),
     };
     state.self_writes.clear();
+    if let Ok(mut idx) = state.vault_index.lock() {
+        idx.clear();
+    }
     start_vault_watcher(app, state, &canonical);
     let mut guard = state.lock_vault_root()?;
     *guard = Some(canonical);
@@ -372,6 +378,9 @@ fn activate_vault(
 fn deactivate_vault(state: &AppState) -> Result<(), String> {
     state.stop_watcher();
     state.self_writes.clear();
+    if let Ok(mut idx) = state.vault_index.lock() {
+        idx.clear();
+    }
     let mut guard = state.lock_vault_root()?;
     *guard = None;
     Ok(())
@@ -740,14 +749,21 @@ pub async fn write_note(
 ) -> Result<WriteNoteResult, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
-        write_note_in_vault(
+        let result = write_note_in_vault(
             &vault_root,
             &relative_path,
             &content,
             expected_hash.as_deref(),
             Some(&self_writes),
-        )
+        )?;
+        if !result.conflict
+            && let Ok(mut idx) = vault_index.lock()
+        {
+            idx.upsert_content(&vault_root, &relative_path, content, result.modified_ms);
+        }
+        Ok(result)
     })
     .await
     .map_err(|e| format!("Failed to write note: {e}"))?
@@ -791,8 +807,14 @@ pub async fn recreate_note(
 ) -> Result<WriteNoteResult, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
-        recreate_note_in_vault(&vault_root, &relative_path, &content, Some(&self_writes))
+        let result =
+            recreate_note_in_vault(&vault_root, &relative_path, &content, Some(&self_writes))?;
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.upsert_content(&vault_root, &relative_path, content, result.modified_ms);
+        }
+        Ok(result)
     })
     .await
     .map_err(|e| format!("Failed to recreate note: {e}"))?
@@ -1400,9 +1422,14 @@ pub fn create_note(state: State<'_, AppState>, relative_path: String) -> Result<
         .ok()
         .and_then(|m| metadata_modified_ms(&m));
 
+    let created_rel = format_rel_path(&segments);
+    if let Ok(mut idx) = state.vault_index.lock() {
+        idx.upsert_content(&vault_root, &created_rel, String::new(), modified_ms);
+    }
+
     Ok(TreeNode {
         name,
-        relative_path: format_rel_path(&segments),
+        relative_path: created_rel,
         kind: NodeKind::File,
         modified_ms,
         children: None,
@@ -1586,7 +1613,12 @@ pub async fn rename_entry(
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.ensure_initialized(&vault_root, &settings);
+        }
         let renamed = rename_entry_in_vault(&vault_root, &from_relative_path, &to_relative_path)?;
         let _ = remap_vault_bookmarks(
             &vault_root,
@@ -1637,7 +1669,12 @@ pub async fn move_entry(
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.ensure_initialized(&vault_root, &settings);
+        }
         let moved = move_entry_in_vault(&vault_root, &source_rel_path, &target_dir_rel_path)?;
         let _ = remap_vault_bookmarks(
             &vault_root,
@@ -1837,11 +1874,15 @@ pub async fn trash_entry(
 ) -> Result<TrashedEntryInfo, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
         let normalized = format_rel_path(&parse_safe_relative_components(&rel_path)?);
         let deleted_at_sec = unix_now_secs();
         trash_entry_in_vault_with(&vault_root, &normalized, os_trash_delete)?;
         let _ = prune_vault_bookmarks(&vault_root, &normalized, Some(self_writes.as_ref()));
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.remove_prefix(&vault_root, &normalized);
+        }
         Ok(TrashedEntryInfo {
             relative_path: normalized,
             deleted_at_sec,
@@ -1859,14 +1900,20 @@ pub async fn restore_trashed_entry(
 ) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
-        restore_trashed_entry_in_vault_with(
+        let restored = restore_trashed_entry_in_vault_with(
             &vault_root,
             &rel_path,
             deleted_at_sec,
             Some(self_writes.as_ref()),
             os_trash_restore,
-        )
+        )?;
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.rebuild(&vault_root, &settings);
+        }
+        Ok(restored)
     })
     .await
     .map_err(|e| format!("Restore trash task failed: {e}"))?
@@ -1879,9 +1926,13 @@ pub async fn delete_entry_permanently(
 ) -> Result<(), String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
         delete_entry_permanently_in_vault(&vault_root, &rel_path)?;
         let _ = prune_vault_bookmarks(&vault_root, &rel_path, Some(self_writes.as_ref()));
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.remove_prefix(&vault_root, &rel_path);
+        }
         Ok(())
     })
     .await
@@ -1966,7 +2017,12 @@ fn duplicate_note_in_vault(
 #[tauri::command]
 pub fn duplicate_note(state: State<'_, AppState>, rel_path: String) -> Result<String, String> {
     let vault_root = require_vault_root(&state)?;
-    duplicate_note_in_vault(&vault_root, &rel_path, Some(&state.self_writes))
+    let duplicated = duplicate_note_in_vault(&vault_root, &rel_path, Some(&state.self_writes))?;
+    let settings = load_vault_settings(&vault_root).unwrap_or_default();
+    if let Ok(mut idx) = state.vault_index.lock() {
+        idx.upsert_from_disk(&vault_root, &duplicated, &settings);
+    }
+    Ok(duplicated)
 }
 
 fn merge_notes_in_vault_with<F>(
@@ -2030,6 +2086,7 @@ pub async fn merge_notes(
 ) -> Result<TrashedEntryInfo, String> {
     let vault_root = require_vault_root(&state)?;
     let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
         let normalized_source = format_rel_path(&parse_safe_relative_components(&source_rel_path)?);
         let deleted_at_sec = unix_now_secs();
@@ -2041,6 +2098,11 @@ pub async fn merge_notes(
             os_trash_delete,
         )?;
         let _ = prune_vault_bookmarks(&vault_root, &normalized_source, Some(self_writes.as_ref()));
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        if let Ok(mut idx) = vault_index.lock() {
+            idx.remove_prefix(&vault_root, &normalized_source);
+            idx.upsert_from_disk(&vault_root, &target_rel_path, &settings);
+        }
         Ok(TrashedEntryInfo {
             relative_path: normalized_source,
             deleted_at_sec,
@@ -2301,11 +2363,14 @@ pub fn write_vault_settings(
     settings: VaultSettings,
 ) -> Result<VaultSettings, String> {
     let vault_root = require_vault_root(&state)?;
-    let prev_excluded = load_vault_settings(&vault_root)
-        .unwrap_or_default()
-        .excluded_folders;
+    let prev = load_vault_settings(&vault_root).unwrap_or_default();
     let saved = save_vault_settings(&vault_root, &settings)?;
-    if saved.excluded_folders != prev_excluded {
+    if saved.excluded_folders != prev.excluded_folders
+        || saved.show_hidden_files != prev.show_hidden_files
+    {
+        if let Ok(mut idx) = state.vault_index.lock() {
+            idx.clear();
+        }
         start_vault_watcher(&app, &state, &vault_root);
     }
     Ok(saved)
@@ -2350,6 +2415,136 @@ pub async fn scan_spotlight_file_tags(
     })
     .await
     .map_err(|e| format!("Failed to scan file tags: {e}"))?
+}
+
+#[tauri::command]
+pub async fn search_vault(
+    state: State<'_, AppState>,
+    query: VaultSearchQuery,
+) -> Result<VaultSearchResponse, String> {
+    let vault_root = require_vault_root(&state)?;
+    let vault_index = Arc::clone(&state.vault_index);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        let mut idx = vault_index
+            .lock()
+            .map_err(|_| String::from("Vault index lock poisoned"))?;
+        idx.ensure_initialized(&vault_root, &settings);
+        idx.search(&query)
+    })
+    .await
+    .map_err(|e| format!("Search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_note_backlinks(
+    state: State<'_, AppState>,
+    relative_path: String,
+    include_unlinked: Option<bool>,
+) -> Result<NoteBacklinksResponse, String> {
+    let vault_root = require_vault_root(&state)?;
+    let vault_index = Arc::clone(&state.vault_index);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        let mut idx = vault_index
+            .lock()
+            .map_err(|_| String::from("Vault index lock poisoned"))?;
+        idx.ensure_initialized(&vault_root, &settings);
+        Ok(idx.backlinks(&relative_path, include_unlinked.unwrap_or(false)))
+    })
+    .await
+    .map_err(|e| format!("Backlinks task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_vault_tags(
+    state: State<'_, AppState>,
+) -> Result<Vec<TagCountEntry>, String> {
+    let vault_root = require_vault_root(&state)?;
+    let vault_index = Arc::clone(&state.vault_index);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        let mut idx = vault_index
+            .lock()
+            .map_err(|_| String::from("Vault index lock poisoned"))?;
+        idx.ensure_initialized(&vault_root, &settings);
+        Ok(idx.list_tags())
+    })
+    .await
+    .map_err(|e| format!("Vault tags task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_wikilink_candidates(
+    state: State<'_, AppState>,
+) -> Result<Vec<WikilinkCandidate>, String> {
+    let vault_root = require_vault_root(&state)?;
+    let vault_index = Arc::clone(&state.vault_index);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        let mut idx = vault_index
+            .lock()
+            .map_err(|_| String::from("Vault index lock poisoned"))?;
+        idx.ensure_initialized(&vault_root, &settings);
+        Ok(idx.wikilink_candidates())
+    })
+    .await
+    .map_err(|e| format!("Wikilink candidates task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_vault_graph(
+    state: State<'_, AppState>,
+    center_path: Option<String>,
+    depth: Option<u8>,
+    include_orphans: Option<bool>,
+    tag_filter: Option<String>,
+    query_filter: Option<String>,
+) -> Result<VaultGraphData, String> {
+    let vault_root = require_vault_root(&state)?;
+    let vault_index = Arc::clone(&state.vault_index);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        let mut idx = vault_index
+            .lock()
+            .map_err(|_| String::from("Vault index lock poisoned"))?;
+        idx.ensure_initialized(&vault_root, &settings);
+        Ok(idx.graph(
+            center_path.as_deref(),
+            depth.unwrap_or(1),
+            include_orphans.unwrap_or(true),
+            tag_filter.as_deref(),
+            query_filter.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|e| format!("Vault graph task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn rewrite_wikilinks_for_move(
+    state: State<'_, AppState>,
+    from_relative_path: String,
+    to_relative_path: String,
+) -> Result<WikilinkRewriteResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = load_vault_settings(&vault_root).unwrap_or_default();
+        let mut idx = vault_index
+            .lock()
+            .map_err(|_| String::from("Vault index lock poisoned"))?;
+        idx.ensure_initialized(&vault_root, &settings);
+        idx.rewrite_wikilinks_for_move(
+            &vault_root,
+            &from_relative_path,
+            &to_relative_path,
+            Some(self_writes.as_ref()),
+        )
+    })
+    .await
+    .map_err(|e| format!("Wikilink rewrite task failed: {e}"))?
 }
 
 #[cfg(test)]

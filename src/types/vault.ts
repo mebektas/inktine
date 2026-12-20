@@ -215,3 +215,109 @@ export interface VaultLayout {
   root: PersistedLayoutNode;
   focusedPaneId: string;
 }
+
+export interface VaultSearchQuery {
+  query: string;
+  caseSensitive?: boolean;
+  useRegex?: boolean;
+  pathFilter?: string | null;
+  tagFilter?: string | null;
+  maxResults?: number;
+}
+
+export interface SearchLineMatch {
+  lineNumber: number;
+  lineText: string;
+  matchStart: number;
+  matchEnd: number;
+  offset: number;
+}
+
+export interface SearchFileResult {
+  relativePath: string;
+  name: string;
+  matches: SearchLineMatch[];
+  totalMatches: number;
+}
+
+export interface VaultSearchResponse {
+  files: SearchFileResult[];
+  totalFiles: number;
+  totalMatches: number;
+  truncated: boolean;
+}
+
+export interface BacklinkItem {
+  sourcePath: string;
+  sourceName: string;
+  lineNumber: number;
+  lineText: string;
+  rawLink: string;
+  heading?: string;
+}
+
+export interface UnlinkedMentionItem {
+  sourcePath: string;
+  sourceName: string;
+  lineNumber: number;
+  lineText: string;
+  matchStart: number;
+  matchEnd: number;
+}
+
+export interface OutgoingLinkItem {
+  rawTarget: string;
+  resolvedPath?: string;
+  heading?: string;
+  alias?: string;
+  lineNumber: number;
+}
+
+export interface NoteBacklinksResponse {
+  linked: BacklinkItem[];
+  unlinked: UnlinkedMentionItem[];
+  outgoing: OutgoingLinkItem[];
+}
+
+export interface TagCountEntry {
+  tag: string;
+  count: number;
+  files: string[];
+}
+
+export interface WikilinkCandidate {
+  relativePath: string;
+  stem: string;
+  headings: string[];
+}
+
+export interface GraphNode {
+  id: string;
+  label: string;
+  exists: boolean;
+  degree: number;
+  tags: string[];
+  isCenter: boolean;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+}
+
+export interface VaultGraphData {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface RewrittenWikilinkFile {
+  relativePath: string;
+  replacements: number;
+  previousContent?: string;
+  updatedContent?: string;
+}
+
+export interface WikilinkRewriteResult {
+  updatedFiles: RewrittenWikilinkFile[];
+  totalReplacements: number;
+}

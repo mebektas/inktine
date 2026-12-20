@@ -34,8 +34,9 @@ const SAMPLE_INDEX: VaultSpotlightIndex = {
 };
 
 describe("VaultBarIndex", () => {
-  it("parses all 4 Vaultbar prefix modes cleanly", () => {
+  it("parses all 5 Vaultbar prefix modes cleanly", () => {
     expect(parseVaultBarInput("arch")).toEqual({ mode: "files", query: "arch" });
+    expect(parseVaultBarInput("? tokio")).toEqual({ mode: "fulltext", query: "tokio" });
     expect(parseVaultBarInput("> undo")).toEqual({ mode: "commands", query: "undo" });
     expect(parseVaultBarInput(", font")).toEqual({ mode: "settings", query: "font" });
     expect(parseVaultBarInput("/ rust")).toEqual({ mode: "tags", query: "rust" });

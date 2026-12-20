@@ -4,7 +4,14 @@ import { parentRelativePath } from "../lib/relativePath";
 
 export type ResolvedLinkTarget =
   | { kind: "external"; url: string }
-  | { kind: "relative"; relativePath: string };
+  | { kind: "relative"; relativePath: string }
+  | { kind: "tag"; tag: string }
+  | {
+      kind: "wikilink";
+      rawTarget: string;
+      heading: string | null;
+      sourcePath: string;
+    };
 
 export const BARE_URL_RE = /\b(?:https?:\/\/|mailto:)[^\s<>]+/g;
 

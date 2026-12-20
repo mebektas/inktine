@@ -79,6 +79,7 @@ import type {
   VaultSettings,
   VaultSpotlightIndex,
   VaultTheme,
+  WikilinkCandidate,
 } from "../types/vault";
 
 export interface UseVaultLifecycleParams {
@@ -164,8 +165,16 @@ export function useVaultLifecycle({
     EMPTY_SPOTLIGHT_INDEX,
   );
   const [windowMaximized, setWindowMaximized] = useState<boolean>(false);
+  const [indexVersion, setIndexVersion] = useState(0);
+  const [wikilinkCandidates, setWikilinkCandidates] = useState<
+    WikilinkCandidate[]
+  >([]);
 
   const vaultLoadSeqRef = useRef(0);
+
+  const bumpIndexVersion = useCallback(() => {
+    setIndexVersion((v) => v + 1);
+  }, []);
 
   const handleBeforeClose = useCallback(async () => {
     await Promise.all([
@@ -244,6 +253,7 @@ export function useVaultLifecycle({
       bookmarksRef.current = loadedBookmarks;
       setBookmarks(loadedBookmarks);
       setSpotlightIndex(loadedSpotlight);
+      bumpIndexVersion();
       const theme = sanitizeVaultTheme(loadedTheme ?? DEFAULT_VAULT_THEME);
       vaultThemeRef.current = theme;
       setVaultTheme(theme);
@@ -397,6 +407,8 @@ export function useVaultLifecycle({
         resetTransientVaultUi();
         setVaultBarOpen(false);
         setSpotlightIndex(EMPTY_SPOTLIGHT_INDEX);
+        setWikilinkCandidates([]);
+        bumpIndexVersion();
         setVaultSettings(DEFAULT_VAULT_SETTINGS);
         bookmarksRef.current = DEFAULT_VAULT_BOOKMARKS;
         setBookmarks(DEFAULT_VAULT_BOOKMARKS);
@@ -459,6 +471,7 @@ export function useVaultLifecycle({
           setSidebarError(formatError(err));
         });
         refreshSpotlightIndex();
+        bumpIndexVersion();
       }),
       core.eventBus.on("theme:changed", ({ theme }) => {
         // Ignore stale completions while a newer slider/theme update is queued.
@@ -491,15 +504,18 @@ export function useVaultLifecycle({
       }),
       core.eventBus.on("file:saved", ({ relativePath }) => {
         refreshSpotlightFileTags(relativePath);
+        bumpIndexVersion();
       }),
       core.eventBus.on("file:created", ({ node }) => {
         setSpotlightIndex((prev) => applyIndexEntryCreated(prev, node));
+        bumpIndexVersion();
       }),
       core.eventBus.on("file:moved", ({ fromPath, toPath }) => {
         core.undoManager.remapResourcePaths(fromPath, toPath);
         setSpotlightIndex((prev) =>
           applyIndexEntryMoved(prev, fromPath, toPath),
         );
+        bumpIndexVersion();
         setTabContextMenu(null);
         commitLayout(
           syncTreeWithFileEvents(
@@ -528,6 +544,7 @@ export function useVaultLifecycle({
       }),
       core.eventBus.on("file:deleted", ({ relativePath }) => {
         setSpotlightIndex((prev) => applyIndexEntryDeleted(prev, relativePath));
+        bumpIndexVersion();
         setTabContextMenu(null);
         commitLayout(
           syncTreeWithFileEvents(
@@ -708,6 +725,13 @@ export function useVaultLifecycle({
         if (batch.snippetsChanged) {
           void handleReloadSnippets();
         }
+        if (
+          batch.treeChanged ||
+          batch.modifiedFiles.length > 0 ||
+          batch.deletedFiles.length > 0
+        ) {
+          bumpIndexVersion();
+        }
       })
       .then((unlisten) => {
         if (active) {
@@ -730,6 +754,28 @@ export function useVaultLifecycle({
     setBookmarks,
     vaultRef,
   ]);
+
+  useEffect(() => {
+    if (!vaultRef.current) {
+      setWikilinkCandidates([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void vaultFs
+        .getWikilinkCandidates()
+        .then((candidates) => {
+          if (!cancelled) {
+            setWikilinkCandidates(candidates);
+          }
+        })
+        .catch(() => {});
+    }, 60);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [indexVersion, vaultRef]);
 
   const flushBeforeVaultChange = useCallback(async () => {
     await Promise.all([
@@ -811,6 +857,8 @@ export function useVaultLifecycle({
     spotlightIndex,
     windowMaximized,
     setWindowMaximized,
+    indexVersion,
+    wikilinkCandidates,
     refreshSpotlightIndex,
     refreshSpotlightFileTags,
     handleOpenVault,

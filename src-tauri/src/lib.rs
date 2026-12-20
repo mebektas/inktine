@@ -3,6 +3,7 @@ mod security;
 mod settings;
 mod spotlight;
 mod state;
+mod vault_index;
 mod watcher;
 
 use state::{
@@ -168,6 +169,12 @@ pub fn run() {
             commands::list_system_fonts,
             commands::scan_vault_spotlight_index,
             commands::scan_spotlight_file_tags,
+            commands::search_vault,
+            commands::get_note_backlinks,
+            commands::get_vault_tags,
+            commands::get_wikilink_candidates,
+            commands::get_vault_graph,
+            commands::rewrite_wikilinks_for_move,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
