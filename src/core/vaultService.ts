@@ -41,6 +41,14 @@ export class VaultService {
     return vault;
   }
 
+  async createAndOpenVault(vaultName: string): Promise<VaultInfo | null> {
+    const vault = await this.fs.createAndOpenVault(vaultName);
+    if (vault) {
+      this.eventBus.emit("vault:opened", { vault });
+    }
+    return vault;
+  }
+
   async openRecentVault(id: string): Promise<VaultInfo> {
     const vault = await this.fs.openRecentVault(id);
     this.eventBus.emit("vault:opened", { vault });

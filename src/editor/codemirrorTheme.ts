@@ -5,7 +5,8 @@ import { tags } from "@lezer/highlight";
 
 export const vaultnEditorTheme: Extension = EditorView.theme({
   "&": {
-    height: "100%",
+    height: "auto",
+    minHeight: "100%",
     backgroundColor: "var(--bg-elevated)",
     color: "var(--text-primary)",
     fontFamily: "var(--editor-font-family)",
@@ -15,7 +16,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     outline: "none",
   },
   ".cm-scroller": {
-    overflow: "auto",
+    overflow: "visible",
     fontFamily: "inherit",
     lineHeight: "var(--editor-line-height)",
   },
@@ -82,8 +83,10 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
   },
   /* Genuine inline Markdown links ([label](url)), autolinks, and bare URLs */
   ".cm-lp-link, .cm-lp-link *": {
-    color: "var(--accent)",
+    color: "var(--accent-text)",
     textDecoration: "underline",
+    textDecorationColor: "var(--accent-muted)",
+    textUnderlineOffset: "3px",
     cursor: "pointer",
   },
   ".cm-lp-link-title, .cm-lp-link-title span": {
@@ -163,7 +166,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     opacity: "0.65",
   },
   ".cm-lp-frontmatter-key": {
-    color: "var(--accent) !important",
+    color: "var(--accent-text) !important",
     fontWeight: "500 !important",
   },
   /* Footnote superscripts (`[^1]` -> `¹`) and definitions (`[^1]:` -> `1:`) */
@@ -172,16 +175,16 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     fontSize: "0.72em",
     lineHeight: "0",
     fontWeight: "600",
-    color: "var(--accent)",
+    color: "var(--accent-text)",
     padding: "0 1px",
   },
   ".cm-lp-footnote-raw": {
-    color: "var(--accent)",
+    color: "var(--accent-text)",
     fontFamily: "var(--font-mono)",
     fontSize: "0.88em",
   },
   ".cm-lp-footnote-def": {
-    color: "var(--accent)",
+    color: "var(--accent-text)",
     fontWeight: "600",
     fontSize: "0.86em",
   },
@@ -269,7 +272,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     backgroundColor: "var(--callout-note-bg)",
   },
   ".cm-lp-callout-badge-note": {
-    color: "var(--accent)",
+    color: "var(--accent-text)",
   },
   ".cm-lp-callout-tip": {
     borderLeftColor: "var(--callout-tip)",
@@ -348,7 +351,7 @@ export const vaultnEditorTheme: Extension = EditorView.theme({
     textAlign: "right",
   },
   ".cm-lp-table-link": {
-    color: "var(--accent)",
+    color: "var(--accent-text)",
     textDecoration: "underline",
     cursor: "pointer",
   },
@@ -539,7 +542,7 @@ const vaultnHighlightStyle = HighlightStyle.define([
   },
   {
     tag: tags.url,
-    color: "var(--accent)",
+    color: "var(--accent-text)",
     textDecoration: "underline",
   },
   {

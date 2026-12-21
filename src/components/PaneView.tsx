@@ -6,6 +6,12 @@ import {
   type PaneTab,
   type SplitDirection,
 } from "../core/layoutTree";
+import { isMacOS } from "../lib/platform";
+import {
+  baseNameFromRelativePath,
+  parentRelativePath,
+} from "../lib/relativePath";
+import { ArrowLeftIcon, ArrowRightIcon } from "./Icons";
 import {
   TabBar,
   clearActiveDraggedTab,
@@ -53,6 +59,20 @@ export function PaneView({
   const [paneDropActive, setPaneDropActive] = useState(false);
   const activeTab =
     leaf.tabs.find((tab) => tab.id === leaf.activeTabId) ?? null;
+  const canGoBack = canGoBackInPane(leaf);
+  const canGoForward = canGoForwardInPane(leaf);
+  const mod = isMacOS() ? "Cmd" : "Ctrl";
+  const showSheetNav =
+    activeTab !== null &&
+    (activeTab.viewType === "markdown" ||
+      activeTab.viewType === "image" ||
+      activeTab.viewType === "pdf");
+  const crumbParent =
+    showSheetNav && activeTab ? parentRelativePath(activeTab.resourceId) : "";
+  const crumbName =
+    showSheetNav && activeTab
+      ? baseNameFromRelativePath(activeTab.resourceId)
+      : "";
 
   const handleBodyDragOver = (event: React.DragEvent<HTMLDivElement>) => {
     if (!isVaultnTabDrag(event.dataTransfer)) {
@@ -107,14 +127,11 @@ export function PaneView({
         activeTabId={leaf.activeTabId}
         isPaneFocused={isFocused}
         isMultiPane={isMultiPane}
-        canGoBack={canGoBackInPane(leaf)}
-        canGoForward={canGoForwardInPane(leaf)}
         resolveMeta={resolveTabMeta}
         onSelectTab={(tabId) => onSelectTab(leaf.id, tabId)}
         onCloseTab={(tabId) => onCloseTab(leaf.id, tabId)}
         onTogglePinTab={(tabId) => onTogglePinTab(leaf.id, tabId)}
         onMoveTab={onMoveTab}
-        onNavigateHistory={(delta) => onNavigateHistory(leaf.id, delta)}
         onSplitPane={(direction) => onSplitPane(leaf.id, direction)}
         onOpenTabContextMenu={(tab, x, y) =>
           onOpenTabContextMenu(leaf.id, tab, x, y)
@@ -126,6 +143,47 @@ export function PaneView({
         onDragLeave={handleBodyDragLeave}
         onDrop={handleBodyDrop}
       >
+        {showSheetNav && (
+          <div className="pane-sheet-header">
+            <div className="pane-sheet-nav" role="group" aria-label="Pane navigation">
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!canGoBack}
+                title={`Navigate Back (${mod}+Alt+Left)`}
+                aria-label="Navigate Back"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigateHistory(leaf.id, -1);
+                }}
+              >
+                <ArrowLeftIcon />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={!canGoForward}
+                title={`Navigate Forward (${mod}+Alt+Right)`}
+                aria-label="Navigate Forward"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigateHistory(leaf.id, 1);
+                }}
+              >
+                <ArrowRightIcon />
+              </button>
+            </div>
+            <div className="pane-sheet-crumb" title={activeTab?.resourceId}>
+              {crumbParent && (
+                <>
+                  <span className="pane-sheet-crumb-parent">{crumbParent}</span>
+                  <span className="pane-sheet-crumb-sep">/</span>
+                </>
+              )}
+              <span className="pane-sheet-crumb-name">{crumbName}</span>
+            </div>
+          </div>
+        )}
         {renderTabContent(activeTab, leaf.id)}
       </div>
     </section>

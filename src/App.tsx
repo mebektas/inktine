@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useMemo,
   useRef,
@@ -9,7 +11,9 @@ import {
   BookmarkModal,
   type BookmarkModalTarget,
 } from "./components/BookmarkModal";
+import { CreateVaultModal } from "./components/CreateVaultModal";
 import type { RevealTarget } from "./components/FileTree";
+import { CloseIcon } from "./components/Icons";
 import { MergeNoteModal } from "./components/MergeNoteModal";
 import {
   PermanentDeleteModal,
@@ -43,8 +47,15 @@ import { useGlobalCommands } from "./hooks/useGlobalCommands";
 import { useVaultLifecycle } from "./hooks/useVaultLifecycle";
 import { useWorkspaceLayout } from "./hooks/useWorkspaceLayout";
 import { formatError } from "./lib/errors";
+import { useEscapeKey } from "./lib/useEscapeKey";
 import { vaultFs } from "./lib/vaultFs";
 import type { TreeNode, VaultBookmarks, VaultInfo } from "./types/vault";
+
+const LazySettingsView = lazy(() =>
+  import("./components/SettingsView").then((mod) => ({
+    default: mod.SettingsView,
+  })),
+);
 
 export default function App() {
   const core = useMemo(() => createCoreRuntime(), []);
@@ -87,6 +98,9 @@ export default function App() {
   const [vaultBarInitialTag, setVaultBarInitialTag] = useState<string | null>(
     null,
   );
+  const [settingsRoutingSuspended, setSettingsRoutingSuspended] =
+    useState(false);
+  const [createVaultModalOpen, setCreateVaultModalOpen] = useState(false);
 
   const vaultRef = useRef<VaultInfo | null>(vault);
   vaultRef.current = vault;
@@ -140,6 +154,7 @@ export default function App() {
     tabContextMenu,
     setTabContextMenu,
     settingNavTarget,
+    settingsOpen,
     isMultiPane,
     resolvedFocusedPaneId,
     activeTab,
@@ -162,6 +177,8 @@ export default function App() {
     handleOpenTabContextMenu,
     handleResizeSplitDivider,
     handleOpenSettings,
+    handleToggleSettings,
+    handleCloseSettings,
     navigateToSetting,
     handleOpenGlobalGraph,
     handleOpenLocalGraph,
@@ -184,6 +201,7 @@ export default function App() {
     refreshSpotlightIndex,
     refreshSpotlightFileTags,
     handleOpenVault,
+    handleCreateVault,
     handleOpenRecentVault,
     handleRemoveRecentVault,
     handleCloseVault,
@@ -277,6 +295,14 @@ export default function App() {
     handleOpenLocalGraph(activeNotePath);
   }, [activeNotePath, handleOpenGlobalGraph, handleOpenLocalGraph]);
 
+  const handleOpenCreateVault = useCallback(() => {
+    setCreateVaultModalOpen(true);
+  }, []);
+
+  const handleOpenVaultAction = useCallback(() => {
+    void handleOpenVault();
+  }, [handleOpenVault]);
+
   const { registeredCommands, shortcutConflicts } = useGlobalCommands({
     core,
     layoutRootRef,
@@ -290,6 +316,8 @@ export default function App() {
     handleFocusPane,
     handleNavigateHistory,
     handleOpenSettings,
+    handleOpenVault: handleOpenVaultAction,
+    handleOpenCreateVault,
     handleOpenGlobalGraph,
     handleOpenLocalGraphForActive,
     handleOpenFullTextSearch,
@@ -476,6 +504,7 @@ export default function App() {
   const mainViewHost: MainViewHost = {
     vault,
     recentVaults: appSettings.recentVaults,
+    vaultFiles: spotlightIndex.files,
     editorSettings: appSettings.editor,
     documentStore: core.documentStore,
     editorSessionStore: core.editorSessionStore,
@@ -487,6 +516,7 @@ export default function App() {
     onOpenVault: () => {
       void handleOpenVault();
     },
+    onCreateVault: handleOpenCreateVault,
     onOpenRecentVault: (id) => {
       void handleOpenRecentVault(id);
     },
@@ -496,6 +526,13 @@ export default function App() {
     onNewNote: () => {
       void handleCreateSmartNote(selectedFolderPath);
     },
+    onOpenVaultBar: () => {
+      setVaultBarInitialInput("");
+      setVaultBarInitialTag(null);
+      setVaultBarOpen(true);
+    },
+    onOpenGraph: handleOpenGlobalGraph,
+    onOpenSettings: handleOpenSettings,
     onOpenNoteFromGraph: (relativePath, options) => {
       void handleOpenFile(relativePath, options);
     },
@@ -593,8 +630,10 @@ export default function App() {
         core.commandRegistry.getShortcut(commandId),
       findConflictingCommands: (shortcut, excludeId) =>
         core.commandRegistry.findConflictingCommands(shortcut, excludeId),
-      onSetCommandRoutingSuspended: (suspended) =>
-        core.commandRegistry.setSuspended(suspended),
+      onSetCommandRoutingSuspended: (suspended) => {
+        setSettingsRoutingSuspended(suspended);
+        core.commandRegistry.setSuspended(suspended);
+      },
       onUpdateVaultTheme: handleUpdateVaultTheme,
       onUpdateVaultSettings: handleUpdateVaultSettings,
       onUpdateAppSettings: updateAppSettings,
@@ -637,6 +676,7 @@ export default function App() {
       onOpenVault: () => {
         void handleOpenVault();
       },
+      onCreateVault: handleOpenCreateVault,
       onCreateSmartNote: (parentPath) => {
         void handleCreateSmartNote(parentPath);
       },
@@ -726,15 +766,27 @@ export default function App() {
   const leftDockViews = resolveDockViews(appSettings.leftSidebarPanels);
   const rightDockViews = resolveDockViews(appSettings.rightSidebarPanels);
 
+  const closeSettingsModal = useCallback(() => {
+    setSettingsRoutingSuspended(false);
+    core.commandRegistry.setSuspended(false);
+    handleCloseSettings();
+  }, [core.commandRegistry, handleCloseSettings]);
+
+  useEscapeKey(
+    settingsOpen && !vaultBarOpen && !settingsRoutingSuspended,
+    closeSettingsModal,
+  );
+
   const primaryFooter = (
     <SidebarFooter
       vault={vault}
       recentVaults={appSettings.recentVaults}
-      settingsOpen={activeTab?.viewType === "settings"}
+      settingsOpen={settingsOpen}
       graphOpen={activeTab?.viewType === "graph"}
       onOpenVault={() => {
         void handleOpenVault();
       }}
+      onCreateVault={handleOpenCreateVault}
       onOpenRecentVault={(id) => {
         void handleOpenRecentVault(id);
       }}
@@ -742,7 +794,7 @@ export default function App() {
         void handleCloseVault();
       }}
       onOpenGraph={handleOpenGlobalGraph}
-      onOpenSettings={handleOpenSettings}
+      onOpenSettings={handleToggleSettings}
     />
   );
 
@@ -753,10 +805,16 @@ export default function App() {
         <WelcomeView
           vault={vault}
           recentVaults={appSettings.recentVaults}
+          vaultFiles={spotlightIndex.files}
           onOpenVault={mainViewHost.onOpenVault}
+          onCreateVault={mainViewHost.onCreateVault}
           onOpenRecentVault={mainViewHost.onOpenRecentVault}
           onRemoveRecentVault={mainViewHost.onRemoveRecentVault}
           onNewNote={mainViewHost.onNewNote}
+          onOpenVaultBar={mainViewHost.onOpenVaultBar}
+          onOpenGraph={mainViewHost.onOpenGraph}
+          onOpenSettings={mainViewHost.onOpenSettings}
+          onOpenNote={(relativePath) => mainViewHost.onOpenNoteFromGraph(relativePath)}
         />
       );
     }
@@ -915,6 +973,12 @@ export default function App() {
         onCloseAllTabs={handleCloseAllTabs}
       />
 
+      <CreateVaultModal
+        open={createVaultModalOpen}
+        onCreateVault={handleCreateVault}
+        onClose={() => setCreateVaultModalOpen(false)}
+      />
+
       <MergeNoteModal
         sourcePath={mergeSourcePath}
         candidates={allNoteFiles}
@@ -940,6 +1004,39 @@ export default function App() {
         onRemove={handleRemoveBookmark}
         onClose={() => setBookmarkModalTarget(null)}
       />
+
+      {settingsOpen && (
+        <div
+          className="modal-backdrop settings-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Settings"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              closeSettingsModal();
+            }
+          }}
+        >
+          <div className="modal-card settings-modal-card">
+            <button
+              type="button"
+              className="icon-btn settings-modal-close"
+              aria-label="Close Settings"
+              title="Close (Esc)"
+              onClick={closeSettingsModal}
+            >
+              <CloseIcon />
+            </button>
+            <Suspense
+              fallback={
+                <div className="editor-loading">Loading Settings...</div>
+              }
+            >
+              <LazySettingsView {...mainViewHost.settingsProps} />
+            </Suspense>
+          </div>
+        </div>
+      )}
 
       <VaultBarModal
         open={vaultBarOpen}

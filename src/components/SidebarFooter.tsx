@@ -14,6 +14,7 @@ interface SidebarFooterProps {
   settingsOpen: boolean;
   graphOpen: boolean;
   onOpenVault: () => void;
+  onCreateVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onCloseVault: () => void;
   onOpenGraph: () => void;
@@ -26,6 +27,7 @@ export function SidebarFooter({
   settingsOpen,
   graphOpen,
   onOpenVault,
+  onCreateVault,
   onOpenRecentVault,
   onCloseVault,
   onOpenGraph,
@@ -42,10 +44,6 @@ export function SidebarFooter({
       skipTriggerRef.current = false;
       return;
     }
-    if (recentVaults.length === 0) {
-      onOpenVault();
-      return;
-    }
     const rect = event.currentTarget.getBoundingClientRect();
     const items: ContextMenuEntry[] = recentVaults.map((item) => ({
       kind: "item",
@@ -53,7 +51,15 @@ export function SidebarFooter({
       label: item.parentHint ? `${item.name} (${item.parentHint})` : item.name,
       onSelect: () => onOpenRecentVault(item.id),
     }));
-    items.push({ kind: "separator", id: "sep-vault-actions" });
+    if (recentVaults.length > 0) {
+      items.push({ kind: "separator", id: "sep-vault-actions" });
+    }
+    items.push({
+      kind: "item",
+      id: "create-new-vault",
+      label: "Create New Vault...",
+      onSelect: onCreateVault,
+    });
     items.push({
       kind: "item",
       id: "open-vault-folder",

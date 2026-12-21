@@ -801,6 +801,16 @@ export function useVaultLifecycle({
     }
   }, [core.vaultService, flushBeforeVaultChange, setSidebarError]);
 
+  const handleCreateVault = useCallback(
+    async (vaultName: string): Promise<boolean> => {
+      setSidebarError(null);
+      await flushBeforeVaultChange();
+      const created = await core.vaultService.createAndOpenVault(vaultName);
+      return created !== null;
+    },
+    [core.vaultService, flushBeforeVaultChange, setSidebarError],
+  );
+
   const handleOpenRecentVault = useCallback(
     async (id: string) => {
       setSidebarError(null);
@@ -862,6 +872,7 @@ export function useVaultLifecycle({
     refreshSpotlightIndex,
     refreshSpotlightFileTags,
     handleOpenVault,
+    handleCreateVault,
     handleOpenRecentVault,
     handleRemoveRecentVault,
     handleCloseVault,

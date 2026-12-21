@@ -2210,6 +2210,7 @@ export function EditorPane({
         </div>
       )}
 
+      <div className="editor-scroll-canvas">
       {editorSettings.showInlineTitle && (
         <div className="editor-inline-title-wrap">
           <input
@@ -2351,6 +2352,7 @@ export function EditorPane({
           });
         }}
       />
+      </div>
 
       <ContextMenu
         menu={

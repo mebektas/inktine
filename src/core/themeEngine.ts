@@ -1,7 +1,7 @@
 import type { DarkSurface, ThemeMode, VaultTheme } from "../types/vault";
 
-export const DEFAULT_ACCENT_COLOR = "#0078d4";
-export const DEFAULT_EDITOR_FONT_SIZE = 14;
+export const DEFAULT_ACCENT_COLOR = "#3b82f6";
+export const DEFAULT_EDITOR_FONT_SIZE = 15;
 export const MIN_EDITOR_FONT_SIZE = 11;
 export const MAX_EDITOR_FONT_SIZE = 28;
 
@@ -26,6 +26,7 @@ export interface ThemeColorTokens {
   accent: string;
   accentHover: string;
   accentMuted: string;
+  accentText: string;
   borderFocus: string;
   textOnAccent: string;
 }
@@ -140,13 +141,32 @@ export function computeRgbThemeColorTokens(
     g: mixChannel(rgb.g, target, 0.14),
     b: mixChannel(rgb.b, target, 0.14),
   };
-  const mutedAlpha = 0.18;
-  const textOnAccent = relativeLuminance(rgb) > 0.42 ? "#111315" : "#ffffff";
+  const mutedAlpha = effectiveMode === "light" ? 0.14 : 0.18;
+  const lum = relativeLuminance(rgb);
+  const textOnAccent = lum > 0.42 ? "#111315" : "#ffffff";
+
+  // Keep inline links and #tags legible even for deep dark accents (e.g. crimson on OLED black)
+  // or very bright accents on light paper.
+  let accentTextRgb = rgb;
+  if (effectiveMode === "dark" && lum < 0.22) {
+    accentTextRgb = {
+      r: mixChannel(rgb.r, 255, 0.36),
+      g: mixChannel(rgb.g, 255, 0.36),
+      b: mixChannel(rgb.b, 255, 0.36),
+    };
+  } else if (effectiveMode === "light" && lum > 0.45) {
+    accentTextRgb = {
+      r: mixChannel(rgb.r, 0, 0.35),
+      g: mixChannel(rgb.g, 0, 0.35),
+      b: mixChannel(rgb.b, 0, 0.35),
+    };
+  }
 
   return {
     accent: formatRgbString(rgb),
     accentHover: formatRgbString(hoverRgb),
     accentMuted: `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${mutedAlpha})`,
+    accentText: formatRgbString(accentTextRgb),
     borderFocus: formatRgbString(rgb),
     textOnAccent,
   };
@@ -196,12 +216,14 @@ export function applyVaultThemeToDocument(
     root.style.setProperty("--accent", tokens.accent);
     root.style.setProperty("--accent-hover", tokens.accentHover);
     root.style.setProperty("--accent-muted", tokens.accentMuted);
+    root.style.setProperty("--accent-text", tokens.accentText);
     root.style.setProperty("--border-focus", tokens.borderFocus);
     root.style.setProperty("--text-on-accent", tokens.textOnAccent);
   } else {
     root.style.removeProperty("--accent");
     root.style.removeProperty("--accent-hover");
     root.style.removeProperty("--accent-muted");
+    root.style.removeProperty("--accent-text");
     root.style.removeProperty("--border-focus");
     root.style.removeProperty("--text-on-accent");
   }

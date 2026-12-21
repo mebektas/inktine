@@ -146,7 +146,11 @@ export function SidebarDock<THost>({
       data-sidebar-dock-side={logicalSide}
       aria-label={logicalSide === "left" ? "Primary Sidebar" : "Secondary Sidebar"}
     >
-      <div className="sidebar-dock-tabs" role="tablist" aria-label="Sidebar panels">
+      <div
+        className={`sidebar-dock-tabs${views.length >= 3 ? " is-compact" : ""}`}
+        role="tablist"
+        aria-label="Sidebar panels"
+      >
         {views.map((view, idx) => {
           const Icon = view.icon;
           const isActive = resolvedActive?.id === view.id;
@@ -191,6 +195,7 @@ export function SidebarDock<THost>({
               }}
             >
               {Icon && <Icon className="sidebar-dock-tab-icon" />}
+              <span className="sidebar-dock-tab-label">{view.title}</span>
             </button>
           );
         })}

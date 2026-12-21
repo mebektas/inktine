@@ -39,7 +39,7 @@ interface ThemeColors {
 
 function readThemeColors(el: HTMLElement): ThemeColors {
   const cs = getComputedStyle(el);
-  const accent = cs.getPropertyValue("--accent").trim() || "#0078d4";
+  const accent = cs.getPropertyValue("--accent").trim() || "#3b82f6";
   const textPrimary = cs.getPropertyValue("--text-primary").trim() || "#e5e7eb";
   const textMuted = cs.getPropertyValue("--text-muted").trim() || "#8b949e";
   const border = cs.getPropertyValue("--border-strong").trim() || "#3c3c3c";

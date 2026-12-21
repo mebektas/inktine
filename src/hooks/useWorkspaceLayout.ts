@@ -58,6 +58,7 @@ export function useWorkspaceLayout({
     useState<TabContextMenuState | null>(null);
   const [settingNavTarget, setSettingNavTarget] =
     useState<SettingNavigationTarget | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const layoutRootRef = useRef<LayoutNode>(layoutRoot);
   layoutRootRef.current = layoutRoot;
@@ -156,51 +157,24 @@ export function useWorkspaceLayout({
   );
 
   const handleOpenSettings = useCallback(() => {
-    setSelectedFolderPath(null);
-    const existing = findTabByViewType(layoutRootRef.current, "settings");
-    if (existing) {
-      const existingLeaf = findLeaf(layoutRootRef.current, existing.paneId);
-      if (existingLeaf && existingLeaf.activeTabId !== existing.tab.id) {
-        flushActiveDocumentInPane(existing.paneId);
-      }
-      const nextRoot = selectTabInPane(
-        layoutRootRef.current,
-        existing.paneId,
-        existing.tab.id,
-      );
-      commitLayout(nextRoot, existing.paneId);
-      return;
-    }
+    setSettingsOpen(true);
+  }, []);
 
-    const targetPaneId = resolveFocusedPaneId(
-      layoutRootRef.current,
-      focusedPaneIdRef.current,
-    );
-    flushActiveDocumentInPane(targetPaneId);
-    const settingsTab: PaneTab = {
-      id: "settings",
-      viewType: "settings",
-      resourceId: "settings",
-      title: "Settings",
-    };
-    const nextRoot = openTabInPane(
-      layoutRootRef.current,
-      targetPaneId,
-      settingsTab,
-    );
-    commitLayout(nextRoot, targetPaneId);
-  }, [commitLayout, flushActiveDocumentInPane, setSelectedFolderPath]);
+  const handleToggleSettings = useCallback(() => {
+    setSettingsOpen((prev) => !prev);
+  }, []);
 
-  const navigateToSetting = useCallback(
-    (settingId: string) => {
-      handleOpenSettings();
-      setSettingNavTarget({
-        id: settingNavSeqRef.current++,
-        settingId,
-      });
-    },
-    [handleOpenSettings],
-  );
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
+  const navigateToSetting = useCallback((settingId: string) => {
+    setSettingsOpen(true);
+    setSettingNavTarget({
+      id: settingNavSeqRef.current++,
+      settingId,
+    });
+  }, []);
 
   const handleOpenGlobalGraph = useCallback(() => {
     setSelectedFolderPath(null);
@@ -604,6 +578,7 @@ export function useWorkspaceLayout({
     tabContextMenu,
     setTabContextMenu,
     settingNavTarget,
+    settingsOpen,
     leaves,
     isMultiPane,
     resolvedFocusedPaneId,
@@ -627,6 +602,8 @@ export function useWorkspaceLayout({
     handleOpenTabContextMenu,
     handleResizeSplitDivider,
     handleOpenSettings,
+    handleToggleSettings,
+    handleCloseSettings,
     navigateToSetting,
     handleOpenGlobalGraph,
     handleOpenLocalGraph,

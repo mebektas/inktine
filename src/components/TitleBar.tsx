@@ -53,11 +53,11 @@ export function TitleBar({
   const isMac = isMacOS();
   const vaultBarTokens = formatShortcutTokens(vaultBarShortcut, isMac);
 
-  const titleLabel = vault
-    ? activeFilePath
-      ? `${vault.name} / ${baseNameFromRelativePath(activeFilePath)}`
-      : vault.name
-    : "vaultn";
+  const titleLabel = activeFilePath
+    ? baseNameFromRelativePath(activeFilePath)
+    : vault
+      ? vault.name
+      : "vaultn";
 
   const handleClose = () => {
     void closeWindow().catch(() => {});
@@ -71,8 +71,8 @@ export function TitleBar({
   };
 
   return (
-    <header className="titlebar" role="banner">
-      <div className="titlebar-section titlebar-left">
+    <header className="titlebar" role="banner" data-tauri-drag-region>
+      <div className="titlebar-section titlebar-left" data-tauri-drag-region>
         <span
           className="titlebar-brand"
           title="vaultn"
@@ -113,7 +113,7 @@ export function TitleBar({
         </button>
       </div>
 
-      <div className="titlebar-section titlebar-right">
+      <div className="titlebar-section titlebar-right" data-tauri-drag-region>
         <div className="titlebar-right-tools" role="group" aria-label="Inspector controls">
           {zoomLevel !== DEFAULT_ZOOM && (
             <button

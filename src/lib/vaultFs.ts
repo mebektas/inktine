@@ -45,6 +45,10 @@ export const vaultFs = {
     return invoke<VaultInfo | null>("pick_and_open_vault");
   },
 
+  createAndOpenVault(vaultName: string): Promise<VaultInfo | null> {
+    return invoke<VaultInfo | null>("create_and_open_vault", { vaultName });
+  },
+
   openRecentVault(id: string): Promise<VaultInfo> {
     return invoke<VaultInfo>("open_recent_vault", { id });
   },

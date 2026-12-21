@@ -454,6 +454,15 @@ export function VaultBarModal({
             ? "No #tags found in this vault."
             : "No matching results.";
 
+  const switchVaultBarMode = (targetPrefix: "" | "?" | ">" | "/" | ",") => {
+    const body = parsed.query;
+    setFolderScope(null);
+    setActiveTag(null);
+    setRawInput(`${targetPrefix}${body}`);
+    setSelectedIndex(0);
+    inputRef.current?.focus();
+  };
+
   return (
     <div
       className="modal-backdrop vaultbar-backdrop"
@@ -467,6 +476,65 @@ export function VaultBarModal({
       }}
     >
       <div className="modal-card vaultbar-card">
+        <div className="vaultbar-modes-bar" role="tablist" aria-label="Vaultbar modes">
+          <div className="vaultbar-modes-group">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={parsed.mode === "files"}
+              className={`vaultbar-mode-tab${parsed.mode === "files" ? " is-active" : ""}`}
+              onClick={() => switchVaultBarMode("")}
+            >
+              Files
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={parsed.mode === "fulltext"}
+              className={`vaultbar-mode-tab${parsed.mode === "fulltext" ? " is-active" : ""}`}
+              onClick={() => switchVaultBarMode("?")}
+            >
+              ? Content
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={parsed.mode === "commands"}
+              className={`vaultbar-mode-tab${parsed.mode === "commands" ? " is-active" : ""}`}
+              onClick={() => switchVaultBarMode(">")}
+            >
+              &gt; Commands
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={parsed.mode === "tags"}
+              className={`vaultbar-mode-tab${parsed.mode === "tags" ? " is-active" : ""}`}
+              onClick={() => switchVaultBarMode("/")}
+            >
+              / Tags
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={parsed.mode === "settings"}
+              className={`vaultbar-mode-tab${parsed.mode === "settings" ? " is-active" : ""}`}
+              onClick={() => switchVaultBarMode(",")}
+            >
+              , Settings
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close Vaultbar"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+
         <div className="vaultbar-input-row">
           <SearchIcon className="vaultbar-search-icon" />
           {folderScope && (
@@ -550,7 +618,7 @@ export function VaultBarModal({
               </button>
             </div>
           )}
-          <span className="vaultbar-mode-pill">{modeBadgeLabel}</span>
+          <span className="sr-only">{modeBadgeLabel}</span>
         </div>
 
         <div
@@ -744,6 +812,21 @@ export function VaultBarModal({
               );
             })
           )}
+        </div>
+
+        <div className="vaultbar-footer">
+          <div className="vaultbar-footer-hints">
+            <span>
+              <span className="kbd">↵</span> Open
+            </span>
+            <span>
+              <span className="kbd">Tab</span> Scope folder
+            </span>
+            <span>
+              <span className="kbd">Esc</span> Close
+            </span>
+          </div>
+          <span>Local index</span>
         </div>
       </div>
     </div>

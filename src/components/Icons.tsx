@@ -137,28 +137,28 @@ export function SidebarRightIcon({ className }: IconProps) {
 
 export function WindowMinimizeIcon({ className }: IconProps) {
   return (
-    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3 8.5H13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <svg className={className} width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <line x1="1.5" y1="6" x2="10.5" y2="6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
     </svg>
   );
 }
 
 export function WindowMaximizeIcon({ className }: IconProps) {
   return (
-    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="3" y="3" width="10" height="10" rx="1.3" stroke="currentColor" strokeWidth="1.4" />
+    <svg className={className} width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1.5" stroke="currentColor" strokeWidth="1.35" />
     </svg>
   );
 }
 
 export function WindowRestoreIcon({ className }: IconProps) {
   return (
-    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2.8" y="4.8" width="8.4" height="8.4" rx="1.2" stroke="currentColor" strokeWidth="1.35" />
+    <svg className={className} width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <rect x="1.8" y="3.6" width="6.6" height="6.6" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
       <path
-        d="M5.2 4.8V3.6C5.2 3.16 5.56 2.8 6 2.8H12.4C12.84 2.8 13.2 3.16 13.2 3.6V10C13.2 10.44 12.84 10.8 12.4 10.8H11.2"
+        d="M3.8 3.6V2.5C3.8 2.1 4.1 1.8 4.5 1.8H9.5C9.9 1.8 10.2 2.1 10.2 2.5V7.5C10.2 7.9 9.9 8.2 9.5 8.2H8.4"
         stroke="currentColor"
-        strokeWidth="1.35"
+        strokeWidth="1.3"
       />
     </svg>
   );
@@ -166,8 +166,9 @@ export function WindowRestoreIcon({ className }: IconProps) {
 
 export function WindowCloseIcon({ className }: IconProps) {
   return (
-    <svg className={className} width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+    <svg className={className} width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <line x1="2" y1="2" x2="10" y2="10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <line x1="10" y1="2" x2="2" y2="10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
 }
@@ -840,16 +841,18 @@ export function ZoomOutIcon({ className }: IconProps) {
 
 export function GraphIcon({ className }: IconProps) {
   return (
-    <svg className={className} width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg className={className} width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="2.6" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="5.5" cy="6.5" r="1.8" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="19" cy="7.5" r="1.8" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="6.5" cy="18" r="1.8" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="17.5" cy="18.5" r="1.8" stroke="currentColor" strokeWidth="1.7" />
       <path
-        d="M4.8 6.4L10.4 4.2M4.8 9.2L10.6 11.4M11.6 5.6L11.8 10.2"
+        d="M10 10.2L7 7.7M14.2 10.6L17.4 8.5M10.2 13.9L7.8 16.5M13.8 14L16.2 17"
         stroke="currentColor"
-        strokeWidth="1.25"
+        strokeWidth="1.6"
         strokeLinecap="round"
       />
-      <circle cx="3.5" cy="7.8" r="2.1" stroke="currentColor" strokeWidth="1.3" />
-      <circle cx="11.8" cy="3.8" r="1.9" stroke="currentColor" strokeWidth="1.3" />
-      <circle cx="12" cy="12" r="1.9" stroke="currentColor" strokeWidth="1.3" />
     </svg>
   );
 }

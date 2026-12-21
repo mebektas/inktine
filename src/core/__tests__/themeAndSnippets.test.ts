@@ -70,6 +70,11 @@ describe("RGB themeEngine", () => {
     // Bright yellow automatically gets dark foreground text for readability.
     const brightYellow = computeRgbThemeColorTokens("dark", "#ffdc3c");
     expect(brightYellow.textOnAccent).toBe("#111315");
+
+    // Deep crimson on dark mode keeps exact accent while lifting accentText for contrast.
+    const deepCrimson = computeRgbThemeColorTokens("dark", "#ad0003");
+    expect(deepCrimson.accent).toBe("rgb(173, 0, 3)");
+    expect(deepCrimson.accentText).not.toBe(deepCrimson.accent);
   });
 
   it("listens to prefers-color-scheme: dark changes and cleans up listener", () => {

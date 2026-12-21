@@ -407,6 +407,131 @@ pub fn get_app_state(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
     Ok(Some(activate_vault(&app, &state, canonical)?))
 }
 
+fn validate_vault_folder_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("Vault name cannot be empty"));
+    }
+    if trimmed.chars().count() > 120 {
+        return Err(String::from("Vault name is too long"));
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.eq_ignore_ascii_case(VAULT_META_DIR) {
+        return Err(String::from("Vault name is reserved"));
+    }
+    if trimmed.starts_with('.') {
+        return Err(String::from("Vault name cannot start with a period"));
+    }
+    if trimmed.ends_with('.') {
+        return Err(String::from("Vault name cannot end with a period"));
+    }
+    if trimmed.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'
+            )
+    }) {
+        return Err(String::from("Vault name contains invalid characters"));
+    }
+
+    let upper = trimmed.to_ascii_uppercase();
+    let base = upper.split('.').next().unwrap_or("");
+    if matches!(
+        base,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(String::from("Vault name is reserved by the operating system"));
+    }
+
+    Ok(trimmed.to_owned())
+}
+
+fn create_vault_dir_in_parent(parent: &Path, vault_name: &str) -> Result<PathBuf, String> {
+    let clean_name = validate_vault_folder_name(vault_name)?;
+    let canonical_parent = canonicalize_vault_dir(parent)?;
+    let target_dir = canonical_parent.join(&clean_name);
+
+    if target_dir.parent() != Some(canonical_parent.as_path()) {
+        return Err(String::from("Vault path escapes selected directory"));
+    }
+
+    if fs::symlink_metadata(&target_dir).is_ok() {
+        return Err(format!(
+            "A folder or file named \"{clean_name}\" already exists there"
+        ));
+    }
+
+    fs::create_dir(&target_dir)
+        .map_err(|e| format!("Failed to create vault folder: {e}"))?;
+
+    let created_meta = fs::symlink_metadata(&target_dir)
+        .map_err(|e| format!("Failed to verify created vault folder: {e}"))?;
+    if created_meta.file_type().is_symlink() || !created_meta.is_dir() {
+        return Err(String::from("Created vault target is not a regular directory"));
+    }
+
+    let canonical = canonicalize_vault_dir(&target_dir)?;
+    if !canonical.starts_with(&canonical_parent) || canonical == canonical_parent {
+        return Err(String::from("Created vault escapes selected directory"));
+    }
+    Ok(canonical)
+}
+
+#[tauri::command]
+pub async fn create_and_open_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    vault_name: String,
+) -> Result<Option<VaultInfo>, String> {
+    let clean_name = validate_vault_folder_name(&vault_name)?;
+
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    app.dialog()
+        .file()
+        .set_title("Choose Location for New Vault")
+        .pick_folder(move |folder| {
+            let _ = tx.try_send(folder);
+        });
+
+    let Some(selected) = rx.recv().await.flatten() else {
+        return Ok(None);
+    };
+
+    let parent_path = selected
+        .into_path()
+        .map_err(|e| format!("Selected folder is not accessible on local filesystem: {e}"))?;
+    let canonical = create_vault_dir_in_parent(&parent_path, &clean_name)?;
+
+    persist_last_vault_path(
+        &app,
+        &state,
+        Some(canonical.to_string_lossy().into_owned()),
+    )?;
+
+    Ok(Some(activate_vault(&app, &state, canonical)?))
+}
+
 #[tauri::command]
 pub async fn pick_and_open_vault(
     app: AppHandle,
@@ -2521,6 +2646,15 @@ pub async fn get_vault_graph(
     .map_err(|e| format!("Vault graph task failed: {e}"))?
 }
 
+fn normalize_rewrite_wikilinks_paths(
+    from_relative_path: &str,
+    to_relative_path: &str,
+) -> Result<(String, String), String> {
+    let from_norm = format_rel_path(&parse_safe_relative_components(from_relative_path)?);
+    let to_norm = format_rel_path(&parse_safe_relative_components(to_relative_path)?);
+    Ok((from_norm, to_norm))
+}
+
 #[tauri::command]
 pub async fn rewrite_wikilinks_for_move(
     state: State<'_, AppState>,
@@ -2528,6 +2662,8 @@ pub async fn rewrite_wikilinks_for_move(
     to_relative_path: String,
 ) -> Result<WikilinkRewriteResult, String> {
     let vault_root = require_vault_root(&state)?;
+    let (from_norm, to_norm) =
+        normalize_rewrite_wikilinks_paths(&from_relative_path, &to_relative_path)?;
     let self_writes = Arc::clone(&state.self_writes);
     let vault_index = Arc::clone(&state.vault_index);
     tauri::async_runtime::spawn_blocking(move || {
@@ -2538,8 +2674,8 @@ pub async fn rewrite_wikilinks_for_move(
         idx.ensure_initialized(&vault_root, &settings);
         idx.rewrite_wikilinks_for_move(
             &vault_root,
-            &from_relative_path,
-            &to_relative_path,
+            &from_norm,
+            &to_norm,
             Some(self_writes.as_ref()),
         )
     })
@@ -2560,6 +2696,45 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vaultn-cmd-test-{label}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn create_vault_dir_in_parent_creates_folder_and_rejects_bad_or_existing_names() {
+        let parent = make_temp_dir("create-vault");
+
+        let created = create_vault_dir_in_parent(&parent, "  My New Vault  ").unwrap();
+        assert!(created.is_dir());
+        assert_eq!(
+            created.file_name().and_then(|n| n.to_str()),
+            Some("My New Vault")
+        );
+
+        // Duplicate name in same parent must fail without overwriting.
+        let dup_err = create_vault_dir_in_parent(&parent, "My New Vault").unwrap_err();
+        assert!(dup_err.contains("already exists"));
+
+        // Invalid / traversal / reserved / dotfile names must be rejected.
+        assert!(create_vault_dir_in_parent(&parent, "").is_err());
+        assert!(create_vault_dir_in_parent(&parent, "../escape").is_err());
+        assert!(create_vault_dir_in_parent(&parent, "a/b").is_err());
+        assert!(create_vault_dir_in_parent(&parent, ".vaultn").is_err());
+        assert!(create_vault_dir_in_parent(&parent, ".git").is_err());
+        assert!(create_vault_dir_in_parent(&parent, ".hidden").is_err());
+        assert!(create_vault_dir_in_parent(&parent, "CON").is_err());
+
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn normalize_rewrite_wikilinks_paths_rejects_traversal_and_meta_dir() {
+        assert_eq!(
+            normalize_rewrite_wikilinks_paths("notes/a.md", "archive/b.md").unwrap(),
+            (String::from("notes/a.md"), String::from("archive/b.md"))
+        );
+        assert!(normalize_rewrite_wikilinks_paths("../a.md", "b.md").is_err());
+        assert!(normalize_rewrite_wikilinks_paths("a.md", "../b.md").is_err());
+        assert!(normalize_rewrite_wikilinks_paths(".vaultn/a.md", "b.md").is_err());
+        assert!(normalize_rewrite_wikilinks_paths("a.md", ".vaultn/b.md").is_err());
     }
 
     #[test]

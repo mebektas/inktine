@@ -3,17 +3,11 @@ import {
   AUTO_EXPAND_HOVER_MS,
   canDropExplorerEntry,
 } from "../core/dragGuard";
-import { isImageFile, isPdfFile } from "../core/mediaFiles";
 import { isMacOS } from "../lib/platform";
 import { usePointerDrag } from "../lib/usePointerDrag";
 import type { TreeNode } from "../types/vault";
 import {
-  ChevronDownIcon,
   ChevronRightIcon,
-  FileIcon,
-  FolderIcon,
-  ImageIcon,
-  PdfIcon,
 } from "./Icons";
 
 export interface OpenFileOptions {
@@ -158,6 +152,7 @@ export function InlineNameForm({
 
 interface TreeBranchProps {
   nodes: TreeNode[];
+  depth: number;
   activeFilePath: string | null;
   selectedFolderPath: string | null;
   expandedFolders: Record<string, boolean>;
@@ -181,6 +176,7 @@ interface TreeBranchProps {
 
 function TreeBranch({
   nodes,
+  depth,
   activeFilePath,
   selectedFolderPath,
   expandedFolders,
@@ -230,11 +226,15 @@ function TreeBranch({
               <div
                 data-tree-path={node.relativePath}
                 data-tree-drop-dir={isFolder ? node.relativePath : undefined}
-                className={`tree-row${isActiveFile ? " is-active-file" : ""}${
-                  isSelectedFolder ? " is-selected" : ""
-                }${isRevealed ? " is-revealed" : ""}${
-                  isDragging ? " is-dragging" : ""
-                }${isDropTarget ? " is-drop-target" : ""}`}
+                className={`tree-row${isFolder ? " is-folder" : " is-file"}${
+                  isExpanded ? " is-expanded" : ""
+                }${!isFolder && depth === 0 ? " is-root-file" : ""}${
+                  isActiveFile ? " is-active-file" : ""
+                }${isSelectedFolder ? " is-selected" : ""}${
+                  isRevealed ? " is-revealed" : ""
+                }${isDragging ? " is-dragging" : ""}${
+                  isDropTarget ? " is-drop-target" : ""
+                }`}
                 role="treeitem"
                 aria-expanded={isFolder ? isExpanded : undefined}
                 aria-selected={isActiveFile || isSelectedFolder}
@@ -301,26 +301,11 @@ function TreeBranch({
                   }
                 }}
               >
-                <span className="tree-chevron">
-                  {isFolder ? (
-                    isExpanded ? (
-                      <ChevronDownIcon />
-                    ) : (
-                      <ChevronRightIcon />
-                    )
-                  ) : null}
-                </span>
-                <span className="tree-icon">
-                  {isFolder ? (
-                    <FolderIcon />
-                  ) : isImageFile(node.relativePath) ? (
-                    <ImageIcon />
-                  ) : isPdfFile(node.relativePath) ? (
-                    <PdfIcon />
-                  ) : (
-                    <FileIcon />
-                  )}
-                </span>
+                {isFolder && (
+                  <span className="tree-chevron">
+                    <ChevronRightIcon />
+                  </span>
+                )}
                 <span className="tree-label" title={node.relativePath}>
                   {node.name}
                 </span>
@@ -335,6 +320,7 @@ function TreeBranch({
               >
                 <TreeBranch
                   nodes={node.children ?? []}
+                  depth={depth + 1}
                   activeFilePath={activeFilePath}
                   selectedFolderPath={selectedFolderPath}
                   expandedFolders={expandedFolders}
@@ -478,6 +464,7 @@ export function FileTree(props: FileTreeProps) {
     <div ref={treeRef} className="tree-root" role="tree" aria-label="Vault files">
       <TreeBranch
         nodes={props.nodes}
+        depth={0}
         activeFilePath={props.activeFilePath}
         selectedFolderPath={props.selectedFolderPath}
         expandedFolders={props.expandedFolders}
@@ -505,7 +492,6 @@ export function FileTree(props: FileTreeProps) {
 
       {draggingNode && (
         <div ref={ghostRefCallback} className="drag-ghost" aria-hidden="true">
-          {draggingNode.kind === "folder" ? <FolderIcon /> : <FileIcon />}
           <span>{draggingNode.name}</span>
         </div>
       )}

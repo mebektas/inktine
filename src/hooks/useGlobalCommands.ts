@@ -39,6 +39,8 @@ export interface UseGlobalCommandsParams {
   handleFocusPane: (paneId: string) => void;
   handleNavigateHistory: (paneId: string, delta: -1 | 1) => void;
   handleOpenSettings: () => void;
+  handleOpenVault: () => void;
+  handleOpenCreateVault: () => void;
   handleOpenGlobalGraph: () => void;
   handleOpenLocalGraphForActive: () => void;
   handleOpenFullTextSearch: () => void;
@@ -61,6 +63,8 @@ export function useGlobalCommands({
   handleFocusPane,
   handleNavigateHistory,
   handleOpenSettings,
+  handleOpenVault,
+  handleOpenCreateVault,
   handleOpenGlobalGraph,
   handleOpenLocalGraphForActive,
   handleOpenFullTextSearch,
@@ -354,6 +358,18 @@ export function useGlobalCommands({
         execute: handleOpenLocalGraphForActive,
       }),
       core.commandRegistry.register({
+        id: "vault.create",
+        title: "Create New Vault",
+        category: "Vault",
+        execute: handleOpenCreateVault,
+      }),
+      core.commandRegistry.register({
+        id: "vault.open",
+        title: "Open Vault Folder",
+        category: "Vault",
+        execute: handleOpenVault,
+      }),
+      core.commandRegistry.register({
         id: "app.openSettings",
         title: "Open Settings",
         category: "App",
@@ -404,7 +420,9 @@ export function useGlobalCommands({
     handleOpenFullTextSearch,
     handleOpenGlobalGraph,
     handleOpenLocalGraphForActive,
+    handleOpenCreateVault,
     handleOpenSettings,
+    handleOpenVault,
     handleSplitPane,
     handleSwapSidebars,
     handleToggleRightPanel,

@@ -34,6 +34,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
         showInlineTitle: true,
       },
     }),
+    createAndOpenVault: vi.fn().mockResolvedValue(null),
     closeVault: vi.fn().mockResolvedValue(undefined),
     listVaultTree: vi.fn().mockResolvedValue([]),
     readNote: vi.fn().mockResolvedValue(makeNoteFile("initial content")),

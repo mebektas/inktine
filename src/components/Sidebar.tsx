@@ -49,6 +49,7 @@ export interface SidebarProps {
   errorMessage: string | null;
   onDismissError: () => void;
   onOpenVault: () => void;
+  onCreateVault: () => void;
   onCreateSmartNote: (parentPath: string | null) => void;
   onCreateNewFolder: (parentPath: string | null) => void;
   onChangeSortOrder: (order: SortOrder) => void;
@@ -86,6 +87,7 @@ export function Sidebar({
   errorMessage,
   onDismissError,
   onOpenVault,
+  onCreateVault,
   onCreateSmartNote,
   onCreateNewFolder,
   onChangeSortOrder,
@@ -419,10 +421,17 @@ export function Sidebar({
       >
         {!vault ? (
           <div className="sidebar-empty">
-            <span>No vault open. Select a local folder to store and edit Markdown notes.</span>
+            <span>No vault open. Create a new local vault or open an existing folder.</span>
             <button
               type="button"
               className="btn btn-primary"
+              onClick={onCreateVault}
+            >
+              Create New Vault
+            </button>
+            <button
+              type="button"
+              className="btn"
               onClick={onOpenVault}
             >
               Open Vault Folder

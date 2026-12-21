@@ -126,6 +126,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
+            commands::create_and_open_vault,
             commands::pick_and_open_vault,
             commands::open_recent_vault,
             commands::remove_recent_vault,

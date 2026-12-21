@@ -3,8 +3,6 @@ import { dragGuard } from "../core/dragGuard";
 import type { PaneTab, SplitDirection } from "../core/layoutTree";
 import { isMacOS } from "../lib/platform";
 import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
   CloseIcon,
   FileIcon,
   PinIcon,
@@ -50,8 +48,6 @@ interface TabBarProps {
   activeTabId: string | null;
   isPaneFocused: boolean;
   isMultiPane: boolean;
-  canGoBack: boolean;
-  canGoForward: boolean;
   resolveMeta: (tab: PaneTab) => TabDisplayMeta;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
@@ -62,7 +58,6 @@ interface TabBarProps {
     toPaneId: string,
     targetIndex?: number,
   ) => void;
-  onNavigateHistory: (delta: -1 | 1) => void;
   onSplitPane: (direction: SplitDirection) => void;
   onOpenTabContextMenu: (tab: PaneTab, x: number, y: number) => void;
 }
@@ -104,14 +99,11 @@ export function TabBar({
   activeTabId,
   isPaneFocused,
   isMultiPane,
-  canGoBack,
-  canGoForward,
   resolveMeta,
   onSelectTab,
   onCloseTab,
   onTogglePinTab,
   onMoveTab,
-  onNavigateHistory,
   onSplitPane,
   onOpenTabContextMenu,
 }: TabBarProps) {
@@ -203,37 +195,10 @@ export function TabBar({
     onMoveTab(payload.paneId, payload.tabId, paneId, tabs.length);
   };
 
+  const activeTabIdx = tabs.findIndex((t) => t.id === activeTabId);
+
   return (
     <div className={`tabbar${isPaneFocused ? " is-pane-focused" : ""}`}>
-      <div className="tabbar-nav" role="group" aria-label="Pane navigation">
-        <button
-          type="button"
-          className="icon-btn"
-          disabled={!canGoBack}
-          title={`Navigate Back (${mod}+Alt+Left)`}
-          aria-label="Navigate Back"
-          onClick={(e) => {
-            e.stopPropagation();
-            onNavigateHistory(-1);
-          }}
-        >
-          <ArrowLeftIcon />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          disabled={!canGoForward}
-          title={`Navigate Forward (${mod}+Alt+Right)`}
-          aria-label="Navigate Forward"
-          onClick={(e) => {
-            e.stopPropagation();
-            onNavigateHistory(1);
-          }}
-        >
-          <ArrowRightIcon />
-        </button>
-      </div>
-
       <div
         ref={tabsRef}
         className={`tabbar-tabs${barDropActive ? " is-drop-target" : ""}`}
@@ -248,8 +213,10 @@ export function TabBar({
         ) : (
           tabs.map((tab, tabIdx) => {
             const isActive = tab.id === activeTabId;
+            const isBeforeActive = activeTabIdx > 0 && tabIdx === activeTabIdx - 1;
             const meta = resolveMeta(tab);
             const Icon = meta.icon ?? FileIcon;
+            const showTabIcon = tab.viewType !== "markdown";
             const isDropBefore =
               dropHint?.tabId === tab.id && dropHint.edge === "before";
             const isDropAfter =
@@ -264,10 +231,12 @@ export function TabBar({
                 tabIndex={0}
                 draggable
                 className={`tab-item${isActive ? " is-active" : ""}${
-                  tab.pinned ? " is-pinned" : ""
-                }${draggingTabId === tab.id ? " is-dragging" : ""}${
-                  isDropBefore ? " is-drop-before" : ""
-                }${isDropAfter ? " is-drop-after" : ""}`}
+                  isBeforeActive ? " is-before-active" : ""
+                }${tab.pinned ? " is-pinned" : ""}${
+                  draggingTabId === tab.id ? " is-dragging" : ""
+                }${isDropBefore ? " is-drop-before" : ""}${
+                  isDropAfter ? " is-drop-after" : ""
+                }`}
                 onClick={() => onSelectTab(tab.id)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -350,7 +319,7 @@ export function TabBar({
                 }}
                 title={meta.tooltip}
               >
-                <Icon />
+                {showTabIcon && <Icon className="tab-item-icon" />}
                 <span className="tab-title">{meta.title}</span>
                 {meta.hasError && (
                   <span

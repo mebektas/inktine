@@ -37,6 +37,7 @@ import type {
   ConsumeDroppedAttachmentsResult,
   EditorSettings,
   RecentVaultInfo,
+  SpotlightFileEntry,
   VaultInfo,
   WikilinkCandidate,
 } from "../types/vault";
@@ -52,6 +53,7 @@ import type { ViewRegistry } from "./viewRegistry";
 export interface MainViewHost {
   vault: VaultInfo | null;
   recentVaults: RecentVaultInfo[];
+  vaultFiles: readonly SpotlightFileEntry[];
   editorSettings: EditorSettings;
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
@@ -61,9 +63,13 @@ export interface MainViewHost {
   wikilinkCandidates: readonly WikilinkCandidate[];
   indexVersion: number;
   onOpenVault: () => void;
+  onCreateVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onRemoveRecentVault: (id: string) => void;
   onNewNote: () => void;
+  onOpenVaultBar: () => void;
+  onOpenGraph: () => void;
+  onOpenSettings: () => void;
   onOpenNoteFromGraph: (relativePath: string, options?: OpenFileOptions) => void;
   onCreateUnresolvedNote: (rawTarget: string, sourcePath?: string) => void;
   onChangeContent: (relativePath: string, nextContent: string) => void;
@@ -214,10 +220,16 @@ export function registerBuiltinViews(registry: ViewRegistry<MainViewHost>): void
       <WelcomeView
         vault={host.vault}
         recentVaults={host.recentVaults}
+        vaultFiles={host.vaultFiles}
         onOpenVault={host.onOpenVault}
+        onCreateVault={host.onCreateVault}
         onOpenRecentVault={host.onOpenRecentVault}
         onRemoveRecentVault={host.onRemoveRecentVault}
         onNewNote={host.onNewNote}
+        onOpenVaultBar={host.onOpenVaultBar}
+        onOpenGraph={host.onOpenGraph}
+        onOpenSettings={host.onOpenSettings}
+        onOpenNote={(relativePath) => host.onOpenNoteFromGraph(relativePath)}
       />
     ),
   });
