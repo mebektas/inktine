@@ -191,7 +191,10 @@ textarea,
 }
 
 .titlebar-brand-icon {
-  color: var(--text-secondary);
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
   flex-shrink: 0;
   pointer-events: none;
 }

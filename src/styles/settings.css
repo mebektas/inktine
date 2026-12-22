@@ -668,8 +668,10 @@
 }
 
 .about-brand-icon {
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  display: block;
 }
 
 .about-brand-name {

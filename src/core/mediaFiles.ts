@@ -1,4 +1,4 @@
-import type { EventBus, VaultnEvents } from "./eventBus";
+import type { EventBus, ScriptionEvents } from "./eventBus";
 
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
@@ -313,7 +313,7 @@ export class VaultMediaCache {
     return this.cache.size;
   }
 
-  connect(eventBus: EventBus<VaultnEvents>): () => void {
+  connect(eventBus: EventBus<ScriptionEvents>): () => void {
     const unsubs = [
       eventBus.on("file:deleted", ({ relativePath }) => {
         this.invalidatePrefix(relativePath);

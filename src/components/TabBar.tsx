@@ -22,7 +22,7 @@ export interface DraggedTabPayload {
   tabId: string;
 }
 
-const TAB_DRAG_MIME = "application/x-vaultn-tab";
+const TAB_DRAG_MIME = "application/x-scription-tab";
 const TAB_DRAG_OWNER = "tab-drag";
 let activeDraggedTab: DraggedTabPayload | null = null;
 
@@ -30,7 +30,7 @@ export function getActiveDraggedTab(): DraggedTabPayload | null {
   return activeDraggedTab;
 }
 
-export function isVaultnTabDrag(dataTransfer: DataTransfer | null): boolean {
+export function isScriptionTabDrag(dataTransfer: DataTransfer | null): boolean {
   if (!dataTransfer) {
     return false;
   }
@@ -166,7 +166,7 @@ export function TabBar({
   const mod = isMacOS() ? "Cmd" : "Ctrl";
 
   const handleBarDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!isVaultnTabDrag(event.dataTransfer)) {
+    if (!isScriptionTabDrag(event.dataTransfer)) {
       return;
     }
     event.preventDefault();
@@ -268,7 +268,7 @@ export function TabBar({
                   setBarDropActive(false);
                 }}
                 onDragOver={(e) => {
-                  if (!isVaultnTabDrag(e.dataTransfer)) {
+                  if (!isScriptionTabDrag(e.dataTransfer)) {
                     return;
                   }
                   const payload = activeDraggedTab;

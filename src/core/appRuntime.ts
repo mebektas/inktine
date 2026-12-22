@@ -7,7 +7,7 @@ import {
 import { CommandRegistry } from "./commandRegistry";
 import { DocumentStore } from "./documentStore";
 import { EditorSessionStore } from "./editorSessionStore";
-import { EventBus, type VaultnEvents } from "./eventBus";
+import { EventBus, type ScriptionEvents } from "./eventBus";
 import { VaultMediaCache } from "./mediaFiles";
 import { SidebarRegistry } from "./sidebarRegistry";
 import { SnippetManager } from "./snippetManager";
@@ -130,7 +130,7 @@ export function hasFocusedEditableNativeUndo(): boolean {
 }
 
 export interface CoreRuntime {
-  eventBus: EventBus<VaultnEvents>;
+  eventBus: EventBus<ScriptionEvents>;
   vaultService: VaultService;
   documentStore: DocumentStore;
   editorSessionStore: EditorSessionStore;
@@ -147,7 +147,7 @@ export interface CoreRuntime {
 }
 
 export function createCoreRuntime(): CoreRuntime {
-  const eventBus = new EventBus<VaultnEvents>();
+  const eventBus = new EventBus<ScriptionEvents>();
   const vaultService = new VaultService(vaultFs, eventBus);
   const documentStore = new DocumentStore(vaultService, eventBus);
   const editorSessionStore = new EditorSessionStore(eventBus);

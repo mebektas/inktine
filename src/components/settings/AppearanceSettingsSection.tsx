@@ -115,7 +115,7 @@ export function AppearanceSettingsSection({
           </h2>
           <p className="settings-panel-desc">
             Per-vault theme, highlight color, typography, and CSS snippets saved in{" "}
-            <code>.vaultn/theme.json</code>.
+            <code>.scription/theme.json</code>.
           </p>
         </div>
         {vault && (
@@ -435,7 +435,7 @@ export function AppearanceSettingsSection({
             </h3>
             <p className="settings-panel-desc">
               Place <code>.css</code> files inside{" "}
-              <code>.vaultn/snippets/</code>. Quick disable shortcut:{" "}
+              <code>.scription/snippets/</code>. Quick disable shortcut:{" "}
               <ShortcutBadges
                 shortcut={emergencySnippetShortcut}
                 isMac={isMac}
@@ -486,7 +486,7 @@ export function AppearanceSettingsSection({
           </div>
         ) : snippets.length === 0 ? (
           <div className="settings-empty">
-            No CSS snippets found. Create a <code>.vaultn/snippets/</code>{" "}
+            No CSS snippets found. Create a <code>.scription/snippets/</code>{" "}
             folder in your vault and add <code>.css</code> files, then click
             Reload.
           </div>

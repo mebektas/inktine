@@ -5,7 +5,7 @@ import type {
   SpotlightFileEntry,
   VaultInfo,
 } from "../types/vault";
-import { CloseIcon, SearchIcon, VaultIcon } from "./Icons";
+import { CloseIcon, ScriptionLogo, SearchIcon, VaultIcon } from "./Icons";
 
 interface WelcomeViewProps {
   vault: VaultInfo | null;
@@ -51,11 +51,11 @@ export function WelcomeView({
     <div className="welcome-view">
       <div className="welcome-hero">
         <div className="welcome-emblem" aria-hidden="true">
-          <VaultIcon />
+          <ScriptionLogo className="welcome-emblem-img" />
         </div>
 
         <div>
-          <h1 className="welcome-title">{vault ? vault.name : "vaultn"}</h1>
+          <h1 className="welcome-title">{vault ? vault.name : "scription"}</h1>
           <p className="welcome-subtitle">
             {vault
               ? `${noteCount} ${noteCount === 1 ? "note" : "notes"} · local disk · offline`

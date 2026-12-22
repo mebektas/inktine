@@ -63,7 +63,7 @@ pub struct AppState {
     pub settings_io: Mutex<()>,
     /// Last observed non-maximized logical window size `(width, height)`.
     pub last_normal_window_size: Mutex<Option<(u32, u32)>>,
-    /// Recent atomic writes performed by `vaultn` used to suppress self-echo watcher events.
+    /// Recent atomic writes performed by `scription` used to suppress self-echo watcher events.
     pub self_writes: Arc<SelfWriteRegistry>,
     /// Active background filesystem watcher for the currently open vault.
     pub watcher: Mutex<Option<VaultWatcherHandle>>,
@@ -866,7 +866,7 @@ pub fn sanitize_hex_color(raw: &str) -> String {
     }
 }
 
-/// Per-vault appearance stored in `.vaultn/theme.json` (untrusted input).
+/// Per-vault appearance stored in `.scription/theme.json` (untrusted input).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VaultTheme {
@@ -940,7 +940,7 @@ pub fn sanitize_excluded_folder(raw: &str) -> Option<String> {
         segments.push(part);
     }
 
-    if segments.first().is_some_and(|first| first.eq_ignore_ascii_case(".vaultn")) {
+    if segments.first().is_some_and(|first| first.eq_ignore_ascii_case(".scription")) {
         return None;
     }
 
@@ -970,7 +970,7 @@ impl Default for VaultSettings {
 }
 
 impl VaultSettings {
-    /// Sanitize untrusted settings read from `.vaultn/settings.json`.
+    /// Sanitize untrusted settings read from `.scription/settings.json`.
     pub fn sanitized(mut self) -> Self {
         let ext = self.default_note_extension.trim().trim_start_matches('.').to_ascii_lowercase();
         self.default_note_extension = match ext.as_str() {
@@ -1559,8 +1559,8 @@ mod tests {
                 String::from("archive/drafts"),
                 String::from("node_modules"),
                 String::from("../escape"),
-                String::from(".vaultn"),
-                String::from(".VAULTN/sub"),
+                String::from(".scription"),
+                String::from(".SCRIPTION/sub"),
                 String::from("bad\\path"),
                 String::from(""),
             ],
@@ -1620,7 +1620,7 @@ mod tests {
                             title: None,
                         },
                         BookmarkItem::File {
-                            relative_path: String::from(".vaultn/settings.json"),
+                            relative_path: String::from(".scription/settings.json"),
                             title: None,
                         },
                     ],

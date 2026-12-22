@@ -82,7 +82,7 @@ import type {
   WikilinkCandidate,
 } from "../types/vault";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
-import { isVaultnTabDrag } from "./TabBar";
+import { isScriptionTabDrag } from "./TabBar";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -2273,7 +2273,7 @@ export function EditorPane({
         ref={hostRef}
         className={`editor-cm-host${editorSettings.showInlineTitle ? "" : " is-no-inline-title"}${isFileDragOver ? " is-file-drag-over" : ""}`}
         onDragOver={(e) => {
-          if (isReadOnlyMode || isVaultnTabDrag(e.dataTransfer)) {
+          if (isReadOnlyMode || isScriptionTabDrag(e.dataTransfer)) {
             return;
           }
           if (!Array.from(e.dataTransfer.types).includes("Files")) {
@@ -2292,7 +2292,7 @@ export function EditorPane({
         }}
         onDrop={(e) => {
           setIsFileDragOver(false);
-          if (isReadOnlyMode || isVaultnTabDrag(e.dataTransfer)) {
+          if (isReadOnlyMode || isScriptionTabDrag(e.dataTransfer)) {
             return;
           }
           const droppedFiles = Array.from(e.dataTransfer.files);

@@ -79,7 +79,7 @@ pub fn run() {
             WindowEvent::DragDrop(drag_event) => match drag_event {
                 DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
                     let _ = window.emit(
-                        "vaultn://os-drag-state",
+                        "scription://os-drag-state",
                         OsDragStatePayload {
                             active: true,
                             x: position.x,
@@ -89,7 +89,7 @@ pub fn run() {
                 }
                 DragDropEvent::Leave => {
                     let _ = window.emit(
-                        "vaultn://os-drag-state",
+                        "scription://os-drag-state",
                         OsDragStatePayload {
                             active: false,
                             x: 0.0,
@@ -99,7 +99,7 @@ pub fn run() {
                 }
                 DragDropEvent::Drop { paths, position } => {
                     let _ = window.emit(
-                        "vaultn://os-drag-state",
+                        "scription://os-drag-state",
                         OsDragStatePayload {
                             active: false,
                             x: position.x,
@@ -110,7 +110,7 @@ pub fn run() {
                         let app_state = window.app_handle().state::<AppState>();
                         let drop_id = app_state.register_os_drop(paths.clone());
                         let _ = window.emit(
-                            "vaultn://os-file-drop",
+                            "scription://os-file-drop",
                             OsFileDropPayload {
                                 drop_id,
                                 x: position.x,

@@ -10,7 +10,7 @@ import {
 import type { BookmarkModalTarget } from "../components/BookmarkModal";
 import type { RevealTarget } from "../components/FileTree";
 import type { PermanentDeleteRequest } from "../components/PermanentDeleteModal";
-import { isVaultnTabDrag } from "../components/TabBar";
+import { isScriptionTabDrag } from "../components/TabBar";
 import type { TabContextMenuState } from "../components/TabContextMenu";
 import {
   DEFAULT_VAULT_SETTINGS,
@@ -338,7 +338,7 @@ export function useVaultLifecycle({
       event.preventDefault();
     };
     const onExternalDrag = (event: DragEvent) => {
-      if (!isVaultnTabDrag(event.dataTransfer)) {
+      if (!isScriptionTabDrag(event.dataTransfer)) {
         event.preventDefault();
       }
     };

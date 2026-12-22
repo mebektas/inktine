@@ -10,10 +10,10 @@ import {
 } from "../lib/windowControls";
 import type { VaultInfo } from "../types/vault";
 import {
+  ScriptionLogo,
   SearchIcon,
   SidebarLeftIcon,
   SidebarRightIcon,
-  VaultIcon,
   WindowCloseIcon,
   WindowMaximizeIcon,
   WindowMinimizeIcon,
@@ -57,7 +57,7 @@ export function TitleBar({
     ? baseNameFromRelativePath(activeFilePath)
     : vault
       ? vault.name
-      : "vaultn";
+      : "scription";
 
   const handleClose = () => {
     void closeWindow().catch(() => {});
@@ -75,11 +75,11 @@ export function TitleBar({
       <div className="titlebar-section titlebar-left" data-tauri-drag-region>
         <span
           className="titlebar-brand"
-          title="vaultn"
-          aria-label="vaultn"
+          title="scription"
+          aria-label="scription"
           data-tauri-drag-region
         >
-          <VaultIcon className="titlebar-brand-icon" />
+          <ScriptionLogo className="titlebar-brand-icon" />
         </span>
 
         <div className="titlebar-layout-controls" role="group" aria-label="Explorer controls">

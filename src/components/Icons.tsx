@@ -1,5 +1,19 @@
+import scriptionLogoUrl from "../assets/scription-logo.png";
+
 interface IconProps {
   className?: string;
+}
+
+export function ScriptionLogo({ className }: IconProps) {
+  return (
+    <img
+      src={scriptionLogoUrl}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className={className}
+    />
+  );
 }
 
 export function ChevronRightIcon({ className }: IconProps) {

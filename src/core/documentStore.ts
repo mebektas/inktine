@@ -1,7 +1,7 @@
 import { formatError } from "../lib/errors";
 import { isSameOrDescendantPath, remapRenamedPath } from "../lib/relativePath";
 import type { DocumentState } from "../types/vault";
-import type { VaultnEventBus } from "./eventBus";
+import type { ScriptionEventBus } from "./eventBus";
 import { Store } from "./store";
 import type { VaultService } from "./vaultService";
 
@@ -34,7 +34,7 @@ export class DocumentStore extends Store<ReadonlyMap<string, DocumentState>> {
 
   constructor(
     private readonly vaultService: VaultService,
-    private readonly eventBus: VaultnEventBus,
+    private readonly eventBus: ScriptionEventBus,
     private readonly autosaveDelayMs: number = DEFAULT_AUTOSAVE_DELAY_MS,
   ) {
     super(new Map());

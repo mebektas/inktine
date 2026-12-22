@@ -275,27 +275,27 @@ describe("Markdown editor formatting commands", () => {
   });
 
   it("finds in-note matches with case sensitivity, regex, and invalid-regex safety", () => {
-    const text = "Vaultn vaultn VAULTN 2026";
+    const text = "Scription scription SCRIPTION 2026";
     expect(
-      findSearchMatches(text, "vaultn", { caseSensitive: false, useRegex: false }),
+      findSearchMatches(text, "scription", { caseSensitive: false, useRegex: false }),
     ).toEqual({
       matches: [
-        { from: 0, to: 6 },
-        { from: 7, to: 13 },
-        { from: 14, to: 20 },
+        { from: 0, to: 9 },
+        { from: 10, to: 19 },
+        { from: 20, to: 29 },
       ],
       error: null,
     });
 
     expect(
-      findSearchMatches(text, "Vaultn", { caseSensitive: true, useRegex: false })
+      findSearchMatches(text, "Scription", { caseSensitive: true, useRegex: false })
         .matches,
-    ).toEqual([{ from: 0, to: 6 }]);
+    ).toEqual([{ from: 0, to: 9 }]);
 
     expect(
       findSearchMatches(text, "\\d+", { caseSensitive: false, useRegex: true })
         .matches,
-    ).toEqual([{ from: 21, to: 25 }]);
+    ).toEqual([{ from: 30, to: 34 }]);
 
     const bad = findSearchMatches(text, "[unclosed", {
       caseSensitive: false,

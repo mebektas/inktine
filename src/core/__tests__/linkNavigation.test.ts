@@ -21,7 +21,7 @@ describe("editor link navigation", () => {
     const doc = [
       'Check [Docs](https://example.com/guide "Guide") now.',
       "Plain [brackets] are not links.",
-      "Autolink <https://vaultn.dev> and bare https://example.org/a(b).",
+      "Autolink <https://scription.dev> and bare https://example.org/a(b).",
       "Inline code `https://ignored.dev` should not match.",
     ].join("\n");
     const state = makeMarkdownState(doc);
@@ -53,8 +53,8 @@ describe("editor link navigation", () => {
       extractLinkTargetAtPos(parenState, parenDoc.indexOf("wikipedia.org") + 3),
     ).toBe("https://en.wikipedia.org/wiki/Rust_(lang)");
     expect(extractLinkTargetAtPos(state, doc.indexOf("brackets") + 2)).toBeNull();
-    expect(extractLinkTargetAtPos(state, doc.indexOf("vaultn.dev") + 2)).toBe(
-      "https://vaultn.dev",
+    expect(extractLinkTargetAtPos(state, doc.indexOf("scription.dev") + 2)).toBe(
+      "https://scription.dev",
     );
     expect(extractLinkTargetAtPos(state, doc.indexOf("example.org") + 3)).toBe(
       "https://example.org/a(b)",
@@ -85,7 +85,7 @@ describe("editor link navigation", () => {
     );
     expect(resolveRelativeVaultLink("../root.md", "notes/a.md")).toBe("root.md");
     expect(resolveRelativeVaultLink("../../escape.md", "notes/a.md")).toBeNull();
-    expect(resolveRelativeVaultLink(".vaultn/settings.json", "a.md")).toBeNull();
+    expect(resolveRelativeVaultLink(".scription/settings.json", "a.md")).toBeNull();
     expect(classifyLinkTarget("other%20note.md", "docs/index.md")).toEqual({
       kind: "relative",
       relativePath: "docs/other note.md",

@@ -8,7 +8,7 @@ import {
   findLocalImagesInDoc,
   findLocalPdfsInDoc,
 } from "../../editor/imageWidget";
-import { EventBus, type VaultnEvents } from "../eventBus";
+import { EventBus, type ScriptionEvents } from "../eventBus";
 import {
   buildClipboardAttachmentName,
   computeRelativeAttachmentHref,
@@ -106,7 +106,7 @@ describe("VaultMediaCache", () => {
     let seq = 0;
     URL.createObjectURL = vi.fn(() => {
       seq += 1;
-      const url = `blob:vaultn-test-${seq}`;
+      const url = `blob:scription-test-${seq}`;
       createdUrls.push(url);
       return url;
     });
@@ -126,7 +126,7 @@ describe("VaultMediaCache", () => {
     });
 
     const cache = new VaultMediaCache({ readBinaryFile }, 4);
-    const bus = new EventBus<VaultnEvents>();
+    const bus = new EventBus<ScriptionEvents>();
     const disconnect = cache.connect(bus);
 
     // Concurrent calls for the same path share one IPC read

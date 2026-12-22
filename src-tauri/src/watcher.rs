@@ -22,7 +22,7 @@ pub const MAX_WATCHED_DIRS: usize = 4096;
 pub const VAULT_FS_CHANGED_EVENT: &str = "vault:fs-changed";
 const VAULT_BOOKMARKS_FILE: &str = "bookmarks.json";
 
-/// Thread-safe registry of recent atomic writes performed by `vaultn` itself.
+/// Thread-safe registry of recent atomic writes performed by `scription` itself.
 /// Used to suppress self-echo watcher events when on-disk content hash matches.
 #[derive(Default)]
 pub struct SelfWriteRegistry {
@@ -112,7 +112,7 @@ pub enum VaultEventTarget {
 }
 
 pub fn is_temp_file_name(name: &str) -> bool {
-    name.starts_with(".vaultn-tmp-")
+    name.starts_with(".scription-tmp-")
         || name.starts_with(".#")
         || name.ends_with(".tmp")
         || name.ends_with(".swp")
@@ -135,7 +135,7 @@ pub fn is_excluded_folder_segment(
 }
 
 /// Filter and classify an OS watcher path before it ever crosses IPC.
-/// Rejects paths outside `vault_root`, `.git/`, temp files, internal `.vaultn/` metadata
+/// Rejects paths outside `vault_root`, `.git/`, temp files, internal `.scription/` metadata
 /// (except `bookmarks.json` and `snippets/`), and `excluded_folders`.
 pub fn classify_vault_event_path(
     vault_root: &Path,
@@ -223,7 +223,7 @@ fn watch_vault_directories(
 ) {
     watch_dir_bounded(watcher, vault_root, watched_count);
 
-    // Watch `.vaultn` (non-recursive, for bookmarks.json) and `.vaultn/snippets` if present.
+    // Watch `.scription` (non-recursive, for bookmarks.json) and `.scription/snippets` if present.
     let meta_dir = vault_root.join(VAULT_META_DIR);
     if let Ok(meta) = fs::symlink_metadata(&meta_dir)
         && !meta.file_type().is_symlink()
@@ -375,7 +375,7 @@ fn process_notify_event(
     );
 
     for raw_path in event.paths {
-        // Also watch `.vaultn` or `.vaultn/snippets` if they were just created.
+        // Also watch `.scription` or `.scription/snippets` if they were just created.
         let meta_dir = vault_root.join(VAULT_META_DIR);
         let snippets_dir = meta_dir.join(VAULT_SNIPPETS_DIR);
         if raw_path == meta_dir || raw_path == snippets_dir {
@@ -657,21 +657,21 @@ mod tests {
 
         // Bookmarks and snippets pass through as typed internal targets
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".vaultn/bookmarks.json"), &excluded),
+            classify_vault_event_path(&root, &root.join(".scription/bookmarks.json"), &excluded),
             VaultEventTarget::Bookmarks
         );
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".vaultn/snippets/custom.css"), &excluded),
+            classify_vault_event_path(&root, &root.join(".scription/snippets/custom.css"), &excluded),
             VaultEventTarget::Snippets
         );
 
-        // Other `.vaultn/` metadata is ignored
+        // Other `.scription/` metadata is ignored
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".vaultn/layout.json"), &excluded),
+            classify_vault_event_path(&root, &root.join(".scription/layout.json"), &excluded),
             VaultEventTarget::Ignored
         );
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".vaultn/settings.json"), &excluded),
+            classify_vault_event_path(&root, &root.join(".scription/settings.json"), &excluded),
             VaultEventTarget::Ignored
         );
 
@@ -681,7 +681,7 @@ mod tests {
             VaultEventTarget::Ignored
         );
         assert_eq!(
-            classify_vault_event_path(&root, &root.join("notes/.vaultn-tmp-123"), &excluded),
+            classify_vault_event_path(&root, &root.join("notes/.scription-tmp-123"), &excluded),
             VaultEventTarget::Ignored
         );
         assert_eq!(

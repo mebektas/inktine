@@ -1,16 +1,16 @@
-# vaultn
+# scription
 
 A lightweight, local-first, privacy-focused Markdown note-taking desktop application built with **Tauri v2**, **Rust**, **React**, **TypeScript**, and **CodeMirror 6**.
 
-> **Status:** Active development (`v0.4` complete). Built for **Linux, Windows, and macOS**.
+> **Status:** Active development (`v0.4.1`). Built for **Linux, Windows, and macOS**.
 
-![vaultn desktop workspace](docs/screenshots/preview.png)
+![scription desktop workspace](docs/screenshots/preview.png)
 
-## Why vaultn?
+## Why scription?
 
 - **Local-first and private by default:** Your notes live as plain Markdown files on your disk. Zero telemetry, zero external network requests, and a strict Content Security Policy (CSP).
 - **Native desktop footprint:** Powered by Tauri v2 (system WebView + native Rust backend) instead of bundling an embedded Chromium runtime.
-- **Modular core without arbitrary JS plugins:** Extensibility is built on typed internal registries (`EventBus`, `CommandRegistry`, `ViewRegistry`, `SidebarRegistry`) and user-managed, opt-in CSS snippets (`.vaultn/snippets/*.css`).
+- **Modular core without arbitrary JS plugins:** Extensibility is built on typed internal registries (`EventBus`, `CommandRegistry`, `ViewRegistry`, `SidebarRegistry`) and user-managed, opt-in CSS snippets (`.scription/snippets/*.css`).
 
 ## Implemented Features (`v0.4`)
 
@@ -38,7 +38,7 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 - **Sandboxed Rust filesystem boundary:** All vault reads, writes, moves, and deletes run through custom Rust commands with path canonicalization, symlink rejection, bounded read limits, and atomic temp-file writes. Broad Tauri FS/shell plugins are never exposed to the frontend.
 - **Zero `unsafe` Rust and strict frontend hygiene:** No `unsafe` blocks in `src-tauri/src/`, no `innerHTML` / `dangerouslySetInnerHTML` / `eval`, zero TypeScript `any`, and strict CSP (`script-src 'self'; object-src 'none'; frame-src 'none'`).
 - **OS-verified media ingestion:** Drag-and-drop and clipboard file imports are validated directly inside Rust against extension allowlists and size caps (25 MB) without accepting arbitrary disk paths from the frontend.
-- **Separated configuration:** Global preferences live in `app_config_dir/settings.json` (never leaking absolute vault paths across IPC), while per-vault metadata stays isolated in `<vault>/.vaultn/`.
+- **Separated configuration:** Global preferences live in `app_config_dir/settings.json` (never leaking absolute vault paths across IPC), while per-vault metadata stays isolated in `<vault>/.scription/`.
 
 ## Tech Stack
 

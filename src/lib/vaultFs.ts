@@ -303,7 +303,7 @@ export const vaultFs = {
       return () => {};
     }
     try {
-      return await listen<OsDragStatePayload>("vaultn://os-drag-state", (event) => {
+      return await listen<OsDragStatePayload>("scription://os-drag-state", (event) => {
         onDragState(event.payload);
       });
     } catch {
@@ -318,7 +318,7 @@ export const vaultFs = {
       return () => {};
     }
     try {
-      return await listen<OsFileDropPayload>("vaultn://os-file-drop", (event) => {
+      return await listen<OsFileDropPayload>("scription://os-file-drop", (event) => {
         onDrop(event.payload);
       });
     } catch {

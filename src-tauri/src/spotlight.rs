@@ -388,7 +388,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("vaultn-spotlight-test-{label}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("scription-spotlight-test-{label}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(dir).unwrap()
     }
@@ -448,8 +448,8 @@ Final body tag: #done
         let root = make_temp_dir("scan");
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join(".git/HEAD"), "#git-ignored").unwrap();
-        fs::create_dir_all(root.join(".vaultn")).unwrap();
-        fs::write(root.join(".vaultn/settings.json"), "{}").unwrap();
+        fs::create_dir_all(root.join(".scription")).unwrap();
+        fs::write(root.join(".scription/settings.json"), "{}").unwrap();
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         fs::write(root.join("node_modules/pkg/readme.md"), "#excluded").unwrap();
         fs::create_dir_all(root.join("notes/sub")).unwrap();

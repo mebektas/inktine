@@ -16,7 +16,7 @@ import {
   TabBar,
   clearActiveDraggedTab,
   getActiveDraggedTab,
-  isVaultnTabDrag,
+  isScriptionTabDrag,
   type TabDisplayMeta,
 } from "./TabBar";
 
@@ -75,7 +75,7 @@ export function PaneView({
       : "";
 
   const handleBodyDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!isVaultnTabDrag(event.dataTransfer)) {
+    if (!isScriptionTabDrag(event.dataTransfer)) {
       return;
     }
     const dragged = getActiveDraggedTab();

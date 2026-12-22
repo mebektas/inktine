@@ -253,9 +253,12 @@
   justify-content: center;
 }
 
-.welcome-emblem svg {
-  width: 38px;
-  height: 38px;
+.welcome-emblem svg,
+.welcome-emblem-img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  display: block;
 }
 
 .welcome-title {
