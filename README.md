@@ -2,7 +2,7 @@
 
 A lightweight, local-first, privacy-focused Markdown note-taking desktop application built with **Tauri v2**, **Rust**, **React**, **TypeScript**, and **CodeMirror 6**.
 
-> **Status:** Active development (`v0.4.1`). Built for **Linux, Windows, and macOS**.
+> **Status:** Active development (`v0.4.2`). Built for **Linux, Windows, and macOS**.
 
 ![scription desktop workspace](docs/screenshots/preview.png)
 
@@ -12,16 +12,16 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 - **Native desktop footprint:** Powered by Tauri v2 (system WebView + native Rust backend) instead of bundling an embedded Chromium runtime.
 - **Modular core without arbitrary JS plugins:** Extensibility is built on typed internal registries (`EventBus`, `CommandRegistry`, `ViewRegistry`, `SidebarRegistry`) and user-managed, opt-in CSS snippets (`.scription/snippets/*.css`).
 
-## Implemented Features (`v0.4`)
+## Implemented Features (`v0.4.2`)
 
 - **CodeMirror 6 Markdown Editor:**
   - Live Preview, Source, and Reading modes with per-note mode persistence.
   - GFM tables, syntax-highlighted fenced code blocks, callouts (`> [!NOTE]`, `> [!WARNING]`, etc.), clickable links, clickable inline `#tag` pills, and superscript footnotes.
   - `[[wikilinks]]`, `[[Note#Heading]]`, and `[[Note|Alias]]` with live autocomplete, click-to-open/create, and atomic rename/move link refactoring integrated with Unified Undo.
-  - Inline editable note title, nested right-click formatting & insert menus, typing helpers (auto-pair brackets, selection wrapping), and native in-note Find & Replace (`Ctrl+F` / `Ctrl+H` with case-sensitivity and regex).
+  - Inline editable scrollable note title, nested right-click formatting & insert menus, typing helpers (auto-pair brackets, selection wrapping), and native in-note Find & Replace (`Ctrl+F` / `Ctrl+H` with case-sensitivity and regex).
 - **Workspace, Indexing & Knowledge Graph:**
-  - Custom frameless window, N-ary split panes, tab drag-and-drop, tab pinning, and per-pane back/forward history.
-  - Explorer with Pointer Events drag-and-drop, smart `YYYY-MM-DD` note creation, Bookmarks tree, and swappable left/right sidebar docks.
+  - Custom frameless tonal-depth window, N-ary split panes, scrollbar-free connected browser tabs with drag-and-drop & pinning, and per-pane back/forward history.
+  - Iconless Explorer tree with vertical indent guides, Pointer Events drag-and-drop, smart `YYYY-MM-DD` note creation, Create New Vault workflow, Bookmarks tree, and swappable left/right sidebar docks.
   - **Vaultbar (`Alt+Enter` / `Ctrl+Shift+F`):** Single-box palette backed by an incremental Rust vault index supporting fuzzy file/folder search (`Tab` scoping), `?` full-text content search (case-sensitivity, bounded regex, `path:` / `tag:` operators with jump-to-line), `>` commands, `,` settings jump, and `/` tag filtering.
   - **Active Inspector Panel:** Collapsible heading Outline (click-to-jump), YAML Frontmatter Properties editor with click-to-expand in-editor summary bar, live Word/Character/Line/Read-Time stats, plus on-demand Backlinks, Outgoing Links, and Tags dropdowns.
   - **Local & Global Graph View (`Ctrl+Shift+G`):** Dependency-free HTML5 `<canvas>` force-directed graph with zoom, pan, node dragging, neighbor highlighting, `#tag`/name filters, orphan toggle, and Local Graph depth (`1-3`).
@@ -31,7 +31,7 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 - **Reliability & Personalization:**
   - `350ms` silent autosave with external file-watcher (`notify`) conflict detection (`mtime` + SHA-256 compare-and-swap).
   - Unified chronological Undo/Redo (`Mod+Z` / `Mod+Shift+Z`) spanning editor history, file operations, bookmarks, and settings.
-  - RGB Theme Engine with dark surface tones (`Classic`, `Midnight`, `Slate`), system font picker, customizable Hotkeys, and opt-in CSS snippets with emergency disable (`Mod+Shift+Alt+C`).
+  - Floating Settings modal, RGB Theme Engine with tonal presets (`Classic`, `Midnight OLED`, `Slate`, `Paper Light`), cross-platform system font picker, customizable Hotkeys, and opt-in CSS snippets with emergency disable (`Mod+Shift+Alt+C`).
 
 ## Security & Architecture Guarantees
 
@@ -77,8 +77,8 @@ npm run tauri build
 
 ## Roadmap
 
-- **Pre-release Security & Sync:** Client-side Zero-Knowledge Encrypted Git Sync (keys stored in OS Keyring) and automated cross-platform GitHub Actions CI & release pipeline with SHA-256 checksums and build provenance.
-- **`v0.5` - `v0.7`:** Diagram Studio (Excalidraw canvas + offline Mermaid), local Calendar/Agenda with standalone background notifier, and strictly folder-scoped opt-in AI assistant.
+- **`v0.5` (Next - First Public Binary Release):** Automated 3-platform GitHub Actions CI & release pipeline (`.AppImage`, `.deb`, `.exe`, `.dmg` + `SHA256SUMS.txt`) and Client-side Zero-Knowledge Encrypted Git Sync (`XChaCha20-Poly1305` + `Argon2id` + OS Keyring).
+- **`v0.6` - `v0.8`:** Diagram Studio (Excalidraw canvas + offline Mermaid), local Calendar/Agenda with standalone background notifier, and strictly folder-scoped opt-in AI assistant.
 
 ## License
 

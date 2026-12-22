@@ -304,6 +304,18 @@ pub fn resolve_vault_meta_file(vault_root: &Path, filename: &str) -> Result<Path
     Ok(target)
 }
 
+/// Remove Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`)
+/// from canonicalized paths when presenting paths to the user or external OS tools.
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(unc_rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc_rest}");
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return rest.to_owned();
+    }
+    raw.to_owned()
+}
+
 pub fn metadata_modified_ms(meta: &fs::Metadata) -> Option<u64> {
     meta.modified()
         .ok()
@@ -728,6 +740,22 @@ mod tests {
         assert_eq!(
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_normalizes_drive_and_unc_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\vault\note.md"),
+            r"C:\vault\note.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\vault\note.md"),
+            r"\\server\share\vault\note.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/vault/note.md"),
+            "/vault/note.md"
         );
     }
 }

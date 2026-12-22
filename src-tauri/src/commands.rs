@@ -12,8 +12,8 @@ use tauri_plugin_dialog::DialogExt;
 use crate::security::{
     atomic_write_file, file_modified_ms, metadata_modified_ms, parse_safe_relative_components,
     read_bounded_bytes, read_bounded_utf8, read_vault_css_snippets, resolve_existing_path,
-    resolve_new_path, sha256_hex, ATTACHMENTS_DIR, MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES,
-    MAX_TREE_DEPTH, VAULT_META_DIR,
+    resolve_new_path, sha256_hex, strip_windows_verbatim_prefix, ATTACHMENTS_DIR,
+    MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
 };
 use crate::settings::{
     load_app_settings, load_vault_bookmarks, load_vault_layout, load_vault_settings,
@@ -747,12 +747,59 @@ fn parse_font_family_lines(raw: &str) -> Vec<String> {
     fonts
 }
 
+#[cfg(target_os = "windows")]
+fn configure_hidden_windows_command(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
 fn discover_system_fonts() -> Vec<String> {
-    let output = Command::new("fc-list").args([":", "family"]).output();
-    if let Ok(out) = output
-        && out.status.success()
-        && let Ok(text) = String::from_utf8(out.stdout)
-    {
+    let raw_output: Option<String> = {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            Command::new("fc-list")
+                .args([":", "family"])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("osascript")
+                .args([
+                    "-l",
+                    "JavaScript",
+                    "-e",
+                    r#"ObjC.import("AppKit"); $.NSFontManager.sharedFontManager.availableFontFamilies.js.map(function(f){return ObjC.unwrap(f);}).join("\n");"#,
+                ])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }",
+            ])
+            .stdin(Stdio::null());
+            configure_hidden_windows_command(&mut cmd);
+            cmd.output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+        }
+    };
+
+    if let Some(text) = raw_output {
         let parsed = parse_font_family_lines(&text);
         if !parsed.is_empty() {
             return parsed;
@@ -1147,6 +1194,7 @@ fn import_dropped_attachments_in_vault(
     result
 }
 
+#[cfg(target_os = "linux")]
 fn parse_file_uris_to_paths(raw_lines: &[String]) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for line in raw_lines {
@@ -1208,7 +1256,64 @@ fn read_os_clipboard_file_paths(app: &AppHandle) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+fn parse_clipboard_plain_paths(raw: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let candidate = PathBuf::from(trimmed);
+        if candidate.is_absolute() {
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
+#[cfg(target_os = "macos")]
+fn read_os_clipboard_file_paths(_app: &AppHandle) -> Vec<PathBuf> {
+    let script = r#"ObjC.import("AppKit"); const pb = $.NSPasteboard.generalPasteboard; const classes = $.NSArray.arrayWithObject($.NSURL); const urls = pb.readObjectsForClassesOptions(classes, $()); const out = []; if (urls) { for (let i = 0; i < urls.count; i++) { const u = urls.objectAtIndex(i); if (u.isFileURL && u.path) out.push(ObjC.unwrap(u.path)); } } out.join("\n");"#;
+    let Ok(out) = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8(out.stdout)
+        .map(|text| parse_clipboard_plain_paths(&text))
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+fn read_os_clipboard_file_paths(_app: &AppHandle) -> Vec<PathBuf> {
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        "Add-Type -AssemblyName System.Windows.Forms; if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) { [System.Windows.Forms.Clipboard]::GetFileDropList() }",
+    ])
+    .stdin(Stdio::null());
+    configure_hidden_windows_command(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8(out.stdout)
+        .map(|text| parse_clipboard_plain_paths(&text))
+        .unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn read_os_clipboard_file_paths(_app: &AppHandle) -> Vec<PathBuf> {
     Vec::new()
 }
@@ -1219,12 +1324,12 @@ pub async fn import_clipboard_files(
     state: State<'_, AppState>,
 ) -> Result<ConsumeDroppedAttachmentsResult, String> {
     let vault_root = require_vault_root(&state)?;
-    let paths = read_os_clipboard_file_paths(&app);
-    if paths.is_empty() {
-        return Ok(ConsumeDroppedAttachmentsResult::default());
-    }
     let self_writes = Arc::clone(&state.self_writes);
     tauri::async_runtime::spawn_blocking(move || {
+        let paths = read_os_clipboard_file_paths(&app);
+        if paths.is_empty() {
+            return ConsumeDroppedAttachmentsResult::default();
+        }
         import_dropped_attachments_in_vault(&vault_root, &paths, Some(self_writes.as_ref()))
     })
     .await
@@ -2351,11 +2456,13 @@ fn open_path_in_file_manager(target: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        let display_target =
+            PathBuf::from(strip_windows_verbatim_prefix(&target.to_string_lossy()));
         let mut cmd = Command::new("explorer");
         if meta.is_file() {
-            cmd.arg("/select,").arg(target);
+            cmd.arg("/select,").arg(&display_target);
         } else {
-            cmd.arg(target);
+            cmd.arg(&display_target);
         }
         spawn_detached(&mut cmd, "File Explorer")?;
     }
@@ -2463,7 +2570,7 @@ pub async fn reveal_in_file_manager(
 
 fn get_entry_absolute_path_in_vault(vault_root: &Path, rel_path: &str) -> Result<String, String> {
     let target = resolve_existing_path(vault_root, rel_path)?;
-    Ok(target.to_string_lossy().into_owned())
+    Ok(strip_windows_verbatim_prefix(&target.to_string_lossy()))
 }
 
 #[tauri::command]
@@ -3469,6 +3576,7 @@ mod tests {
         let _ = fs::remove_dir_all(&external);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn parse_file_uris_handles_gnome_copied_files_and_percent_encoding() {
         let lines = vec![
@@ -3504,6 +3612,19 @@ mod tests {
     }
 
     #[test]
+    fn parse_clipboard_plain_paths_keeps_only_absolute_non_empty_lines() {
+        let abs_one = std::env::temp_dir().join("scription-clip-a.png");
+        let abs_two = std::env::temp_dir().join("scription-clip-b.pdf");
+        let raw = format!(
+            "\n  {}  \nrelative/ignored.png\n{}\n   \n",
+            abs_one.display(),
+            abs_two.display()
+        );
+        let parsed = parse_clipboard_plain_paths(&raw);
+        assert_eq!(parsed, vec![abs_one, abs_two]);
+    }
+
+    #[test]
     fn get_entry_absolute_path_enforces_vault_boundary_and_rejects_meta() {
         let root = make_temp_dir("abs-path");
         fs::create_dir_all(root.join("notes")).unwrap();
@@ -3512,7 +3633,10 @@ mod tests {
         fs::write(root.join(".scription/settings.json"), "{}").unwrap();
 
         let ok = get_entry_absolute_path_in_vault(&root, "notes/hello.md").unwrap();
-        assert_eq!(PathBuf::from(&ok), root.join("notes/hello.md"));
+        assert_eq!(
+            ok,
+            strip_windows_verbatim_prefix(&root.join("notes/hello.md").to_string_lossy())
+        );
 
         assert!(get_entry_absolute_path_in_vault(&root, "../outside.md").is_err());
         assert!(get_entry_absolute_path_in_vault(&root, ".scription/settings.json").is_err());

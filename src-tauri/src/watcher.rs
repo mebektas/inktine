@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use crate::security::{
-    read_bounded_bytes, sha256_hex, MAX_NOTE_BYTES, MAX_TREE_DEPTH, VAULT_META_DIR,
-    VAULT_SNIPPETS_DIR,
+    read_bounded_bytes, sha256_hex, strip_windows_verbatim_prefix, MAX_NOTE_BYTES, MAX_TREE_DEPTH,
+    VAULT_META_DIR, VAULT_SNIPPETS_DIR,
 };
 use crate::state::VaultSettings;
 use crate::vault_index::VaultIndex;
@@ -134,6 +134,39 @@ pub fn is_excluded_folder_segment(
     })
 }
 
+fn strip_vault_prefix(vault_root: &Path, event_path: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = event_path.strip_prefix(vault_root) {
+        return Some(rel.to_path_buf());
+    }
+
+    // On Windows, `vault_root` comes from `fs::canonicalize` (`\\?\C:\...`)
+    // while OS watcher events may omit the verbatim prefix (`C:\...`) or vary
+    // in drive-letter/path casing.
+    let root_clean = strip_windows_verbatim_prefix(&vault_root.to_string_lossy());
+    let event_clean = strip_windows_verbatim_prefix(&event_path.to_string_lossy());
+    if let Ok(rel) = Path::new(&event_clean).strip_prefix(Path::new(&root_clean)) {
+        return Some(rel.to_path_buf());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let root_norm = root_clean.replace('/', "\\");
+        let event_norm = event_clean.replace('/', "\\");
+        let root_trimmed = root_norm.trim_end_matches('\\');
+        if event_norm.len() > root_trimmed.len()
+            && event_norm
+                .as_bytes()
+                .get(..root_trimmed.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(root_trimmed.as_bytes()))
+            && event_norm.as_bytes().get(root_trimmed.len()) == Some(&b'\\')
+        {
+            return Some(PathBuf::from(&event_norm[root_trimmed.len() + 1..]));
+        }
+    }
+
+    None
+}
+
 /// Filter and classify an OS watcher path before it ever crosses IPC.
 /// Rejects paths outside `vault_root`, `.git/`, temp files, internal `.scription/` metadata
 /// (except `bookmarks.json` and `snippets/`), and `excluded_folders`.
@@ -142,7 +175,7 @@ pub fn classify_vault_event_path(
     event_path: &Path,
     excluded_folders: &[String],
 ) -> VaultEventTarget {
-    let Ok(rel) = event_path.strip_prefix(vault_root) else {
+    let Some(rel) = strip_vault_prefix(vault_root, event_path) else {
         return VaultEventTarget::Ignored;
     };
 
@@ -711,6 +744,16 @@ mod tests {
         assert_eq!(
             classify_vault_event_path(&root, Path::new("/outside/secret.md"), &excluded),
             VaultEventTarget::Ignored
+        );
+    }
+
+    #[test]
+    fn strip_vault_prefix_handles_windows_verbatim_prefix_mismatch() {
+        let verbatim_root = Path::new(r"\\?\vault-root");
+        let plain_event = Path::new("vault-root/notes/daily.md");
+        assert_eq!(
+            classify_vault_event_path(verbatim_root, plain_event, &[]),
+            VaultEventTarget::VaultEntry(String::from("notes/daily.md"))
         );
     }
 }
