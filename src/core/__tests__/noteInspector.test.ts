@@ -44,7 +44,7 @@ describe("noteInspector frontmatter parsing and mutations", () => {
   it("parses text, number, boolean, inline list, and block list properties", () => {
     const content = [
       "---",
-      'title: "Project: Scription"',
+      'title: "Project: Inktine"',
       "draft: true",
       "priority: 3",
       "tags: [rust, notes, 'my tag']",
@@ -58,7 +58,7 @@ describe("noteInspector frontmatter parsing and mutations", () => {
     const parsed = parseFrontmatter(content);
     expect(parsed.hasFrontmatter).toBe(true);
     expect(parsed.properties.map((p) => [p.key, p.kind, p.value])).toEqual([
-      ["title", "text", "Project: Scription"],
+      ["title", "text", "Project: Inktine"],
       ["draft", "boolean", true],
       ["priority", "number", 3],
       ["tags", "list", ["rust", "notes", "my tag"]],

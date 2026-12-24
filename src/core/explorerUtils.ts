@@ -185,8 +185,8 @@ export function validateExcludedFolderInput(raw: string): {
   if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) {
     return { value: null, error: "Path cannot contain empty, '.' or '..' segments." };
   }
-  if (segments[0].toLowerCase() === ".scription") {
-    return { value: null, error: ".scription is always hidden automatically." };
+  if (segments[0].toLowerCase() === ".inktine") {
+    return { value: null, error: ".inktine is always hidden automatically." };
   }
   return { value: segments.join("/"), error: null };
 }

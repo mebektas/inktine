@@ -13,7 +13,7 @@ import type {
   VaultTheme,
   WriteNoteResult,
 } from "../types/vault";
-import type { ScriptionEventBus } from "./eventBus";
+import type { InktineEventBus } from "./eventBus";
 
 /**
  * Single mutation gateway for vault operations.
@@ -22,7 +22,7 @@ import type { ScriptionEventBus } from "./eventBus";
 export class VaultService {
   constructor(
     private readonly fs: VaultFsApi,
-    private readonly eventBus: ScriptionEventBus,
+    private readonly eventBus: InktineEventBus,
   ) {}
 
   async openVault(): Promise<VaultInfo | null> {

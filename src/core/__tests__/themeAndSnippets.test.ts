@@ -5,7 +5,7 @@ import {
   areVaultThemesEqual,
 } from "../appRuntime";
 import { DEFAULT_EDITOR_SETTINGS } from "../editorSettings";
-import { EventBus, type ScriptionEvents } from "../eventBus";
+import { EventBus, type InktineEvents } from "../eventBus";
 import { SnippetManager, selectActiveSnippets } from "../snippetManager";
 import {
   DEFAULT_ACCENT_COLOR,
@@ -195,7 +195,7 @@ describe("SnippetManager & active snippet selection", () => {
   });
 
   it("emits snippets:emergency-disabled and supports re-enabling and clearing", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const onEmergency = vi.fn();
     bus.on("snippets:emergency-disabled", onEmergency);
 
@@ -258,14 +258,14 @@ describe("SnippetManager & active snippet selection", () => {
 
     vi.stubGlobal("document", fakeDocument);
     try {
-      const bus = new EventBus<ScriptionEvents>();
+      const bus = new EventBus<InktineEvents>();
       const manager = new SnippetManager(bus);
 
       manager.apply(sampleSnippets, []);
       expect(headNodes).toHaveLength(0);
 
       manager.apply(sampleSnippets, ["a.css", "b.css"]);
-      expect(headNodes.map((n) => n.attrs["data-scription-snippet"])).toEqual([
+      expect(headNodes.map((n) => n.attrs["data-inktine-snippet"])).toEqual([
         "a.css",
         "b.css",
       ]);
@@ -274,7 +274,7 @@ describe("SnippetManager & active snippet selection", () => {
       expect(headNodes).toHaveLength(0);
 
       manager.apply(sampleSnippets, ["a.css"]);
-      expect(headNodes.map((n) => n.attrs["data-scription-snippet"])).toEqual([
+      expect(headNodes.map((n) => n.attrs["data-inktine-snippet"])).toEqual([
         "a.css",
       ]);
 

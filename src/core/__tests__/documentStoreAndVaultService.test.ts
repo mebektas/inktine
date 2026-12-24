@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VaultFsApi } from "../../lib/vaultFs";
 import { DocumentStore } from "../documentStore";
-import { EventBus, type ScriptionEvents } from "../eventBus";
+import { EventBus, type InktineEvents } from "../eventBus";
 import { VaultService } from "../vaultService";
 
 function makeNoteFile(content: string, hash = `hash:${content}`, modifiedMs = 1000) {
@@ -178,7 +178,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
 describe("DocumentStore & VaultService", () => {
   it("opens, edits, autosaves, and emits file:saved through VaultService", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 100);
@@ -209,7 +209,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("remaps open document paths and pending saves on file:moved (file and folder)", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 200);
@@ -236,7 +236,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("removes documents and cancels pending autosave on file:deleted (no zombie writes)", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 200);
@@ -258,7 +258,7 @@ describe("DocumentStore & VaultService", () => {
   });
 
   it("never overwrites a file whose initial read failed", async () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({
       readNote: vi.fn().mockRejectedValue("File exceeds maximum allowed size"),
     });
@@ -278,7 +278,7 @@ describe("DocumentStore & VaultService", () => {
   });
 
   it("survives React StrictMode disconnect/connect cycles without losing EventBus subscriptions", async () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 100);
@@ -306,7 +306,7 @@ describe("DocumentStore & VaultService", () => {
       resolveRead = resolve;
     });
 
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({
       readNote: vi.fn().mockReturnValue(readPromise),
     });
@@ -338,7 +338,7 @@ describe("DocumentStore & VaultService", () => {
       resolveWrite = resolve;
     });
 
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({
       writeNote: vi.fn().mockReturnValue(writePromise),
     });
@@ -367,7 +367,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("flushes dirty changes immediately on flushAndClose without waiting for autosave", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 800);
@@ -394,7 +394,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("flushes all dirty documents immediately on flushAll before vault switch", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 800);
@@ -431,7 +431,7 @@ describe("DocumentStore & VaultService", () => {
       return Promise.resolve({ hash: `hash:${content}`, modifiedMs: 2500, conflict: false });
     });
 
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({ writeNote });
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 200);
@@ -459,7 +459,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("defaults to 350ms silent autosave and flushes immediately on tab switch via flush()", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus);
@@ -494,7 +494,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("emits file:moved on moveEntry, file:deleted on trash/merge, and reloads merged target", async () => {
     let targetDiskContent = "target before merge";
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({
       readNote: vi.fn().mockImplementation((path: string) =>
         Promise.resolve(
@@ -538,7 +538,7 @@ describe("DocumentStore & VaultService", () => {
   it("reloads clean buffers silently and pauses 350ms autosave on dirty external conflict", async () => {
     vi.useFakeTimers();
     let diskContent = "v1";
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({
       readNote: vi.fn().mockImplementation(() => Promise.resolve(makeNoteFile(diskContent))),
     });
@@ -586,7 +586,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("handles external deletion without crashing or recreating via autosave", async () => {
     vi.useFakeTimers();
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs();
     const service = new VaultService(fs, bus);
     const store = new DocumentStore(service, bus, 350);
@@ -612,7 +612,7 @@ describe("DocumentStore & VaultService", () => {
 
   it("keeps getErrorPaths snapshot referentially stable across normal edits", async () => {
     let failNextSave = false;
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fs = createMockFs({
       writeNote: vi.fn().mockImplementation((_p: string, content: string) => {
         if (failNextSave) {

@@ -3,7 +3,7 @@ import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 
-export const scriptionEditorTheme: Extension = EditorView.theme({
+export const inktineEditorTheme: Extension = EditorView.theme({
   "&": {
     height: "auto",
     minHeight: "100%",
@@ -483,7 +483,7 @@ export const scriptionEditorTheme: Extension = EditorView.theme({
   },
 });
 
-const scriptionHighlightStyle = HighlightStyle.define([
+const inktineHighlightStyle = HighlightStyle.define([
   {
     tag: tags.heading1,
     color: "var(--text-bright)",
@@ -595,5 +595,5 @@ const scriptionHighlightStyle = HighlightStyle.define([
   },
 ]);
 
-export const scriptionSyntaxHighlighting: Extension =
-  syntaxHighlighting(scriptionHighlightStyle);
+export const inktineSyntaxHighlighting: Extension =
+  syntaxHighlighting(inktineHighlightStyle);

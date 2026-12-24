@@ -204,7 +204,7 @@ jobs:
         run: |
           set -euo pipefail
           NOTES=$(cat <<EOF
-          ## scription v${VERSION}
+          ## inktine v${VERSION}
 
           Desktop builds for Linux (\`.AppImage\`, \`.deb\`), Windows (\`.exe\`), and macOS Apple Silicon (\`.dmg\`).
 
@@ -223,7 +223,7 @@ jobs:
           else
             gh release create "${TAG}" dist-release/* \
               --draft \
-              --title "scription v${VERSION}" \
+              --title "inktine v${VERSION}" \
               --notes "${NOTES}" \
               --generate-notes
           fi

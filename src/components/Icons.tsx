@@ -1,13 +1,13 @@
-import scriptionLogoUrl from "../assets/scription-logo.png";
+import inktineLogoUrl from "../assets/inktine-logo.png";
 
 interface IconProps {
   className?: string;
 }
 
-export function ScriptionLogo({ className }: IconProps) {
+export function InktineLogo({ className }: IconProps) {
   return (
     <img
-      src={scriptionLogoUrl}
+      src={inktineLogoUrl}
       alt=""
       aria-hidden="true"
       draggable={false}

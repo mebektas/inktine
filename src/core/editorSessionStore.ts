@@ -10,7 +10,7 @@ import { EditorView } from "@codemirror/view";
 import type { EditorMode } from "../editor/livePreview";
 import { externalSyncAnnotation } from "../editor/markdownExtensions";
 import { isSameOrDescendantPath, remapRenamedPath } from "../lib/relativePath";
-import type { ScriptionEventBus } from "./eventBus";
+import type { InktineEventBus } from "./eventBus";
 
 function remapPathMap<T>(map: Map<string, T>, fromPath: string, toPath: string): void {
   const moved: [string, T][] = [];
@@ -67,7 +67,7 @@ export class EditorSessionStore {
   private readonly maxClosedStates: number;
 
   constructor(
-    private readonly eventBus: ScriptionEventBus,
+    private readonly eventBus: InktineEventBus,
     options: EditorSessionStoreOptions = {},
   ) {
     this.maxClosedStates = Math.max(

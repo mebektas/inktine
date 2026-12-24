@@ -55,7 +55,7 @@ fn write_config_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
     atomic_write_file(path, &json)
 }
 
-/// Read `.scription/<file>` as untrusted data. Missing files yield defaults; malformed JSON
+/// Read `.inktine/<file>` as untrusted data. Missing files yield defaults; malformed JSON
 /// either falls back to defaults or returns an error depending on `fallback_on_malformed`.
 fn read_vault_json<T: DeserializeOwned + Default>(
     vault_root: &Path,
@@ -88,11 +88,11 @@ fn write_vault_json<T: Serialize>(
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(&meta_dir)
-                .map_err(|e| format!("Failed to create .scription directory: {e}"))?;
+                .map_err(|e| format!("Failed to create .inktine directory: {e}"))?;
         }
-        Err(err) => return Err(format!("Failed to inspect .scription directory: {err}")),
+        Err(err) => return Err(format!("Failed to inspect .inktine directory: {err}")),
     }
-    // Re-validates `.scription` (no symlink, inside vault) before writing.
+    // Re-validates `.inktine` (no symlink, inside vault) before writing.
     let path = resolve_vault_meta_file(vault_root, file_name)?;
     let json = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("Failed to serialize {file_name}: {e}"))?;
@@ -164,8 +164,8 @@ pub fn save_vault_theme(vault_root: &Path, theme: &VaultTheme) -> Result<VaultTh
     Ok(sanitized)
 }
 
-/// Load `.scription/layout.json`. Missing or malformed JSON safely falls back to the default layout,
-/// while symlinked `.scription` or `layout.json` entries are still rejected.
+/// Load `.inktine/layout.json`. Missing or malformed JSON safely falls back to the default layout,
+/// while symlinked `.inktine` or `layout.json` entries are still rejected.
 pub fn load_vault_layout(vault_root: &Path) -> Result<VaultLayout, String> {
     Ok(read_vault_json::<VaultLayout>(vault_root, VAULT_LAYOUT_FILE, true)?.sanitized())
 }
@@ -176,8 +176,8 @@ pub fn save_vault_layout(vault_root: &Path, layout: &VaultLayout) -> Result<Vaul
     Ok(sanitized)
 }
 
-/// Load `.scription/bookmarks.json`, pruning any stale paths no longer present on disk.
-/// Missing or malformed JSON safely falls back to an empty list; symlinked `.scription` or
+/// Load `.inktine/bookmarks.json`, pruning any stale paths no longer present on disk.
+/// Missing or malformed JSON safely falls back to an empty list; symlinked `.inktine` or
 /// `bookmarks.json` files are rejected.
 pub fn load_vault_bookmarks(vault_root: &Path) -> Result<VaultBookmarks, String> {
     let mut bookmarks =
@@ -251,7 +251,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("scription-settings-test-{label}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("inktine-settings-test-{label}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(dir).unwrap()
     }

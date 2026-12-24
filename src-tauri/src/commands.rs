@@ -245,9 +245,9 @@ fn collect_tree(
             continue;
         };
 
-        // Always hide internal `.scription` at vault root and atomic temp files at any depth.
+        // Always hide internal `.inktine` at vault root and atomic temp files at any depth.
         if (depth == 0 && name.eq_ignore_ascii_case(VAULT_META_DIR))
-            || name.starts_with(".scription-tmp-")
+            || name.starts_with(".inktine-tmp-")
         {
             continue;
         }
@@ -1426,7 +1426,7 @@ fn collect_attachment_files_recursive(
         let Some(name) = name_os.to_str() else {
             continue;
         };
-        if name.starts_with(".scription-tmp-") {
+        if name.starts_with(".inktine-tmp-") {
             continue;
         }
         let mut segs = prefix.to_vec();
@@ -1753,7 +1753,7 @@ fn rename_via_temp(src: &Path, dst: &Path, parent: &Path) -> Result<(), String> 
     let mut tmp_path: Option<PathBuf> = None;
     for _ in 0..16 {
         let seq = RENAME_TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-        let candidate = parent.join(format!(".scription-tmp-rename-{pid}-{nanos}-{seq}"));
+        let candidate = parent.join(format!(".inktine-tmp-rename-{pid}-{nanos}-{seq}"));
         if matches!(
             fs::symlink_metadata(&candidate),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound
@@ -2800,7 +2800,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("scription-cmd-test-{label}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("inktine-cmd-test-{label}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(dir).unwrap()
     }
@@ -2824,7 +2824,7 @@ mod tests {
         assert!(create_vault_dir_in_parent(&parent, "").is_err());
         assert!(create_vault_dir_in_parent(&parent, "../escape").is_err());
         assert!(create_vault_dir_in_parent(&parent, "a/b").is_err());
-        assert!(create_vault_dir_in_parent(&parent, ".scription").is_err());
+        assert!(create_vault_dir_in_parent(&parent, ".inktine").is_err());
         assert!(create_vault_dir_in_parent(&parent, ".git").is_err());
         assert!(create_vault_dir_in_parent(&parent, ".hidden").is_err());
         assert!(create_vault_dir_in_parent(&parent, "CON").is_err());
@@ -2840,15 +2840,15 @@ mod tests {
         );
         assert!(normalize_rewrite_wikilinks_paths("../a.md", "b.md").is_err());
         assert!(normalize_rewrite_wikilinks_paths("a.md", "../b.md").is_err());
-        assert!(normalize_rewrite_wikilinks_paths(".scription/a.md", "b.md").is_err());
-        assert!(normalize_rewrite_wikilinks_paths("a.md", ".scription/b.md").is_err());
+        assert!(normalize_rewrite_wikilinks_paths(".inktine/a.md", "b.md").is_err());
+        assert!(normalize_rewrite_wikilinks_paths("a.md", ".inktine/b.md").is_err());
     }
 
     #[test]
-    fn collect_tree_respects_max_depth_and_skips_scription_and_symlinks() {
+    fn collect_tree_respects_max_depth_and_skips_inktine_and_symlinks() {
         let root = make_temp_dir("tree");
-        fs::create_dir_all(root.join(".scription")).unwrap();
-        fs::write(root.join(".scription/settings.json"), "{}").unwrap();
+        fs::create_dir_all(root.join(".inktine")).unwrap();
+        fs::write(root.join(".inktine/settings.json"), "{}").unwrap();
         fs::write(root.join("alpha.md"), "a").unwrap();
 
         let mut deep = root.clone();
@@ -2867,7 +2867,7 @@ mod tests {
         }
 
         let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, false, false, &[]).unwrap();
-        assert!(!tree.iter().any(|n| n.name == ".scription"));
+        assert!(!tree.iter().any(|n| n.name == ".inktine"));
         assert!(!tree.iter().any(|n| n.name == "sym.md"));
         assert!(tree.iter().any(|n| n.name == "alpha.md"));
 
@@ -2948,12 +2948,12 @@ mod tests {
     }
 
     #[test]
-    fn collect_tree_hides_scription_only_at_root_and_tolerates_unreadable_subdir() {
-        let root = make_temp_dir("tree-nested-scription");
-        fs::create_dir_all(root.join(".scription")).unwrap();
-        fs::write(root.join(".scription/settings.json"), "{}").unwrap();
-        fs::create_dir_all(root.join("notes/.scription")).unwrap();
-        fs::write(root.join("notes/.scription/nested.md"), "ok").unwrap();
+    fn collect_tree_hides_inktine_only_at_root_and_tolerates_unreadable_subdir() {
+        let root = make_temp_dir("tree-nested-inktine");
+        fs::create_dir_all(root.join(".inktine")).unwrap();
+        fs::write(root.join(".inktine/settings.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("notes/.inktine")).unwrap();
+        fs::write(root.join("notes/.inktine/nested.md"), "ok").unwrap();
         fs::write(root.join("visible.md"), "v").unwrap();
 
         #[cfg(unix)]
@@ -2966,12 +2966,12 @@ mod tests {
         };
 
         let tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, false, &[]).unwrap();
-        assert!(!tree.iter().any(|n| n.name == ".scription"));
+        assert!(!tree.iter().any(|n| n.name == ".inktine"));
         assert!(tree.iter().any(|n| n.name == "visible.md"));
 
         let notes = tree.iter().find(|n| n.name == "notes").unwrap();
         let notes_children = notes.children.as_ref().unwrap();
-        assert!(notes_children.iter().any(|n| n.name == ".scription"));
+        assert!(notes_children.iter().any(|n| n.name == ".inktine"));
 
         #[cfg(unix)]
         {
@@ -2984,11 +2984,11 @@ mod tests {
     }
 
     #[test]
-    fn collect_tree_hides_dotfiles_by_default_and_always_hides_scription() {
+    fn collect_tree_hides_dotfiles_by_default_and_always_hides_inktine() {
         let root = make_temp_dir("tree-hidden-files");
-        fs::create_dir_all(root.join(".scription")).unwrap();
-        fs::write(root.join(".scription/settings.json"), "{}").unwrap();
-        fs::write(root.join(".scription-tmp-123"), "tmp").unwrap();
+        fs::create_dir_all(root.join(".inktine")).unwrap();
+        fs::write(root.join(".inktine/settings.json"), "{}").unwrap();
+        fs::write(root.join(".inktine-tmp-123"), "tmp").unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
         fs::write(root.join(".env"), "SECRET=1").unwrap();
@@ -2999,8 +2999,8 @@ mod tests {
         assert_eq!(default_tree[0].name, "note.md");
 
         let shown_tree = collect_tree(&root, &[], 0, SortOrder::NameAsc, true, false, &[]).unwrap();
-        assert!(!shown_tree.iter().any(|n| n.name == ".scription"));
-        assert!(!shown_tree.iter().any(|n| n.name.starts_with(".scription-tmp-")));
+        assert!(!shown_tree.iter().any(|n| n.name == ".inktine"));
+        assert!(!shown_tree.iter().any(|n| n.name.starts_with(".inktine-tmp-")));
         assert!(shown_tree.iter().any(|n| n.name == ".git"));
         assert!(shown_tree.iter().any(|n| n.name == ".env"));
         assert!(shown_tree.iter().any(|n| n.name == "note.md"));
@@ -3045,7 +3045,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(root.join("docs"))
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".scription-tmp-"))
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".inktine-tmp-"))
             .collect();
         assert!(leftovers.is_empty());
 
@@ -3210,16 +3210,16 @@ mod tests {
             .unwrap_err()
             .contains("into itself"));
 
-        // .scription and traversal rejected
-        assert!(move_entry_in_vault(&root, ".scription/settings.json", "inbox").is_err());
-        assert!(move_entry_in_vault(&root, "todo.md", ".scription").is_err());
+        // .inktine and traversal rejected
+        assert!(move_entry_in_vault(&root, ".inktine/settings.json", "inbox").is_err());
+        assert!(move_entry_in_vault(&root, "todo.md", ".inktine").is_err());
         assert!(move_entry_in_vault(&root, "todo.md", "../outside").is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn duplicate_note_increments_suffix_and_blocks_dirs_and_scription() {
+    fn duplicate_note_increments_suffix_and_blocks_dirs_and_inktine() {
         let root = make_temp_dir("dup-note");
         fs::create_dir_all(root.join("notes")).unwrap();
         fs::write(root.join("notes/Ad.md"), "# Original").unwrap();
@@ -3233,7 +3233,7 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("notes/Ad 2.md")).unwrap(), "# Original");
 
         assert!(duplicate_note_in_vault(&root, "notes", None).is_err());
-        assert!(duplicate_note_in_vault(&root, ".scription/settings.json", None).is_err());
+        assert!(duplicate_note_in_vault(&root, ".inktine/settings.json", None).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -3277,7 +3277,7 @@ mod tests {
             resolve_reveal_target(&root, "sub/note.md").unwrap(),
             root.join("sub/note.md")
         );
-        assert!(resolve_reveal_target(&root, ".scription").is_err());
+        assert!(resolve_reveal_target(&root, ".inktine").is_err());
         assert!(resolve_reveal_target(&root, "../outside").is_err());
 
         // Trash error propagates cleanly for UI fallback prompt
@@ -3421,7 +3421,7 @@ mod tests {
         assert!(conflict.unwrap_err().contains("already exists"));
         assert_eq!(fs::read_to_string(&target).unwrap(), "recovered content");
 
-        // Reject traversal and internal `.scription` paths
+        // Reject traversal and internal `.inktine` paths
         assert!(restore_trashed_entry_in_vault_with(
             &root,
             "../outside.md",
@@ -3432,7 +3432,7 @@ mod tests {
         .is_err());
         assert!(restore_trashed_entry_in_vault_with(
             &root,
-            ".scription/settings.json",
+            ".inktine/settings.json",
             0,
             Some(&registry),
             |_, _| Ok(()),
@@ -3501,9 +3501,9 @@ mod tests {
         assert!(save_attachment_in_vault(&root, "index.html", b"<script>", None).is_err());
         assert!(save_attachment_in_vault(&root, "empty.png", b"", None).is_err());
 
-        // Traversal, internal `.scription`, and non-media extensions are rejected
+        // Traversal, internal `.inktine`, and non-media extensions are rejected
         assert!(read_binary_file_in_vault(&root, "../secret.png").is_err());
-        assert!(read_binary_file_in_vault(&root, ".scription/settings.json").is_err());
+        assert!(read_binary_file_in_vault(&root, ".inktine/settings.json").is_err());
         fs::write(root.join("secret.key"), b"private").unwrap();
         assert!(read_binary_file_in_vault(&root, "secret.key").is_err());
 
@@ -3613,8 +3613,8 @@ mod tests {
 
     #[test]
     fn parse_clipboard_plain_paths_keeps_only_absolute_non_empty_lines() {
-        let abs_one = std::env::temp_dir().join("scription-clip-a.png");
-        let abs_two = std::env::temp_dir().join("scription-clip-b.pdf");
+        let abs_one = std::env::temp_dir().join("inktine-clip-a.png");
+        let abs_two = std::env::temp_dir().join("inktine-clip-b.pdf");
         let raw = format!(
             "\n  {}  \nrelative/ignored.png\n{}\n   \n",
             abs_one.display(),
@@ -3628,9 +3628,9 @@ mod tests {
     fn get_entry_absolute_path_enforces_vault_boundary_and_rejects_meta() {
         let root = make_temp_dir("abs-path");
         fs::create_dir_all(root.join("notes")).unwrap();
-        fs::create_dir_all(root.join(".scription")).unwrap();
+        fs::create_dir_all(root.join(".inktine")).unwrap();
         fs::write(root.join("notes/hello.md"), "# Hi").unwrap();
-        fs::write(root.join(".scription/settings.json"), "{}").unwrap();
+        fs::write(root.join(".inktine/settings.json"), "{}").unwrap();
 
         let ok = get_entry_absolute_path_in_vault(&root, "notes/hello.md").unwrap();
         assert_eq!(
@@ -3639,7 +3639,7 @@ mod tests {
         );
 
         assert!(get_entry_absolute_path_in_vault(&root, "../outside.md").is_err());
-        assert!(get_entry_absolute_path_in_vault(&root, ".scription/settings.json").is_err());
+        assert!(get_entry_absolute_path_in_vault(&root, ".inktine/settings.json").is_err());
         assert!(get_entry_absolute_path_in_vault(&root, "missing.md").is_err());
 
         let _ = fs::remove_dir_all(&root);

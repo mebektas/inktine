@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "scription",
+  "productName": "inktine",
   "version": "0.4.2",
-  "identifier": "com.scription.app",
+  "identifier": "com.inktine.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "scription",
+        "title": "inktine",
         "width": 1160,
         "height": 760,
         "minWidth": 720,

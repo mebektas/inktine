@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { EventBus, type ScriptionEvents } from "../eventBus";
+import { EventBus, type InktineEvents } from "../eventBus";
 
 describe("EventBus", () => {
   it("delivers events to subscribers and stops after unsubscribe", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const received: string[] = [];
 
     const off = bus.on("file:deleted", ({ relativePath }) => {
@@ -19,7 +19,7 @@ describe("EventBus", () => {
   });
 
   it("invokes once listeners only a single time", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const handler = vi.fn();
 
     bus.once("vault:opened", handler);
@@ -32,7 +32,7 @@ describe("EventBus", () => {
   });
 
   it("supports explicit off and clear", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const fnA = vi.fn();
     const fnB = vi.fn();
 
@@ -49,7 +49,7 @@ describe("EventBus", () => {
   });
 
   it("isolates throwing handlers so subsequent listeners still run", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const after = vi.fn();
 

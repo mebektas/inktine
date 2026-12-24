@@ -27,8 +27,8 @@ import {
 } from "../core/editorSettings";
 import type { EditorSettings } from "../types/vault";
 import {
-  scriptionEditorTheme,
-  scriptionSyntaxHighlighting,
+  inktineEditorTheme,
+  inktineSyntaxHighlighting,
 } from "./codemirrorTheme";
 import type { InlineImagePreviewOptions } from "./imageWidget";
 import { createSearchHighlightExtension } from "./inNoteSearch";
@@ -161,8 +161,8 @@ export function createMarkdownExtensionBundle(options: {
       ...defaultKeymap,
       indentWithTab,
     ]),
-    scriptionEditorTheme,
-    scriptionSyntaxHighlighting,
+    inktineEditorTheme,
+    inktineSyntaxHighlighting,
     createSearchHighlightExtension(),
     configCompartment.of(createEditorBehaviorExtensions(settings)),
     modeCompartment.of(createMarkdownModeExtension(mode, options.imagePreview)),

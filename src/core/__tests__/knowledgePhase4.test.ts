@@ -121,12 +121,12 @@ describe("Phase 4 inline #tag highlighting", () => {
   it("matches valid inline tags including Turkish/nested tags and ignores headings, code, URLs, and numbers", () => {
     expect(findInlineTagsInLine("# Heading with #tag", 0)).toEqual([]);
     const found = findInlineTagsInLine(
-      "Note #rust #proje/scription #türkçe_not `#code` https://a.dev/#frag #2026",
+      "Note #rust #proje/inktine #türkçe_not `#code` https://a.dev/#frag #2026",
       10,
     );
     expect(found.map((m) => m.tag)).toEqual([
       "rust",
-      "proje/scription",
+      "proje/inktine",
       "türkçe_not",
     ]);
     expect(found[0]).toMatchObject({ raw: "#rust", from: 15, to: 20 });

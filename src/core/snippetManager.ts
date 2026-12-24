@@ -1,7 +1,7 @@
 import type { CssSnippet } from "../types/vault";
-import type { ScriptionEventBus } from "./eventBus";
+import type { InktineEventBus } from "./eventBus";
 
-const SNIPPET_ATTR = "data-scription-snippet";
+const SNIPPET_ATTR = "data-inktine-snippet";
 
 /**
  * Pure opt-in filter returning only valid snippets explicitly enabled by the user
@@ -30,7 +30,7 @@ export class SnippetManager {
   private snippets: CssSnippet[] = [];
   private enabledNames: string[] = [];
 
-  constructor(private readonly eventBus: ScriptionEventBus) {}
+  constructor(private readonly eventBus: InktineEventBus) {}
 
   isEmergencyDisabled(): boolean {
     return this.emergencyDisabled;

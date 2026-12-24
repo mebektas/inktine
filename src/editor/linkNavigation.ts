@@ -206,7 +206,7 @@ export function resolveRelativeVaultLink(
     stack.push(segment);
   }
 
-  if (stack.length === 0 || stack[0] === ".scription") {
+  if (stack.length === 0 || stack[0] === ".inktine") {
     return null;
   }
 

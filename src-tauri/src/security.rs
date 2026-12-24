@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::state::CssSnippet;
 
-pub const VAULT_META_DIR: &str = ".scription";
+pub const VAULT_META_DIR: &str = ".inktine";
 pub const VAULT_SNIPPETS_DIR: &str = "snippets";
 pub const ATTACHMENTS_DIR: &str = "attachments";
 pub const MAX_NOTE_BYTES: u64 = 10 * 1024 * 1024;
@@ -50,7 +50,7 @@ fn is_windows_reserved_name(segment: &str) -> bool {
 
 /// Validate and split a user-facing relative path into safe path segments.
 /// Rejects absolute paths, traversal (`..`), current-dir (`.`), backslashes,
-/// NUL/control characters, Windows reserved device names, and direct access to `.scription`.
+/// NUL/control characters, Windows reserved device names, and direct access to `.inktine`.
 pub fn parse_safe_relative_components(rel_path: &str) -> Result<Vec<String>, String> {
     if rel_path.is_empty() {
         return Err(String::from("Path cannot be empty"));
@@ -95,9 +95,9 @@ pub fn parse_safe_relative_components(rel_path: &str) -> Result<Vec<String>, Str
         return Err(String::from("Path cannot refer to the vault root"));
     };
 
-    // Case-insensitive: `.SCRIPTION` is the same directory on Windows/macOS filesystems.
+    // Case-insensitive: `.INKTINE` is the same directory on Windows/macOS filesystems.
     if first.eq_ignore_ascii_case(VAULT_META_DIR) {
-        return Err(String::from("Access to internal .scription directory is restricted"));
+        return Err(String::from("Access to internal .inktine directory is restricted"));
     }
 
     Ok(segments)
@@ -117,7 +117,7 @@ pub fn is_valid_snippet_file_name(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".css")
 }
 
-/// Inspect an internal directory (e.g. `.scription`, `.scription/snippets`).
+/// Inspect an internal directory (e.g. `.inktine`, `.inktine/snippets`).
 /// Returns `Ok(None)` when it does not exist, the canonical path when it is a real
 /// directory inside the vault, and an error for symlinks or foreign file types.
 fn inspect_internal_dir(vault_root: &Path, dir: &Path) -> Result<Option<PathBuf>, String> {
@@ -147,7 +147,7 @@ fn read_snippet_file(vault_root: &Path, path: &Path) -> Result<String, String> {
     read_bounded_utf8(path, MAX_SNIPPET_BYTES)
 }
 
-/// Read `.scription/snippets/*.css`. Missing directories yield an empty list; a single
+/// Read `.inktine/snippets/*.css`. Missing directories yield an empty list; a single
 /// unreadable snippet is reported through its `error` field instead of failing the list.
 pub fn read_vault_css_snippets(vault_root: &Path) -> Result<Vec<CssSnippet>, String> {
     let Some(meta_dir) = inspect_internal_dir(vault_root, &vault_root.join(VAULT_META_DIR))? else {
@@ -270,7 +270,7 @@ pub fn resolve_new_path(vault_root: &Path, rel_path: &str) -> Result<PathBuf, St
     Ok(target)
 }
 
-/// Resolve `.scription/<filename>` safely inside `vault_root`.
+/// Resolve `.inktine/<filename>` safely inside `vault_root`.
 pub fn resolve_vault_meta_file(vault_root: &Path, filename: &str) -> Result<PathBuf, String> {
     if filename.is_empty()
         || filename == "."
@@ -474,7 +474,7 @@ pub fn atomic_write_file(target_path: &Path, contents: &[u8]) -> Result<(), Stri
 
     for _ in 0..16 {
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(".scription-tmp-{pid}-{nanos}-{seq}");
+        let tmp_name = format!(".inktine-tmp-{pid}-{nanos}-{seq}");
         let candidate = parent.join(tmp_name);
         match OpenOptions::new()
             .write(true)
@@ -524,7 +524,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("scription-test-{label}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("inktine-test-{label}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(dir).unwrap()
     }
@@ -539,8 +539,8 @@ mod tests {
         assert!(parse_safe_relative_components("folder/../../outside.md").is_err());
         assert!(parse_safe_relative_components("/etc/passwd").is_err());
         assert!(parse_safe_relative_components("folder\\note.md").is_err());
-        assert!(parse_safe_relative_components(".scription/settings.json").is_err());
-        assert!(parse_safe_relative_components(".SCRIPTION/settings.json").is_err());
+        assert!(parse_safe_relative_components(".inktine/settings.json").is_err());
+        assert!(parse_safe_relative_components(".INKTINE/settings.json").is_err());
         assert!(parse_safe_relative_components("CON.md").is_err());
         assert!(parse_safe_relative_components("notes/nul").is_err());
         assert!(parse_safe_relative_components("notes/com1.txt").is_err());
@@ -554,16 +554,16 @@ mod tests {
     }
 
     #[test]
-    fn scription_access_reports_restricted_error() {
+    fn inktine_access_reports_restricted_error() {
         assert_eq!(
-            parse_safe_relative_components(".scription").unwrap_err(),
-            "Access to internal .scription directory is restricted"
+            parse_safe_relative_components(".inktine").unwrap_err(),
+            "Access to internal .inktine directory is restricted"
         );
         assert_eq!(
-            parse_safe_relative_components(".Scription/theme.json").unwrap_err(),
-            "Access to internal .scription directory is restricted"
+            parse_safe_relative_components(".Inktine/theme.json").unwrap_err(),
+            "Access to internal .inktine directory is restricted"
         );
-        assert!(parse_safe_relative_components("notes/.scription").is_ok());
+        assert!(parse_safe_relative_components("notes/.inktine").is_ok());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import type { VaultInfo } from "../../types/vault";
-import { ScriptionLogo } from "../Icons";
+import { InktineLogo } from "../Icons";
 import { ShortcutBadges } from "../ShortcutBadges";
 import {
   APP_VERSION,
@@ -30,7 +30,7 @@ export function AboutSettingsSection({
       <header className="settings-panel-header">
         <div>
           <h2 id="settings-about-title" className="settings-panel-title">
-            About scription
+            About inktine
           </h2>
           <p className="settings-panel-desc">
             Local-first Markdown workspace engineered for speed, privacy, and
@@ -42,10 +42,10 @@ export function AboutSettingsSection({
       <div className="about-card">
         <div className="about-card-header">
           <span className="about-brand-badge">
-            <ScriptionLogo className="about-brand-icon" />
+            <InktineLogo className="about-brand-icon" />
           </span>
           <div className="about-brand-text">
-            <div className="about-brand-name">scription</div>
+            <div className="about-brand-name">inktine</div>
             <div className="about-brand-version">Version {APP_VERSION}</div>
           </div>
         </div>

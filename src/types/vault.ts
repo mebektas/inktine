@@ -147,7 +147,7 @@ export interface AppSettings {
 export type ThemeMode = "dark" | "light" | "system";
 export type DarkSurface = "classic" | "midnight" | "slate";
 
-/** Per-vault appearance (`.scription/theme.json`). */
+/** Per-vault appearance (`.inktine/theme.json`). */
 export interface VaultTheme {
   mode: ThemeMode;
   darkSurface: DarkSurface;
@@ -209,7 +209,7 @@ export type PersistedLayoutNode =
       children: PersistedLayoutNode[];
     };
 
-/** Per-vault split layout stored in `.scription/layout.json`. */
+/** Per-vault split layout stored in `.inktine/layout.json`. */
 export interface VaultLayout {
   version: number;
   root: PersistedLayoutNode;

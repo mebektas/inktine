@@ -135,7 +135,7 @@ export function VaultSettingsSection({
             Vault Settings
           </h2>
           <p className="settings-panel-desc">
-            Stored per vault inside <code>.scription/settings.json</code>.
+            Stored per vault inside <code>.inktine/settings.json</code>.
           </p>
         </div>
       </header>
@@ -231,7 +231,7 @@ export function VaultSettingsSection({
             hint={
               <>
                 Show dotfiles and hidden folders in Explorer. The internal{" "}
-                <code>.scription</code> directory always stays hidden.
+                <code>.inktine</code> directory always stays hidden.
               </>
             }
           >

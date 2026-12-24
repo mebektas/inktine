@@ -126,7 +126,7 @@ describe("explorerUtils", () => {
       value: "archive/drafts",
       error: null,
     });
-    expect(validateExcludedFolderInput(".scription").value).toBeNull();
+    expect(validateExcludedFolderInput(".inktine").value).toBeNull();
     expect(validateExcludedFolderInput("../escape").value).toBeNull();
     expect(validateExcludedFolderInput("a\\b").value).toBeNull();
     expect(validateExcludedFolderInput("   ").value).toBeNull();

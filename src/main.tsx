@@ -19,7 +19,7 @@ class AppErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("[scription] Unhandled render error:", error, info.componentStack);
+    console.error("[inktine] Unhandled render error:", error, info.componentStack);
   }
 
   render(): ReactNode {

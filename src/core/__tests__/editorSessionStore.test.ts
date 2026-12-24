@@ -24,12 +24,12 @@ import {
   splitNoteTitleAndExtension,
 } from "../../lib/relativePath";
 import { EditorSessionStore } from "../editorSessionStore";
-import { EventBus, type ScriptionEvents } from "../eventBus";
+import { EventBus, type InktineEvents } from "../eventBus";
 import { UnifiedUndoManager } from "../unifiedUndoManager";
 
 describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
   it("preserves CodeMirror history across tab remounts (StateEffect.reconfigure)", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const store = new EditorSessionStore(bus);
     const bundle1 = createMarkdownExtensionBundle();
 
@@ -53,7 +53,7 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
   });
 
   it("interleaves CodeMirror edits with UnifiedUndoManager chronologically", async () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const store = new EditorSessionStore(bus);
     const revealed: string[] = [];
     const undoManager = new UnifiedUndoManager({
@@ -122,7 +122,7 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
   });
 
   it("remaps cached states on file:moved and clears on file:deleted and vault switch", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const store = new EditorSessionStore(bus);
     const { extensions } = createMarkdownExtensionBundle();
 
@@ -345,7 +345,7 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
   });
 
   it("persists per-note editor modes independently and remaps them on move/delete", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const store = new EditorSessionStore(bus);
 
     expect(store.getMode("a.md")).toBe("live");
@@ -720,7 +720,7 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
   });
 
   it("evicts oldest closed EditorStates beyond the LRU cap while keeping mounted views", () => {
-    const bus = new EventBus<ScriptionEvents>();
+    const bus = new EventBus<InktineEvents>();
     const store = new EditorSessionStore(bus, { maxClosedStates: 2 });
     const bundle = createMarkdownExtensionBundle({ mode: "live" });
 

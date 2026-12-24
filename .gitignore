@@ -37,7 +37,7 @@ secrets/
 
 # Local test vaults & databases
 test-vault/
-.scription/
+.inktine/
 *.db
 *.sqlite
 *.sqlite3

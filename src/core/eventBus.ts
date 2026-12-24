@@ -7,7 +7,7 @@ import type {
   VaultTheme,
 } from "../types/vault";
 
-export interface ScriptionEvents {
+export interface InktineEvents {
   "vault:opened": { vault: VaultInfo };
   "vault:closed": Record<string, never>;
   "tree:refreshed": { tree: TreeNode[] };
@@ -85,4 +85,4 @@ export class EventBus<Events extends object> {
   }
 }
 
-export type ScriptionEventBus = EventBus<ScriptionEvents>;
+export type InktineEventBus = EventBus<InktineEvents>;

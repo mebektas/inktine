@@ -22,7 +22,7 @@ pub const MAX_WATCHED_DIRS: usize = 4096;
 pub const VAULT_FS_CHANGED_EVENT: &str = "vault:fs-changed";
 const VAULT_BOOKMARKS_FILE: &str = "bookmarks.json";
 
-/// Thread-safe registry of recent atomic writes performed by `scription` itself.
+/// Thread-safe registry of recent atomic writes performed by `inktine` itself.
 /// Used to suppress self-echo watcher events when on-disk content hash matches.
 #[derive(Default)]
 pub struct SelfWriteRegistry {
@@ -112,7 +112,7 @@ pub enum VaultEventTarget {
 }
 
 pub fn is_temp_file_name(name: &str) -> bool {
-    name.starts_with(".scription-tmp-")
+    name.starts_with(".inktine-tmp-")
         || name.starts_with(".#")
         || name.ends_with(".tmp")
         || name.ends_with(".swp")
@@ -168,7 +168,7 @@ fn strip_vault_prefix(vault_root: &Path, event_path: &Path) -> Option<PathBuf> {
 }
 
 /// Filter and classify an OS watcher path before it ever crosses IPC.
-/// Rejects paths outside `vault_root`, `.git/`, temp files, internal `.scription/` metadata
+/// Rejects paths outside `vault_root`, `.git/`, temp files, internal `.inktine/` metadata
 /// (except `bookmarks.json` and `snippets/`), and `excluded_folders`.
 pub fn classify_vault_event_path(
     vault_root: &Path,
@@ -256,7 +256,7 @@ fn watch_vault_directories(
 ) {
     watch_dir_bounded(watcher, vault_root, watched_count);
 
-    // Watch `.scription` (non-recursive, for bookmarks.json) and `.scription/snippets` if present.
+    // Watch `.inktine` (non-recursive, for bookmarks.json) and `.inktine/snippets` if present.
     let meta_dir = vault_root.join(VAULT_META_DIR);
     if let Ok(meta) = fs::symlink_metadata(&meta_dir)
         && !meta.file_type().is_symlink()
@@ -408,7 +408,7 @@ fn process_notify_event(
     );
 
     for raw_path in event.paths {
-        // Also watch `.scription` or `.scription/snippets` if they were just created.
+        // Also watch `.inktine` or `.inktine/snippets` if they were just created.
         let meta_dir = vault_root.join(VAULT_META_DIR);
         let snippets_dir = meta_dir.join(VAULT_SNIPPETS_DIR);
         if raw_path == meta_dir || raw_path == snippets_dir {
@@ -690,21 +690,21 @@ mod tests {
 
         // Bookmarks and snippets pass through as typed internal targets
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".scription/bookmarks.json"), &excluded),
+            classify_vault_event_path(&root, &root.join(".inktine/bookmarks.json"), &excluded),
             VaultEventTarget::Bookmarks
         );
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".scription/snippets/custom.css"), &excluded),
+            classify_vault_event_path(&root, &root.join(".inktine/snippets/custom.css"), &excluded),
             VaultEventTarget::Snippets
         );
 
-        // Other `.scription/` metadata is ignored
+        // Other `.inktine/` metadata is ignored
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".scription/layout.json"), &excluded),
+            classify_vault_event_path(&root, &root.join(".inktine/layout.json"), &excluded),
             VaultEventTarget::Ignored
         );
         assert_eq!(
-            classify_vault_event_path(&root, &root.join(".scription/settings.json"), &excluded),
+            classify_vault_event_path(&root, &root.join(".inktine/settings.json"), &excluded),
             VaultEventTarget::Ignored
         );
 
@@ -714,7 +714,7 @@ mod tests {
             VaultEventTarget::Ignored
         );
         assert_eq!(
-            classify_vault_event_path(&root, &root.join("notes/.scription-tmp-123"), &excluded),
+            classify_vault_event_path(&root, &root.join("notes/.inktine-tmp-123"), &excluded),
             VaultEventTarget::Ignored
         );
         assert_eq!(
