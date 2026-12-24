@@ -28,7 +28,7 @@ jobs:
           - label: Windows
             os: windows-latest
           - label: macOS
-            os: macos-15
+            os: macos-15-intel
 
     steps:
       - name: Checkout repository
