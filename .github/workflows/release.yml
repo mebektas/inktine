@@ -17,14 +17,15 @@ jobs:
   verify:
     name: Verify Versions
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 24
 
@@ -65,6 +66,7 @@ jobs:
     name: Build (${{ matrix.label }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -78,13 +80,13 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: nsis
           - label: macos-arm64
-            os: macos-latest
+            os: macos-15
             target: aarch64-apple-darwin
             bundles: dmg
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
@@ -100,7 +102,7 @@ jobs:
             libgtk-3-dev
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -161,7 +163,7 @@ jobs:
           ls -lh "${STAGE_DIR}"
 
       - name: Upload platform artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets-${{ matrix.label }}
           path: release-assets/*
@@ -172,11 +174,12 @@ jobs:
     needs: [verify, build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-assets-*
           merge-multiple: true
