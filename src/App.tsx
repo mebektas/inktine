@@ -44,6 +44,7 @@ import { useAppPreferences } from "./hooks/useAppPreferences";
 import { useBookmarkActions } from "./hooks/useBookmarkActions";
 import { useFileActions } from "./hooks/useFileActions";
 import { useGlobalCommands } from "./hooks/useGlobalCommands";
+import { useInksync } from "./hooks/useInksync";
 import { useVaultLifecycle } from "./hooks/useVaultLifecycle";
 import { useWorkspaceLayout } from "./hooks/useWorkspaceLayout";
 import { formatError } from "./lib/errors";
@@ -303,6 +304,44 @@ export default function App() {
     void handleOpenVault();
   }, [handleOpenVault]);
 
+  const handleOpenInksyncSettings = useCallback(() => {
+    navigateToSetting("inksync.connection");
+  }, [navigateToSetting]);
+
+  const {
+    inksyncStatus,
+    inksyncSyncing,
+    inksyncError,
+    inksyncSummary,
+    handleRefreshInksyncStatus,
+    handleSetupInksync,
+    handleSyncNow,
+    handleUpdateInksyncPreferences,
+    handleForgetInksyncPassphrase,
+    handleDisconnectInksync,
+  } = useInksync({
+    core,
+    vault,
+    vaultRef,
+    refreshSpotlightIndex,
+    setBookmarks,
+    setVaultTheme,
+    setVaultSettings,
+    handleReloadSnippets,
+    onOpenInksyncSettings: handleOpenInksyncSettings,
+  });
+
+  const handleTriggerInksyncAction = useCallback(() => {
+    if (!vaultRef.current) {
+      return;
+    }
+    if (!inksyncStatus?.config.enabled) {
+      handleOpenInksyncSettings();
+      return;
+    }
+    void handleSyncNow();
+  }, [handleOpenInksyncSettings, handleSyncNow, inksyncStatus]);
+
   const { registeredCommands, shortcutConflicts } = useGlobalCommands({
     core,
     layoutRootRef,
@@ -321,6 +360,7 @@ export default function App() {
     handleOpenGlobalGraph,
     handleOpenLocalGraphForActive,
     handleOpenFullTextSearch,
+    handleSyncVaultNow: handleTriggerInksyncAction,
     handleSplitPane,
     handleSwapSidebars,
     handleToggleRightPanel,
@@ -657,6 +697,20 @@ export default function App() {
       onEmergencyDisableSnippets: handleEmergencyDisableSnippets,
       onReenableSnippets: handleReenableSnippets,
       onUpdateKeybinding: handleUpdateKeybinding,
+      inksyncStatus,
+      inksyncSyncing,
+      inksyncError,
+      inksyncSummary,
+      onRefreshInksyncStatus: handleRefreshInksyncStatus,
+      onSetupInksync: handleSetupInksync,
+      onSyncNowInksync: handleSyncNow,
+      onUpdateInksyncPreferences: handleUpdateInksyncPreferences,
+      onForgetInksyncPassphrase: handleForgetInksyncPassphrase,
+      onDisconnectInksync: handleDisconnectInksync,
+      onOpenInksyncConflictFile: (relativePath) => {
+        handleCloseSettings();
+        void handleOpenFile(relativePath);
+      },
     },
   };
 
@@ -783,6 +837,14 @@ export default function App() {
       recentVaults={appSettings.recentVaults}
       settingsOpen={settingsOpen}
       graphOpen={activeTab?.viewType === "graph"}
+      inksyncEnabled={Boolean(inksyncStatus?.config.enabled)}
+      inksyncSyncing={inksyncSyncing}
+      inksyncHasError={Boolean(
+        inksyncError || inksyncStatus?.config.lastError,
+      )}
+      inksyncLocked={Boolean(
+        inksyncStatus?.config.enabled && !inksyncStatus.hasSavedPassphrase,
+      )}
       onOpenVault={() => {
         void handleOpenVault();
       }}
@@ -794,6 +856,7 @@ export default function App() {
         void handleCloseVault();
       }}
       onOpenGraph={handleOpenGlobalGraph}
+      onSyncNow={handleTriggerInksyncAction}
       onOpenSettings={handleToggleSettings}
     />
   );

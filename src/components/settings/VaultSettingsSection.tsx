@@ -426,7 +426,7 @@ export function VaultSettingsSection({
                 </label>
                 <span className="settings-row-hint">
                   Folder names or relative paths hidden from Explorer, watcher,
-                  and Vaultbar (e.g. <code>node_modules</code> or{" "}
+                  and Inkbar (e.g. <code>node_modules</code> or{" "}
                   <code>archive/drafts</code>).
                 </span>
               </div>

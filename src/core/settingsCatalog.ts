@@ -3,6 +3,7 @@ export type SettingsSectionId =
   | "editor"
   | "appearance"
   | "vault"
+  | "inksync"
   | "hotkeys"
   | "about";
 
@@ -24,6 +25,7 @@ export const SETTINGS_SECTIONS: readonly {
   { id: "editor", label: "Editor" },
   { id: "appearance", label: "Appearance" },
   { id: "vault", label: "Vault" },
+  { id: "inksync", label: "Inksync" },
   { id: "hotkeys", label: "Hotkeys" },
   { id: "about", label: "About" },
 ];
@@ -245,8 +247,57 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     section: "vault",
     sectionLabel: "Vault",
     title: "Excluded Folders",
-    description: "Hide specific folder names or paths from Explorer, watcher, and Vaultbar.",
-    keywords: ["exclude", "ignore", "folder", "node_modules", "filter", "hide"],
+    description: "Hide specific folder names or paths from Explorer, watcher, and Inkbar.",
+    keywords: ["exclude", "ignore", "folder", "node_modules", "filter", "hide", "inkbar"],
+    requiresVault: true,
+  },
+
+  // Inksync
+  {
+    settingId: "inksync.connection",
+    section: "inksync",
+    sectionLabel: "Inksync",
+    title: "Inksync Encrypted Git Sync",
+    description:
+      "Connect a private Git repository with client-side XChaCha20-Poly1305 and Argon2id encryption.",
+    keywords: [
+      "inksync",
+      "sync",
+      "git",
+      "encrypted",
+      "zero-knowledge",
+      "backup",
+      "remote",
+      "github",
+    ],
+    requiresVault: true,
+  },
+  {
+    settingId: "inksync.autoSync",
+    section: "inksync",
+    sectionLabel: "Inksync",
+    title: "Automatic Background Sync",
+    description:
+      "Sync automatically when opening a vault and on a periodic background schedule.",
+    keywords: ["inksync", "sync", "auto", "interval", "schedule", "background"],
+    requiresVault: true,
+  },
+  {
+    settingId: "inksync.security",
+    section: "inksync",
+    sectionLabel: "Inksync",
+    title: "Inksync Passphrase & Keyring",
+    description:
+      "Manage OS Keyring passphrase storage, unlock sync, or disconnect the shadow repository.",
+    keywords: [
+      "inksync",
+      "passphrase",
+      "keyring",
+      "password",
+      "token",
+      "disconnect",
+      "security",
+    ],
     requiresVault: true,
   },
 

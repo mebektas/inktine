@@ -44,6 +44,7 @@ export interface UseGlobalCommandsParams {
   handleOpenGlobalGraph: () => void;
   handleOpenLocalGraphForActive: () => void;
   handleOpenFullTextSearch: () => void;
+  handleSyncVaultNow: () => void;
   handleSplitPane: (paneId: string, direction: SplitDirection) => void;
   handleSwapSidebars: () => void;
   handleToggleRightPanel: () => void;
@@ -68,6 +69,7 @@ export function useGlobalCommands({
   handleOpenGlobalGraph,
   handleOpenLocalGraphForActive,
   handleOpenFullTextSearch,
+  handleSyncVaultNow,
   handleSplitPane,
   handleSwapSidebars,
   handleToggleRightPanel,
@@ -100,7 +102,7 @@ export function useGlobalCommands({
     const unsubs = [
       core.commandRegistry.register({
         id: "vaultbar.open",
-        title: "Open Vaultbar",
+        title: "Open Inkbar",
         category: "Navigation",
         defaultShortcut: "Alt+Enter",
         execute: () => setVaultBarOpen((prev) => !prev),
@@ -370,6 +372,13 @@ export function useGlobalCommands({
         execute: handleOpenVault,
       }),
       core.commandRegistry.register({
+        id: "inksync.syncNow",
+        title: "Inksync: Sync Vault Now",
+        category: "Vault",
+        defaultShortcut: "Mod+Shift+KeyS",
+        execute: handleSyncVaultNow,
+      }),
+      core.commandRegistry.register({
         id: "app.openSettings",
         title: "Open Settings",
         category: "App",
@@ -423,6 +432,7 @@ export function useGlobalCommands({
     handleOpenCreateVault,
     handleOpenSettings,
     handleOpenVault,
+    handleSyncVaultNow,
     handleSplitPane,
     handleSwapSidebars,
     handleToggleRightPanel,

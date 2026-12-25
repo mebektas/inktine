@@ -983,8 +983,8 @@ export function RightPanel({
             <button
               type="button"
               className="inspector-icon-btn"
-              aria-label="Search tags in Vaultbar"
-              title="Search tags in Vaultbar (?tag:)"
+              aria-label="Search tags in Inkbar"
+              title="Search tags in Inkbar (?tag:)"
               onClick={() => onOpenVaultBarQuery("?tag:")}
             >
               <SearchIcon />
@@ -1005,7 +1005,7 @@ export function RightPanel({
                       type="button"
                       role="listitem"
                       className="inspector-tag-row"
-                      title={`Search ?tag:${entry.tag} in Vaultbar`}
+                      title={`Search ?tag:${entry.tag} in Inkbar`}
                       onClick={() =>
                         onOpenVaultBarQuery(`?tag:${entry.tag}`)
                       }

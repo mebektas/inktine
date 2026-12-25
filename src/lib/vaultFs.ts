@@ -4,6 +4,10 @@ import type {
   AppSettings,
   ConsumeDroppedAttachmentsResult,
   CssSnippet,
+  InksyncPreferencesPatch,
+  InksyncRunResult,
+  InksyncSetupRequest,
+  InksyncStatus,
   NoteBacklinksResponse,
   NoteFileContent,
   OsDragStatePayload,
@@ -279,6 +283,38 @@ export const vaultFs = {
       fromRelativePath,
       toRelativePath,
     });
+  },
+
+  getInksyncStatus(): Promise<InksyncStatus> {
+    return invoke<InksyncStatus>("get_inksync_status");
+  },
+
+  setupAndSyncInksync(request: InksyncSetupRequest): Promise<InksyncRunResult> {
+    return invoke<InksyncRunResult>("setup_and_sync_inksync", { request });
+  },
+
+  syncNowInksync(options?: {
+    passphrase?: string | null;
+    rememberPassphrase?: boolean | null;
+  }): Promise<InksyncRunResult> {
+    return invoke<InksyncRunResult>("sync_now_inksync", {
+      passphrase: options?.passphrase ?? null,
+      rememberPassphrase: options?.rememberPassphrase ?? null,
+    });
+  },
+
+  updateInksyncPreferences(
+    patch: InksyncPreferencesPatch,
+  ): Promise<InksyncStatus> {
+    return invoke<InksyncStatus>("update_inksync_preferences", { patch });
+  },
+
+  forgetInksyncPassphrase(): Promise<InksyncStatus> {
+    return invoke<InksyncStatus>("forget_inksync_passphrase");
+  },
+
+  disconnectInksync(): Promise<InksyncStatus> {
+    return invoke<InksyncStatus>("disconnect_inksync");
   },
 
   async subscribeVaultFsChanged(

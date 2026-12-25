@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Knowledge Features: Vaultbar Full-Text Search, Wikilinks, Tags & Graph View
+   Knowledge Features: Inkbar Full-Text Search, Wikilinks, Tags & Graph View
    ========================================================================== */
 
 .search-flag-btn {
@@ -31,7 +31,7 @@
   padding: 0 2px;
 }
 
-/* Vaultbar `?` full-text search mode */
+/* Inkbar `?` full-text search mode */
 .vaultbar-search-flags {
   display: flex;
   align-items: center;

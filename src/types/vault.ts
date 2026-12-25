@@ -321,3 +321,70 @@ export interface WikilinkRewriteResult {
   updatedFiles: RewrittenWikilinkFile[];
   totalReplacements: number;
 }
+
+export type InksyncAuthMode = "system" | "httpsToken";
+
+export interface InksyncConflictEntry {
+  relativePath: string;
+  conflictCopyPath: string;
+  detectedAtMs: number;
+}
+
+export interface InksyncConfig {
+  enabled: boolean;
+  remoteUrl: string;
+  branch: string;
+  authMode: InksyncAuthMode;
+  autoSyncOnOpen: boolean;
+  autoSyncIntervalMinutes: number;
+  deviceName: string;
+  rememberPassphrase: boolean;
+  lastSyncedAtMs?: number;
+  lastSyncedCommit?: string;
+  lastError?: string;
+  lastConflicts: InksyncConflictEntry[];
+}
+
+export interface InksyncStatus {
+  gitAvailable: boolean;
+  gitVersion?: string;
+  config: InksyncConfig;
+  hasSavedPassphrase: boolean;
+  hasSavedToken: boolean;
+}
+
+export interface InksyncSetupRequest {
+  remoteUrl: string;
+  branch: string;
+  authMode: InksyncAuthMode;
+  httpsToken: string | null;
+  passphrase: string;
+  rememberPassphrase: boolean;
+  autoSyncOnOpen: boolean;
+  autoSyncIntervalMinutes: number;
+  deviceName: string | null;
+}
+
+export interface InksyncPreferencesPatch {
+  autoSyncOnOpen: boolean;
+  autoSyncIntervalMinutes: number;
+  deviceName: string;
+  authMode: InksyncAuthMode;
+  httpsToken: string | null;
+}
+
+export interface InksyncRunResult {
+  status: InksyncStatus;
+  pushed: boolean;
+  pulledFiles: string[];
+  pushedFiles: string[];
+  deletedLocalFiles: string[];
+  deletedRemoteFiles: string[];
+  conflicts: InksyncConflictEntry[];
+  bookmarksChanged: boolean;
+  themeChanged: boolean;
+  snippetsChanged: boolean;
+  vaultSettingsChanged: boolean;
+  totalSyncedFiles: number;
+  initializedRemote: boolean;
+}

@@ -1,4 +1,5 @@
 mod commands;
+mod inksync;
 mod security;
 mod settings;
 mod spotlight;
@@ -176,6 +177,12 @@ pub fn run() {
             commands::get_wikilink_candidates,
             commands::get_vault_graph,
             commands::rewrite_wikilinks_for_move,
+            commands::get_inksync_status,
+            commands::setup_and_sync_inksync,
+            commands::sync_now_inksync,
+            commands::update_inksync_preferences,
+            commands::forget_inksync_passphrase,
+            commands::disconnect_inksync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -103,10 +103,10 @@ export function TitleBar({
           onClick={onOpenVaultBar}
           title={
             vaultBarTokens.length > 0
-              ? `Open Vaultbar (${vaultBarTokens.join("+")})`
-              : "Open Vaultbar"
+              ? `Open Inkbar (${vaultBarTokens.join("+")})`
+              : "Open Inkbar"
           }
-          aria-label="Open Vaultbar"
+          aria-label="Open Inkbar"
         >
           <SearchIcon className="titlebar-vaultbar-icon" />
           <span className="titlebar-vaultbar-label">{titleLabel}</span>

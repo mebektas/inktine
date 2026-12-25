@@ -468,7 +468,7 @@ export function VaultBarModal({
       className="modal-backdrop vaultbar-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Vaultbar"
+      aria-label="Inkbar"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -476,7 +476,7 @@ export function VaultBarModal({
       }}
     >
       <div className="modal-card vaultbar-card">
-        <div className="vaultbar-modes-bar" role="tablist" aria-label="Vaultbar modes">
+        <div className="vaultbar-modes-bar" role="tablist" aria-label="Inkbar modes">
           <div className="vaultbar-modes-group">
             <button
               type="button"
@@ -527,7 +527,7 @@ export function VaultBarModal({
           <button
             type="button"
             className="icon-btn"
-            aria-label="Close Vaultbar"
+            aria-label="Close Inkbar"
             title="Close (Esc)"
             onClick={onClose}
           >
@@ -583,7 +583,7 @@ export function VaultBarModal({
                   ? `Filter notes tagged #${activeTag}...`
                   : "Search files, ? content, > commands, , settings, / tags..."
             }
-            aria-label="Vaultbar query"
+            aria-label="Inkbar query"
             onChange={(e) => {
               setRawInput(e.target.value);
               setSelectedIndex(0);
@@ -625,7 +625,7 @@ export function VaultBarModal({
           ref={listRef}
           className="vaultbar-results"
           role="listbox"
-          aria-label="Vaultbar results"
+          aria-label="Inkbar results"
         >
           {items.length === 0 ? (
             <div

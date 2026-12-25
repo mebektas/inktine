@@ -22,12 +22,15 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 - **Workspace, Indexing & Knowledge Graph:**
   - Custom frameless tonal-depth window, N-ary split panes, scrollbar-free connected browser tabs with drag-and-drop & pinning, and per-pane back/forward history.
   - Iconless Explorer tree with vertical indent guides, Pointer Events drag-and-drop, smart `YYYY-MM-DD` note creation, Create New Vault workflow, Bookmarks tree, and swappable left/right sidebar docks.
-  - **Vaultbar (`Alt+Enter` / `Ctrl+Shift+F`):** Single-box palette backed by an incremental Rust vault index supporting fuzzy file/folder search (`Tab` scoping), `?` full-text content search (case-sensitivity, bounded regex, `path:` / `tag:` operators with jump-to-line), `>` commands, `,` settings jump, and `/` tag filtering.
+  - **Inkbar (`Alt+Enter` / `Ctrl+Shift+F`):** Single-box palette backed by an incremental Rust vault index (`Inkscan`) supporting fuzzy file/folder search (`Tab` scoping), `?` full-text content search (case-sensitivity, bounded regex, `path:` / `tag:` operators with jump-to-line), `>` commands, `,` settings jump, and `/` tag filtering.
   - **Active Inspector Panel:** Collapsible heading Outline (click-to-jump), YAML Frontmatter Properties editor with click-to-expand in-editor summary bar, live Word/Character/Line/Read-Time stats, plus on-demand Backlinks, Outgoing Links, and Tags dropdowns.
   - **Local & Global Graph View (`Ctrl+Shift+G`):** Dependency-free HTML5 `<canvas>` force-directed graph with zoom, pan, node dragging, neighbor highlighting, `#tag`/name filters, orphan toggle, and Local Graph depth (`1-3`).
 - **Local Media & Attachments:**
   - Paste screenshots or copied files (`Ctrl+V`) and native OS drag-and-drop directly into the editor; saved atomically into `attachments/` (hidden in Explorer by default, managed in Settings with one-click unused-attachment cleanup).
   - Inline image previews, clickable PDF attachment cards, single-`Backspace` media removal, and dedicated Image (100% Fit + drag-to-pan) & lazy-loaded `pdfjs-dist` PDF preview tabs.
+- **Inksync (Opt-in Zero-Knowledge Encrypted Git Sync):**
+  - Client-side `XChaCha20-Poly1305` + `Argon2id` encryption for both file contents and filenames (`inksync.json`, `manifest.enc`, `blobs/<id>.enc`) inside an isolated shadow repository (`.inktine/inksync-repo/`).
+  - System SSH / Git Credential Helper or OS Keyring-stored HTTPS Personal Access Token, 3-way conflict-safe merge (preserving both versions as conflict copies), automatic sync on open/interval, one-click footer sync, and `Settings > Inksync`.
 - **Reliability & Personalization:**
   - `350ms` silent autosave with external file-watcher (`notify`) conflict detection (`mtime` + SHA-256 compare-and-swap).
   - Unified chronological Undo/Redo (`Mod+Z` / `Mod+Shift+Z`) spanning editor history, file operations, bookmarks, and settings.
@@ -42,7 +45,7 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 
 ## Tech Stack
 
-- **Backend:** Rust, Tauri v2, `notify`, `trash`, `regex`, `serde`
+- **Backend:** Rust, Tauri v2, `notify`, `trash`, `regex`, `serde`, `chacha20poly1305`, `argon2`, `zeroize`, `keyring`
 - **Frontend:** React 19, TypeScript (strict), CodeMirror 6, `pdfjs-dist`, Vite, modular vanilla CSS (`src/styles/`)
 
 ## Development

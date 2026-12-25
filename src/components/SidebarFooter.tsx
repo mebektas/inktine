@@ -6,18 +6,23 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from "./ContextMenu";
-import { GraphIcon, SettingsIcon, VaultIcon } from "./Icons";
+import { GraphIcon, SettingsIcon, SyncIcon, VaultIcon } from "./Icons";
 
 interface SidebarFooterProps {
   vault: VaultInfo | null;
   recentVaults: RecentVaultInfo[];
   settingsOpen: boolean;
   graphOpen: boolean;
+  inksyncEnabled: boolean;
+  inksyncSyncing: boolean;
+  inksyncHasError: boolean;
+  inksyncLocked: boolean;
   onOpenVault: () => void;
   onCreateVault: () => void;
   onOpenRecentVault: (id: string) => void;
   onCloseVault: () => void;
   onOpenGraph: () => void;
+  onSyncNow: () => void;
   onOpenSettings: () => void;
 }
 
@@ -26,11 +31,16 @@ export function SidebarFooter({
   recentVaults,
   settingsOpen,
   graphOpen,
+  inksyncEnabled,
+  inksyncSyncing,
+  inksyncHasError,
+  inksyncLocked,
   onOpenVault,
   onCreateVault,
   onOpenRecentVault,
   onCloseVault,
   onOpenGraph,
+  onSyncNow,
   onOpenSettings,
 }: SidebarFooterProps) {
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
@@ -102,6 +112,33 @@ export function SidebarFooter({
           {vault ? vault.name : "Open Vault..."}
         </span>
       </button>
+
+      {vault && inksyncEnabled && (
+        <button
+          type="button"
+          className={`sidebar-footer-btn${inksyncHasError ? " is-error" : ""}`}
+          aria-label={
+            inksyncSyncing
+              ? "Inksync in progress"
+              : inksyncLocked
+                ? "Unlock Inksync in Settings"
+                : "Inksync: Sync Vault Now"
+          }
+          title={
+            inksyncSyncing
+              ? "Inksync: Syncing..."
+              : inksyncLocked
+                ? "Inksync locked (click to unlock)"
+                : inksyncHasError
+                  ? `Inksync failed (click to retry, ${mod}+Shift+S)`
+                  : `Inksync: Sync Vault Now (${mod}+Shift+S)`
+          }
+          disabled={inksyncSyncing}
+          onClick={onSyncNow}
+        >
+          <SyncIcon className={inksyncSyncing ? "inksync-spin" : undefined} />
+        </button>
+      )}
 
       {vault && (
         <button

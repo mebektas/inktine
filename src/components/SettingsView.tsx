@@ -19,6 +19,10 @@ import { isMacOS } from "../lib/platform";
 import type {
   AppSettings,
   CssSnippet,
+  InksyncPreferencesPatch,
+  InksyncRunResult,
+  InksyncSetupRequest,
+  InksyncStatus,
   KeybindingsMap,
   TrashUnusedAttachmentsResult,
   UnusedAttachmentsReport,
@@ -32,6 +36,7 @@ import { AppearanceSettingsSection } from "./settings/AppearanceSettingsSection"
 import { EditorSettingsSection } from "./settings/EditorSettingsSection";
 import { GeneralSettingsSection } from "./settings/GeneralSettingsSection";
 import { HotkeysSettingsSection } from "./settings/HotkeysSettingsSection";
+import { InksyncSettingsSection } from "./settings/InksyncSettingsSection";
 import { VaultSettingsSection } from "./settings/VaultSettingsSection";
 
 export interface SettingNavigationTarget {
@@ -85,6 +90,22 @@ export interface SettingsViewProps {
     shortcut: string | null,
     reassignConflictIds?: string[],
   ) => void;
+  inksyncStatus: InksyncStatus | null;
+  inksyncSyncing: boolean;
+  inksyncError: string | null;
+  inksyncSummary: string | null;
+  onRefreshInksyncStatus: () => Promise<InksyncStatus | null>;
+  onSetupInksync: (request: InksyncSetupRequest) => Promise<InksyncRunResult>;
+  onSyncNowInksync: (options?: {
+    passphrase?: string | null;
+    rememberPassphrase?: boolean | null;
+  }) => Promise<InksyncRunResult | null>;
+  onUpdateInksyncPreferences: (
+    patch: InksyncPreferencesPatch,
+  ) => Promise<InksyncStatus>;
+  onForgetInksyncPassphrase: () => Promise<InksyncStatus>;
+  onDisconnectInksync: () => Promise<InksyncStatus>;
+  onOpenInksyncConflictFile: (relativePath: string) => void;
 }
 
 export function SettingsView({
@@ -117,6 +138,17 @@ export function SettingsView({
   onEmergencyDisableSnippets,
   onReenableSnippets,
   onUpdateKeybinding,
+  inksyncStatus,
+  inksyncSyncing,
+  inksyncError,
+  inksyncSummary,
+  onRefreshInksyncStatus,
+  onSetupInksync,
+  onSyncNowInksync,
+  onUpdateInksyncPreferences,
+  onForgetInksyncPassphrase,
+  onDisconnectInksync,
+  onOpenInksyncConflictFile,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSectionId>("general");
   const [searchQuery, setSearchQuery] = useState("");
@@ -187,7 +219,7 @@ export function SettingsView({
   }, []);
 
   // Jump to and highlight a specific setting when triggered via `navigateToSetting`
-  // (e.g. from Vaultbar `,` mode or global settings search).
+  // (e.g. from Inkbar `,` mode or global settings search).
   useEffect(() => {
     if (navigationTarget) {
       focusSettingCard(navigationTarget.settingId);
@@ -249,6 +281,11 @@ export function SettingsView({
             {item.id === "appearance" && snippetsEmergencyDisabled && (
               <span className="settings-nav-badge">Off</span>
             )}
+            {item.id === "inksync" &&
+              inksyncStatus?.config.enabled &&
+              (inksyncError || inksyncStatus.config.lastError) && (
+                <span className="settings-nav-badge">!</span>
+              )}
             {item.id === "hotkeys" && shortcutConflicts.length > 0 && (
               <span className="settings-nav-badge">
                 {shortcutConflicts.length}
@@ -359,6 +396,24 @@ export function SettingsView({
                 onOpenAttachmentsFolder={onOpenAttachmentsFolder}
                 onScanUnusedAttachments={onScanUnusedAttachments}
                 onTrashUnusedAttachments={onTrashUnusedAttachments}
+              />
+            )}
+
+            {section === "inksync" && (
+              <InksyncSettingsSection
+                vault={vault}
+                status={inksyncStatus}
+                syncing={inksyncSyncing}
+                errorMessage={inksyncError}
+                lastSummary={inksyncSummary}
+                highlightedSettingId={highlightedSettingId}
+                onRefreshStatus={onRefreshInksyncStatus}
+                onSetupInksync={onSetupInksync}
+                onSyncNow={onSyncNowInksync}
+                onUpdatePreferences={onUpdateInksyncPreferences}
+                onForgetPassphrase={onForgetInksyncPassphrase}
+                onDisconnect={onDisconnectInksync}
+                onOpenConflictFile={onOpenInksyncConflictFile}
               />
             )}
 

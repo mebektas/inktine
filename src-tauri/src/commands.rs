@@ -9,6 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::inksync::{
+    self, InksyncPreferencesPatch, InksyncRunResult, InksyncSetupRequest, InksyncStatus,
+};
 use crate::security::{
     atomic_write_file, file_modified_ms, metadata_modified_ms, parse_safe_relative_components,
     read_bounded_bytes, read_bounded_utf8, read_vault_css_snippets, resolve_existing_path,
@@ -2788,6 +2791,132 @@ pub async fn rewrite_wikilinks_for_move(
     })
     .await
     .map_err(|e| format!("Wikilink rewrite task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_inksync_status(state: State<'_, AppState>) -> Result<InksyncStatus, String> {
+    let vault_root = require_vault_root(&state)?;
+    let secrets = Arc::clone(&state.inksync_secrets);
+    tauri::async_runtime::spawn_blocking(move || inksync::get_inksync_status(&vault_root, &secrets))
+        .await
+        .map_err(|e| format!("Inksync status task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn setup_and_sync_inksync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: InksyncSetupRequest,
+) -> Result<InksyncRunResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    let sync_lock = Arc::clone(&state.inksync_lock);
+    let secrets = Arc::clone(&state.inksync_secrets);
+    let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
+    let vault_root_for_watcher = vault_root.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = sync_lock
+            .try_lock()
+            .map_err(|_| String::from("Inksync is already running"))?;
+        let res = inksync::setup_and_sync_inksync(&vault_root, request, &secrets, &self_writes)?;
+        if (!res.pulled_files.is_empty() || !res.deleted_local_files.is_empty())
+            && let Ok(mut idx) = vault_index.lock()
+        {
+            idx.clear();
+        }
+        Ok::<InksyncRunResult, String>(res)
+    })
+    .await
+    .map_err(|e| format!("Inksync setup task failed: {e}"))??;
+
+    if result.vault_settings_changed {
+        start_vault_watcher(&app, &state, &vault_root_for_watcher);
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn sync_now_inksync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    passphrase: Option<String>,
+    remember_passphrase: Option<bool>,
+) -> Result<InksyncRunResult, String> {
+    let vault_root = require_vault_root(&state)?;
+    let sync_lock = Arc::clone(&state.inksync_lock);
+    let secrets = Arc::clone(&state.inksync_secrets);
+    let self_writes = Arc::clone(&state.self_writes);
+    let vault_index = Arc::clone(&state.vault_index);
+    let vault_root_for_watcher = vault_root.clone();
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = sync_lock
+            .try_lock()
+            .map_err(|_| String::from("Inksync is already running"))?;
+        let res = inksync::sync_now_inksync(
+            &vault_root,
+            passphrase,
+            remember_passphrase,
+            &secrets,
+            &self_writes,
+        )?;
+        if (!res.pulled_files.is_empty() || !res.deleted_local_files.is_empty())
+            && let Ok(mut idx) = vault_index.lock()
+        {
+            idx.clear();
+        }
+        Ok::<InksyncRunResult, String>(res)
+    })
+    .await
+    .map_err(|e| format!("Inksync task failed: {e}"))??;
+
+    if result.vault_settings_changed {
+        start_vault_watcher(&app, &state, &vault_root_for_watcher);
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn update_inksync_preferences(
+    state: State<'_, AppState>,
+    patch: InksyncPreferencesPatch,
+) -> Result<InksyncStatus, String> {
+    let vault_root = require_vault_root(&state)?;
+    let secrets = Arc::clone(&state.inksync_secrets);
+    tauri::async_runtime::spawn_blocking(move || {
+        inksync::update_inksync_preferences(&vault_root, patch, &secrets)
+    })
+    .await
+    .map_err(|e| format!("Inksync preferences update failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn forget_inksync_passphrase(state: State<'_, AppState>) -> Result<InksyncStatus, String> {
+    let vault_root = require_vault_root(&state)?;
+    let secrets = Arc::clone(&state.inksync_secrets);
+    tauri::async_runtime::spawn_blocking(move || {
+        inksync::forget_inksync_passphrase(&vault_root, &secrets)
+    })
+    .await
+    .map_err(|e| format!("Failed to forget Inksync passphrase: {e}"))?
+}
+
+#[tauri::command]
+pub async fn disconnect_inksync(state: State<'_, AppState>) -> Result<InksyncStatus, String> {
+    let vault_root = require_vault_root(&state)?;
+    let sync_lock = Arc::clone(&state.inksync_lock);
+    let secrets = Arc::clone(&state.inksync_secrets);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = sync_lock
+            .try_lock()
+            .map_err(|_| String::from("Wait for the active Inksync cycle to finish before disconnecting"))?;
+        inksync::disconnect_inksync(&vault_root, &secrets)
+    })
+    .await
+    .map_err(|e| format!("Failed to disconnect Inksync: {e}"))?
 }
 
 #[cfg(test)]

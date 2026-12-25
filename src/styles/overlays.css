@@ -306,7 +306,7 @@
   color: var(--text-bright);
 }
 
-/* Borderless Floating Vaultbar with Mode Tabs */
+/* Borderless Floating Inkbar with Mode Tabs */
 .vaultbar-backdrop {
   align-items: flex-start;
   padding-top: 11vh;

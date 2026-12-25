@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::inksync::keyring_store::InksyncSecretCache;
 use crate::security::{is_valid_snippet_file_name, parse_safe_relative_components};
 use crate::vault_index::VaultIndex;
 use crate::watcher::{SelfWriteRegistry, VaultWatcherHandle};
@@ -69,6 +70,10 @@ pub struct AppState {
     pub watcher: Mutex<Option<VaultWatcherHandle>>,
     /// Incremental in-memory vault index powering full-text search, wikilinks, backlinks, tags, and graph.
     pub vault_index: Arc<Mutex<VaultIndex>>,
+    /// Serializes Inksync cycles so only one encrypted Git sync runs at a time.
+    pub inksync_lock: Arc<Mutex<()>>,
+    /// Zeroized in-memory session cache for Inksync passphrase / HTTPS token.
+    pub inksync_secrets: Arc<InksyncSecretCache>,
     /// Short-lived OS-verified file drop payloads awaiting one-time consumption.
     pending_os_drops: Mutex<HashMap<String, PendingOsDrop>>,
     drop_seq: AtomicU64,
