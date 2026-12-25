@@ -1573,6 +1573,7 @@ pub fn disconnect_inksync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::strip_windows_verbatim_prefix;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1589,20 +1590,26 @@ mod tests {
     }
 
     fn init_bare_remote(dir: &Path) -> String {
+        let clean_path = strip_windows_verbatim_prefix(&dir.to_string_lossy());
         let out = std::process::Command::new("git")
             .args(["init", "--bare", "-b", "main"])
-            .current_dir(dir)
+            .current_dir(&clean_path)
             .output()
             .unwrap();
         if !out.status.success() {
             let fallback = std::process::Command::new("git")
                 .args(["init", "--bare"])
-                .current_dir(dir)
+                .current_dir(&clean_path)
                 .output()
                 .unwrap();
             assert!(fallback.status.success(), "git init --bare failed");
         }
-        format!("file://{}", dir.to_string_lossy().replace('\\', "/"))
+        let clean = clean_path.replace('\\', "/");
+        if clean.starts_with('/') {
+            format!("file://{clean}")
+        } else {
+            format!("file:///{clean}")
+        }
     }
 
     fn test_config(remote_url: &str) -> InksyncConfig {

@@ -1,3 +1,4 @@
+use crate::security::strip_windows_verbatim_prefix;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use std::fs;
@@ -165,7 +166,9 @@ pub fn run_git_raw(
     allow_local_file_protocol: bool,
 ) -> Result<GitOutput, String> {
     let hooks_dir = ensure_empty_hooks_dir(repo_dir)?;
-    let hooks_arg = format!("core.hooksPath={}", hooks_dir.to_string_lossy());
+    let clean_repo_dir = PathBuf::from(strip_windows_verbatim_prefix(&repo_dir.to_string_lossy()));
+    let clean_hooks_dir = strip_windows_verbatim_prefix(&hooks_dir.to_string_lossy());
+    let hooks_arg = format!("core.hooksPath={clean_hooks_dir}");
     let file_protocol_arg = if allow_local_file_protocol {
         "protocol.file.allow=always"
     } else {
@@ -173,7 +176,7 @@ pub fn run_git_raw(
     };
 
     let mut cmd = Command::new("git");
-    cmd.current_dir(repo_dir)
+    cmd.current_dir(&clean_repo_dir)
         .args([
             "-c",
             &hooks_arg,

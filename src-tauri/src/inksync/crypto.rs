@@ -5,7 +5,7 @@ use chacha20poly1305::aead::rand_core::{OsRng, RngCore};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::Zeroizing;
 
 pub const INKSYNC_FORMAT_VERSION: u32 = 1;
 pub const INKSYNC_CIPHER_NAME: &str = "XChaCha20-Poly1305";
@@ -104,8 +104,7 @@ impl KdfParams {
 
 /// 256-bit symmetric master key derived from the user's passphrase via Argon2id.
 /// Automatically zeroized on drop and intentionally omits Debug/Serialize.
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct MasterKey([u8; KEY_LEN]);
+pub struct MasterKey(Zeroizing<[u8; KEY_LEN]>);
 
 impl MasterKey {
     pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
@@ -145,9 +144,9 @@ pub fn derive_master_key(passphrase: &str, kdf: &KdfParams) -> Result<MasterKey,
     .map_err(|e| format!("Invalid Argon2id parameters: {e}"))?;
 
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key_bytes = [0u8; KEY_LEN];
+    let mut key_bytes = Zeroizing::new([0u8; KEY_LEN]);
     argon2
-        .hash_password_into(passphrase.as_bytes(), &salt, &mut key_bytes)
+        .hash_password_into(passphrase.as_bytes(), &salt, key_bytes.as_mut())
         .map_err(|e| format!("Failed to derive encryption key: {e}"))?;
     Ok(MasterKey(key_bytes))
 }
