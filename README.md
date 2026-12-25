@@ -2,7 +2,7 @@
 
 A lightweight, local-first, privacy-focused Markdown note-taking desktop application built with **Tauri v2**, **Rust**, **React**, **TypeScript**, and **CodeMirror 6**.
 
-> **Status:** Active development (`v0.4.2`). Built for **Linux, Windows, and macOS**.
+> **Status:** Active development (`v0.5.0`). Built for **Linux, Windows, and macOS**.
 
 ![inktine desktop workspace](docs/screenshots/preview.png)
 
@@ -12,7 +12,7 @@ A lightweight, local-first, privacy-focused Markdown note-taking desktop applica
 - **Native desktop footprint:** Powered by Tauri v2 (system WebView + native Rust backend) instead of bundling an embedded Chromium runtime.
 - **Modular core without arbitrary JS plugins:** Extensibility is built on typed internal registries (`EventBus`, `CommandRegistry`, `ViewRegistry`, `SidebarRegistry`) and user-managed, opt-in CSS snippets (`.inktine/snippets/*.css`).
 
-## Implemented Features (`v0.4.2`)
+## Implemented Features (`v0.5.0`)
 
 - **CodeMirror 6 Markdown Editor:**
   - Live Preview, Source, and Reading modes with per-note mode persistence.
@@ -80,7 +80,7 @@ npm run tauri build
 
 ## Roadmap
 
-- **`v0.5` (Next - First Public Binary Release):** Automated 3-platform GitHub Actions CI & release pipeline (`.AppImage`, `.deb`, `.exe`, `.dmg` + `SHA256SUMS.txt`) and Client-side Zero-Knowledge Encrypted Git Sync (`XChaCha20-Poly1305` + `Argon2id` + OS Keyring).
+- **`v0.5.0` (Current - First Public Binary Release):** Automated 3-platform GitHub Actions CI & release pipeline (`.AppImage`, `.deb`, `.exe`, `.dmg` + `SHA256SUMS.txt`) and Inksync (Client-side Zero-Knowledge Encrypted Git Sync with `XChaCha20-Poly1305`, `Argon2id`, and OS Keyring).
 - **`v0.6` - `v0.8`:** Diagram Studio (Excalidraw canvas + offline Mermaid), local Calendar/Agenda with standalone background notifier, and strictly folder-scoped opt-in AI assistant.
 
 ## License

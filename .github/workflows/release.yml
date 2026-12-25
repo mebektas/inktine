@@ -211,6 +211,15 @@ jobs:
 
           Desktop builds for Linux (\`.AppImage\`, \`.deb\`), Windows (\`.exe\`), and macOS Apple Silicon (\`.dmg\`).
 
+          ### Installation Notes (Unsigned Community Builds)
+
+          - **Linux:** Run \`chmod +x *.AppImage && ./inktine_*.AppImage\` or install the \`.deb\` package with \`sudo apt install ./inktine_*.deb\`.
+          - **Windows:** SmartScreen may warn on unsigned installers. Click **More info** -> **Run anyway**.
+          - **macOS (Apple Silicon):** After dragging \`inktine.app\` into Applications, remove the quarantine attribute once in Terminal:
+            \`\`\`bash
+            xattr -cr /Applications/inktine.app
+            \`\`\`
+
           ### Checksum Verification
 
           Verify your download against \`SHA256SUMS.txt\`:
