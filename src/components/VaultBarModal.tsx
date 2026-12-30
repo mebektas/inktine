@@ -443,8 +443,11 @@ export function VaultBarModal({
           ? fullTextError
           : fullTextLoading
             ? "Searching..."
-            : !parsed.query || parsed.query.toLowerCase() === "tag:"
-              ? "Type after ? to search note contents or ?tag:name to filter by tag."
+            : !parsed.query ||
+                parsed.query.toLowerCase() === "tag:" ||
+                parsed.query.toLowerCase() === "prop:" ||
+                parsed.query.toLowerCase() === "property:"
+              ? "Type after ? to search contents, ?tag:name, ?path:folder, or ?prop:key=value."
               : `No content matches for "${parsed.query}".`
       : parsed.mode === "files" && !vault
         ? "Open a vault to search files and folders, or type > for commands and , for settings."

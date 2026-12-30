@@ -18,7 +18,6 @@ import type {
   VaultBookmarks,
   VaultInfo,
   VaultSettings,
-  VaultTheme,
 } from "../types/vault";
 
 interface UseInksyncOptions {
@@ -27,10 +26,23 @@ interface UseInksyncOptions {
   vaultRef: MutableRefObject<VaultInfo | null>;
   refreshSpotlightIndex: () => void;
   setBookmarks: Dispatch<SetStateAction<VaultBookmarks>>;
-  setVaultTheme: Dispatch<SetStateAction<VaultTheme>>;
   setVaultSettings: Dispatch<SetStateAction<VaultSettings>>;
   handleReloadSnippets: () => Promise<void>;
   onOpenInksyncSettings: () => void;
+}
+
+export function computeCountdownMinutes(
+  nextSyncAtMs: number | null,
+  nowMs: number,
+): number | null {
+  if (nextSyncAtMs === null) {
+    return null;
+  }
+  const remainingMs = nextSyncAtMs - nowMs;
+  if (remainingMs <= 0) {
+    return 0;
+  }
+  return Math.max(1, Math.ceil(remainingMs / 60_000));
 }
 
 export function formatInksyncSummary(result: InksyncRunResult): string {
@@ -68,7 +80,6 @@ export function useInksync({
   vaultRef,
   refreshSpotlightIndex,
   setBookmarks,
-  setVaultTheme,
   setVaultSettings,
   handleReloadSnippets,
   onOpenInksyncSettings,
@@ -79,61 +90,93 @@ export function useInksync({
   const [inksyncSyncing, setInksyncSyncing] = useState(false);
   const [inksyncError, setInksyncError] = useState<string | null>(null);
   const [inksyncSummary, setInksyncSummary] = useState<string | null>(null);
+  const [hasPendingChanges, setHasPendingChanges] = useState(false);
+  const [nextSyncAtMs, setNextSyncAtMs] = useState<number | null>(null);
+  const [countdownMinutes, setCountdownMinutes] = useState<number | null>(null);
 
   const syncingRef = useRef(false);
+  const suppressDirtyRef = useRef(false);
+  const mutationEpochRef = useRef(0);
   const vaultSessionRef = useRef(0);
   const statusRef = useRef<InksyncStatus | null>(null);
   statusRef.current = inksyncStatus;
+  const hasPendingRef = useRef(false);
+  hasPendingRef.current = hasPendingChanges;
+  const nextSyncAtRef = useRef<number | null>(null);
+  nextSyncAtRef.current = nextSyncAtMs;
+
+  const scheduleCountdownIfEligible = useCallback((reset = false) => {
+    const status = statusRef.current;
+    if (
+      !status ||
+      !status.gitAvailable ||
+      !status.config.enabled ||
+      !status.hasSavedPassphrase ||
+      status.config.autoSyncIntervalMinutes <= 0
+    ) {
+      setNextSyncAtMs(null);
+      setCountdownMinutes(null);
+      return;
+    }
+
+    if (!reset && nextSyncAtRef.current !== null) {
+      return;
+    }
+
+    const minutes = status.config.autoSyncIntervalMinutes;
+    const target = Date.now() + minutes * 60_000;
+    setNextSyncAtMs(target);
+    setCountdownMinutes(minutes);
+  }, []);
 
   const applyPostSyncRefresh = useCallback(
     async (result: InksyncRunResult) => {
-      const hasFileChanges =
-        result.pulledFiles.length > 0 || result.deletedLocalFiles.length > 0;
+      suppressDirtyRef.current = true;
+      try {
+        const hasFileChanges =
+          result.pulledFiles.length > 0 || result.deletedLocalFiles.length > 0;
 
-      if (hasFileChanges) {
-        await core.vaultService.refreshTree().catch(() => {});
-        refreshSpotlightIndex();
+        if (hasFileChanges) {
+          await core.vaultService.refreshTree().catch(() => {});
+          refreshSpotlightIndex();
 
-        for (const pulled of result.pulledFiles) {
-          if (pulled.startsWith("attachments/")) {
-            core.mediaCache.invalidate(pulled);
-          } else if (!pulled.startsWith(".inktine/")) {
-            await core.documentStore
-              .handleExternalModified(pulled)
-              .catch(() => {});
+          for (const pulled of result.pulledFiles) {
+            if (pulled.startsWith("attachments/")) {
+              core.mediaCache.invalidate(pulled);
+            } else if (!pulled.startsWith(".inktine/")) {
+              await core.documentStore
+                .handleExternalModified(pulled)
+                .catch(() => {});
+            }
+          }
+          for (const deleted of result.deletedLocalFiles) {
+            if (deleted.startsWith("attachments/")) {
+              core.mediaCache.invalidate(deleted);
+            } else if (!deleted.startsWith(".inktine/")) {
+              core.documentStore.handleExternalDeleted(deleted);
+            }
           }
         }
-        for (const deleted of result.deletedLocalFiles) {
-          if (deleted.startsWith("attachments/")) {
-            core.mediaCache.invalidate(deleted);
-          } else if (!deleted.startsWith(".inktine/")) {
-            core.documentStore.handleExternalDeleted(deleted);
+
+        if (result.bookmarksChanged) {
+          const nextBookmarks = await vaultFs.loadBookmarks().catch(() => null);
+          if (nextBookmarks) {
+            setBookmarks(nextBookmarks);
           }
         }
-      }
-
-      if (result.bookmarksChanged) {
-        const nextBookmarks = await vaultFs.loadBookmarks().catch(() => null);
-        if (nextBookmarks) {
-          setBookmarks(nextBookmarks);
+        if (result.vaultSettingsChanged) {
+          const nextSettings = await vaultFs
+            .readVaultSettings()
+            .catch(() => null);
+          if (nextSettings) {
+            setVaultSettings(nextSettings);
+          }
         }
-      }
-      if (result.themeChanged) {
-        const nextTheme = await vaultFs.readVaultTheme().catch(() => null);
-        if (nextTheme) {
-          setVaultTheme(nextTheme);
+        if (result.snippetsChanged) {
+          await handleReloadSnippets().catch(() => {});
         }
-      }
-      if (result.vaultSettingsChanged) {
-        const nextSettings = await vaultFs
-          .readVaultSettings()
-          .catch(() => null);
-        if (nextSettings) {
-          setVaultSettings(nextSettings);
-        }
-      }
-      if (result.snippetsChanged) {
-        await handleReloadSnippets().catch(() => {});
+      } finally {
+        suppressDirtyRef.current = false;
       }
     },
     [
@@ -144,7 +187,6 @@ export function useInksync({
       refreshSpotlightIndex,
       setBookmarks,
       setVaultSettings,
-      setVaultTheme,
     ],
   );
 
@@ -153,6 +195,9 @@ export function useInksync({
       setInksyncStatus(null);
       setInksyncError(null);
       setInksyncSummary(null);
+      setHasPendingChanges(false);
+      setNextSyncAtMs(null);
+      setCountdownMinutes(null);
       return null;
     }
     try {
@@ -194,7 +239,14 @@ export function useInksync({
 
       try {
         // Flush pending 350ms autosaves so remote snapshots always capture the latest edits.
-        await core.documentStore.flushAll();
+        suppressDirtyRef.current = true;
+        try {
+          await core.documentStore.flushAll();
+        } finally {
+          suppressDirtyRef.current = false;
+        }
+        const epochAfterFlush = mutationEpochRef.current;
+
         const result = await vaultFs.syncNowInksync({
           passphrase: options?.passphrase ?? null,
           rememberPassphrase: options?.rememberPassphrase ?? null,
@@ -205,6 +257,16 @@ export function useInksync({
         }
 
         setInksyncStatus(result.status);
+        statusRef.current = result.status;
+        if (mutationEpochRef.current === epochAfterFlush) {
+          setHasPendingChanges(false);
+          setNextSyncAtMs(null);
+          setCountdownMinutes(null);
+        } else {
+          // User edited again while sync was in-flight; keep pending state and start fresh timer.
+          setHasPendingChanges(true);
+          scheduleCountdownIfEligible(true);
+        }
         await applyPostSyncRefresh(result);
 
         const summary = formatInksyncSummary(result);
@@ -225,6 +287,8 @@ export function useInksync({
         }
         const message = formatError(err);
         setInksyncError(message);
+        setNextSyncAtMs(null);
+        setCountdownMinutes(null);
         void vaultFs
           .getInksyncStatus()
           .then((fresh) => {
@@ -247,6 +311,7 @@ export function useInksync({
       core.documentStore,
       core.undoManager,
       onOpenInksyncSettings,
+      scheduleCountdownIfEligible,
       vaultRef,
     ],
   );
@@ -266,10 +331,25 @@ export function useInksync({
       const sessionAtStart = vaultSessionRef.current;
 
       try {
-        await core.documentStore.flushAll();
+        suppressDirtyRef.current = true;
+        try {
+          await core.documentStore.flushAll();
+        } finally {
+          suppressDirtyRef.current = false;
+        }
+        const epochAfterFlush = mutationEpochRef.current;
         const result = await vaultFs.setupAndSyncInksync(request);
         if (vaultSessionRef.current === sessionAtStart) {
           setInksyncStatus(result.status);
+          statusRef.current = result.status;
+          if (mutationEpochRef.current === epochAfterFlush) {
+            setHasPendingChanges(false);
+            setNextSyncAtMs(null);
+            setCountdownMinutes(null);
+          } else {
+            setHasPendingChanges(true);
+            scheduleCountdownIfEligible(true);
+          }
           await applyPostSyncRefresh(result);
           const summary = formatInksyncSummary(result);
           setInksyncSummary(summary);
@@ -287,13 +367,30 @@ export function useInksync({
         setInksyncSyncing(false);
       }
     },
-    [applyPostSyncRefresh, core.documentStore, core.undoManager, vaultRef],
+    [
+      applyPostSyncRefresh,
+      core.documentStore,
+      core.undoManager,
+      scheduleCountdownIfEligible,
+      vaultRef,
+    ],
   );
 
   const handleUpdateInksyncPreferences = useCallback(
     async (patch: InksyncPreferencesPatch): Promise<InksyncStatus> => {
       const next = await vaultFs.updateInksyncPreferences(patch);
       setInksyncStatus(next);
+      statusRef.current = next;
+      if (hasPendingRef.current) {
+        if (next.config.autoSyncIntervalMinutes > 0 && next.hasSavedPassphrase) {
+          const mins = next.config.autoSyncIntervalMinutes;
+          setNextSyncAtMs(Date.now() + mins * 60_000);
+          setCountdownMinutes(mins);
+        } else {
+          setNextSyncAtMs(null);
+          setCountdownMinutes(null);
+        }
+      }
       return next;
     },
     [],
@@ -302,6 +399,8 @@ export function useInksync({
   const handleForgetInksyncPassphrase = useCallback(async () => {
     const next = await vaultFs.forgetInksyncPassphrase();
     setInksyncStatus(next);
+    setNextSyncAtMs(null);
+    setCountdownMinutes(null);
     core.undoManager.notify("Inksync passphrase removed from OS keyring");
     return next;
   }, [core.undoManager]);
@@ -311,9 +410,50 @@ export function useInksync({
     setInksyncStatus(next);
     setInksyncError(null);
     setInksyncSummary(null);
+    setHasPendingChanges(false);
+    setNextSyncAtMs(null);
+    setCountdownMinutes(null);
     core.undoManager.notify("Inksync disconnected (local vault untouched)");
     return next;
   }, [core.undoManager]);
+
+  const markLocalVaultDirty = useCallback(() => {
+    if (suppressDirtyRef.current) {
+      return;
+    }
+    const status = statusRef.current;
+    if (!status?.config.enabled) {
+      return;
+    }
+    mutationEpochRef.current += 1;
+    setHasPendingChanges(true);
+    // Reset the countdown after every local save/mutation (idle debounce).
+    if (!syncingRef.current) {
+      scheduleCountdownIfEligible(true);
+    }
+  }, [scheduleCountdownIfEligible]);
+
+  // Track local vault mutations to drive the countdown badge and synced checkmark.
+  useEffect(() => {
+    if (!vault) {
+      return;
+    }
+
+    const unsubs = [
+      core.eventBus.on("file:saved", markLocalVaultDirty),
+      core.eventBus.on("file:created", markLocalVaultDirty),
+      core.eventBus.on("file:moved", markLocalVaultDirty),
+      core.eventBus.on("file:deleted", markLocalVaultDirty),
+      core.eventBus.on("bookmarks:changed", markLocalVaultDirty),
+      core.eventBus.on("settings:vault-changed", markLocalVaultDirty),
+    ];
+
+    return () => {
+      for (const unsub of unsubs) {
+        unsub();
+      }
+    };
+  }, [core.eventBus, markLocalVaultDirty, vault]);
 
   // Load status and optionally trigger auto-sync when a vault opens.
   useEffect(() => {
@@ -324,10 +464,17 @@ export function useInksync({
       setInksyncStatus(null);
       setInksyncError(null);
       setInksyncSummary(null);
+      setHasPendingChanges(false);
+      setNextSyncAtMs(null);
+      setCountdownMinutes(null);
       return;
     }
 
     let cancelled = false;
+    setHasPendingChanges(false);
+    setNextSyncAtMs(null);
+    setCountdownMinutes(null);
+
     void vaultFs
       .getInksyncStatus()
       .then((loaded) => {
@@ -356,9 +503,33 @@ export function useInksync({
     };
   }, [handleSyncNow, vault]);
 
-  // Background periodic auto-sync when enabled and unlocked.
-  const intervalMinutes =
+  // Countdown ticker for pending local changes -> auto-syncs cleanly when timer hits 0.
+  useEffect(() => {
+    if (nextSyncAtMs === null) {
+      setCountdownMinutes(null);
+      return;
+    }
+
+    const tick = () => {
+      const remaining = computeCountdownMinutes(nextSyncAtMs, Date.now());
+      if (remaining === null || remaining <= 0) {
+        setNextSyncAtMs(null);
+        setCountdownMinutes(null);
+        void handleSyncNow({ silent: true });
+        return;
+      }
+      setCountdownMinutes(remaining);
+    };
+
+    tick();
+    const timer = setInterval(tick, 10_000);
+    return () => clearInterval(timer);
+  }, [handleSyncNow, nextSyncAtMs]);
+
+  // Quiet background poll when idle (no pending local edits) to pull remote updates.
+  const idlePollMinutes =
     vault &&
+    !hasPendingChanges &&
     inksyncStatus?.gitAvailable &&
     inksyncStatus.config.enabled &&
     inksyncStatus.hasSavedPassphrase
@@ -366,28 +537,33 @@ export function useInksync({
       : 0;
 
   useEffect(() => {
-    if (intervalMinutes <= 0) {
+    if (idlePollMinutes <= 0) {
       return;
     }
     const timer = setInterval(
       () => {
-        void handleSyncNow({ silent: true });
+        if (!hasPendingRef.current && !syncingRef.current) {
+          void handleSyncNow({ silent: true });
+        }
       },
-      intervalMinutes * 60_000,
+      idlePollMinutes * 60_000,
     );
     return () => clearInterval(timer);
-  }, [handleSyncNow, intervalMinutes]);
+  }, [handleSyncNow, idlePollMinutes]);
 
   return {
     inksyncStatus,
     inksyncSyncing,
     inksyncError,
     inksyncSummary,
+    inksyncHasPendingChanges: hasPendingChanges,
+    inksyncCountdownMinutes: countdownMinutes,
     handleRefreshInksyncStatus,
     handleSetupInksync,
     handleSyncNow,
     handleUpdateInksyncPreferences,
     handleForgetInksyncPassphrase,
     handleDisconnectInksync,
+    markInksyncDirty: markLocalVaultDirty,
   };
 }

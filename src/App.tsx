@@ -14,6 +14,7 @@ import {
 import { CreateVaultModal } from "./components/CreateVaultModal";
 import type { RevealTarget } from "./components/FileTree";
 import { CloseIcon } from "./components/Icons";
+import { InksyncCornerButton } from "./components/InksyncCornerButton";
 import { MergeNoteModal } from "./components/MergeNoteModal";
 import {
   PermanentDeleteModal,
@@ -313,19 +314,21 @@ export default function App() {
     inksyncSyncing,
     inksyncError,
     inksyncSummary,
+    inksyncHasPendingChanges,
+    inksyncCountdownMinutes,
     handleRefreshInksyncStatus,
     handleSetupInksync,
     handleSyncNow,
     handleUpdateInksyncPreferences,
     handleForgetInksyncPassphrase,
     handleDisconnectInksync,
+    markInksyncDirty,
   } = useInksync({
     core,
     vault,
     vaultRef,
     refreshSpotlightIndex,
     setBookmarks,
-    setVaultTheme,
     setVaultSettings,
     handleReloadSnippets,
     onOpenInksyncSettings: handleOpenInksyncSettings,
@@ -691,6 +694,7 @@ export default function App() {
         if (result.trashedCount > 0) {
           core.mediaCache.invalidatePrefix("attachments");
           void core.vaultService.refreshTree().catch(() => {});
+          markInksyncDirty();
         }
         return result;
       },
@@ -837,14 +841,6 @@ export default function App() {
       recentVaults={appSettings.recentVaults}
       settingsOpen={settingsOpen}
       graphOpen={activeTab?.viewType === "graph"}
-      inksyncEnabled={Boolean(inksyncStatus?.config.enabled)}
-      inksyncSyncing={inksyncSyncing}
-      inksyncHasError={Boolean(
-        inksyncError || inksyncStatus?.config.lastError,
-      )}
-      inksyncLocked={Boolean(
-        inksyncStatus?.config.enabled && !inksyncStatus.hasSavedPassphrase,
-      )}
       onOpenVault={() => {
         void handleOpenVault();
       }}
@@ -856,7 +852,6 @@ export default function App() {
         void handleCloseVault();
       }}
       onOpenGraph={handleOpenGlobalGraph}
-      onSyncNow={handleTriggerInksyncAction}
       onOpenSettings={handleToggleSettings}
     />
   );
@@ -1135,6 +1130,18 @@ export default function App() {
           setVaultBarInitialTag(null);
         }}
       />
+
+      {vault && !settingsOpen && (
+        <InksyncCornerButton
+          status={inksyncStatus}
+          syncing={inksyncSyncing}
+          errorMessage={inksyncError}
+          hasPendingChanges={inksyncHasPendingChanges}
+          countdownMinutes={inksyncCountdownMinutes}
+          onSyncNow={handleTriggerInksyncAction}
+          onOpenSettings={handleOpenInksyncSettings}
+        />
+      )}
 
       {undoSnapshot.lastNotification && (
         <div

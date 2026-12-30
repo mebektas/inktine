@@ -22,8 +22,8 @@ use self::crypto::{
     validate_passphrase, KdfParams, MasterKey, INKSYNC_CIPHER_NAME, INKSYNC_FORMAT_VERSION,
 };
 use self::git::{
-    check_git_available, checkout_remote_tip, commit_all_and_push, ensure_shadow_repo,
-    fetch_remote_branch, validate_branch_name, validate_remote_url,
+    check_git_available, checkout_remote_tip, commit_all_and_push, detect_repo_object_format,
+    ensure_shadow_repo, fetch_remote_branch, validate_branch_name, validate_remote_url,
 };
 use self::keyring_store::{
     delete_os_secret, has_saved_secret, resolve_secret, store_os_secret, InksyncSecretCache,
@@ -44,9 +44,9 @@ const MAX_DEVICE_NAME_CHARS: usize = 64;
 const MAX_STORED_CONFLICTS: usize = 32;
 const DEFAULT_BRANCH: &str = "main";
 const DEFAULT_INTERVAL_MINUTES: u32 = 5;
+const MAX_INTERVAL_MINUTES: u32 = 1_440;
 
 const SYNCABLE_META_BOOKMARKS: &str = ".inktine/bookmarks.json";
-const SYNCABLE_META_THEME: &str = ".inktine/theme.json";
 const SYNCABLE_META_SETTINGS: &str = ".inktine/settings.json";
 const SYNCABLE_META_SNIPPETS_PREFIX: &str = ".inktine/snippets/";
 
@@ -166,7 +166,6 @@ pub struct InksyncRunResult {
     pub deleted_remote_files: Vec<String>,
     pub conflicts: Vec<InksyncConflictEntry>,
     pub bookmarks_changed: bool,
-    pub theme_changed: bool,
     pub snippets_changed: bool,
     pub vault_settings_changed: bool,
     pub total_synced_files: usize,
@@ -223,12 +222,7 @@ fn now_ms() -> u64 {
 }
 
 fn sanitize_interval_minutes(raw: u32) -> u32 {
-    match raw {
-        0 => 0,
-        1..=5 => 5,
-        6..=15 => 15,
-        _ => 30,
-    }
+    raw.min(MAX_INTERVAL_MINUTES)
 }
 
 fn default_device_name() -> String {
@@ -353,8 +347,20 @@ pub fn get_inksync_status(
     };
     let config = load_inksync_config(vault_root)?;
     let vault_key = vault_keyring_id(vault_root);
-    let has_saved_passphrase = has_saved_secret(cache, &vault_key, SecretKind::Passphrase);
-    let has_saved_token = has_saved_secret(cache, &vault_key, SecretKind::HttpsToken);
+
+    let has_saved_passphrase = if !config.enabled {
+        false
+    } else if config.remember_passphrase {
+        has_saved_secret(cache, &vault_key, SecretKind::Passphrase)
+    } else {
+        cache.get(&vault_key, SecretKind::Passphrase).is_some()
+    };
+
+    let has_saved_token = if !config.enabled || config.auth_mode != InksyncAuthMode::HttpsToken {
+        false
+    } else {
+        has_saved_secret(cache, &vault_key, SecretKind::HttpsToken)
+    };
 
     Ok(InksyncStatus {
         git_available,
@@ -373,10 +379,7 @@ fn is_valid_blob_id(blob_id: &str) -> bool {
 }
 
 fn is_syncable_meta_path(rel_path: &str) -> bool {
-    if matches!(
-        rel_path,
-        SYNCABLE_META_BOOKMARKS | SYNCABLE_META_THEME | SYNCABLE_META_SETTINGS
-    ) {
+    if matches!(rel_path, SYNCABLE_META_BOOKMARKS | SYNCABLE_META_SETTINGS) {
         return true;
     }
     if let Some(name) = rel_path.strip_prefix(SYNCABLE_META_SNIPPETS_PREFIX) {
@@ -616,7 +619,6 @@ fn collect_syncable_meta_files(
 
     for (rel_path, file_name, max_bytes) in [
         (SYNCABLE_META_BOOKMARKS, "bookmarks.json", MAX_SETTINGS_BYTES * 8),
-        (SYNCABLE_META_THEME, "theme.json", MAX_SETTINGS_BYTES),
         (SYNCABLE_META_SETTINGS, "settings.json", MAX_SETTINGS_BYTES),
     ] {
         let candidate = meta_dir.join(file_name);
@@ -841,11 +843,14 @@ fn read_remote_manifest(repo_dir: &Path, key: &MasterKey) -> Result<EncryptedMan
     let envelope = read_bounded_bytes(&path, MAX_MANIFEST_BYTES)
         .map_err(|e| format!("Failed to read manifest.enc from remote repository: {e}"))?;
     let plaintext = decrypt_envelope(key, MANIFEST_AAD, &envelope)?;
-    let manifest: EncryptedManifest = serde_json::from_slice(&plaintext)
+    let mut manifest: EncryptedManifest = serde_json::from_slice(&plaintext)
         .map_err(|e| format!("Corrupted decrypted manifest JSON: {e}"))?;
     if manifest.version != MANIFEST_VERSION {
         return Err(format!("Unsupported manifest version: {}", manifest.version));
     }
+    // Theme preferences are device-local; silently ignore legacy `.inktine/theme.json` entries
+    // from older snapshots instead of rejecting the manifest.
+    manifest.entries.remove(".inktine/theme.json");
     for (rel_path, entry) in &manifest.entries {
         if !is_allowed_sync_path(rel_path) {
             return Err(format!("Unsafe path rejected in remote manifest: {rel_path}"));
@@ -900,7 +905,6 @@ struct SyncCycleOutput {
     deleted_remote_files: Vec<String>,
     conflicts: Vec<InksyncConflictEntry>,
     bookmarks_changed: bool,
-    theme_changed: bool,
     snippets_changed: bool,
     vault_settings_changed: bool,
     total_synced_files: usize,
@@ -912,14 +916,11 @@ struct SyncCycleOutput {
 fn mark_meta_change(
     rel_path: &str,
     bookmarks_changed: &mut bool,
-    theme_changed: &mut bool,
     snippets_changed: &mut bool,
     vault_settings_changed: &mut bool,
 ) {
     if rel_path == SYNCABLE_META_BOOKMARKS {
         *bookmarks_changed = true;
-    } else if rel_path == SYNCABLE_META_THEME {
-        *theme_changed = true;
     } else if rel_path == SYNCABLE_META_SETTINGS {
         *vault_settings_changed = true;
     } else if rel_path.starts_with(SYNCABLE_META_SNIPPETS_PREFIX) {
@@ -936,12 +937,14 @@ fn execute_sync_cycle(
     self_writes: &SelfWriteRegistry,
     allow_local_file_protocol: bool,
     kdf_override: Option<KdfParams>,
+    preferred_object_format: Option<&str>,
 ) -> Result<SyncCycleOutput, String> {
     let repo_dir = shadow_repo_path(vault_root);
     ensure_shadow_repo(
         &repo_dir,
         &config.remote_url,
         &config.branch,
+        preferred_object_format,
         allow_local_file_protocol,
     )?;
 
@@ -953,7 +956,8 @@ fn execute_sync_cycle(
     )?;
 
     let mut local_state = load_local_sync_state(vault_root)?;
-    let (header, remote_manifest, initialized_remote) = if remote_tip.is_some() {
+    local_state.base_hashes.remove(".inktine/theme.json");
+    let (header, key, remote_manifest, initialized_remote) = if remote_tip.is_some() {
         checkout_remote_tip(&repo_dir, &config.branch, allow_local_file_protocol)?;
         let header = read_remote_header(&repo_dir)?;
         let key = derive_master_key(passphrase, &header.kdf)?;
@@ -962,7 +966,7 @@ fn execute_sync_cycle(
         if !local_state.vault_id.is_empty() && local_state.vault_id != header.vault_id {
             local_state.base_hashes.clear();
         }
-        (header, manifest, false)
+        (header, key, manifest, false)
     } else {
         // Fresh empty remote repository: initialize inksync.json and empty baseline manifest.
         validate_passphrase(passphrase)?;
@@ -973,16 +977,16 @@ fn execute_sync_cycle(
             cipher: String::from(INKSYNC_CIPHER_NAME),
             kdf,
         };
+        let key = derive_master_key(passphrase, &header.kdf)?;
         let manifest = EncryptedManifest {
             version: MANIFEST_VERSION,
             updated_at_ms: now_ms(),
             entries: BTreeMap::new(),
         };
         local_state.base_hashes.clear();
-        (header, manifest, true)
+        (header, key, manifest, true)
     };
 
-    let key = derive_master_key(passphrase, &header.kdf)?;
     let local_files = collect_local_vault_snapshot(vault_root)?;
 
     let mut all_paths: BTreeSet<String> = BTreeSet::new();
@@ -1004,7 +1008,6 @@ fn execute_sync_cycle(
     let mut deleted_remote_files = Vec::new();
     let mut conflicts = Vec::new();
     let mut bookmarks_changed = false;
-    let mut theme_changed = false;
     let mut snippets_changed = false;
     let mut vault_settings_changed = false;
     let mut manifest_changed = initialized_remote;
@@ -1047,7 +1050,6 @@ fn execute_sync_cycle(
                 mark_meta_change(
                     &rel_path,
                     &mut bookmarks_changed,
-                    &mut theme_changed,
                     &mut snippets_changed,
                     &mut vault_settings_changed,
                 );
@@ -1058,7 +1060,6 @@ fn execute_sync_cycle(
                     mark_meta_change(
                         &rel_path,
                         &mut bookmarks_changed,
-                        &mut theme_changed,
                         &mut snippets_changed,
                         &mut vault_settings_changed,
                     );
@@ -1100,7 +1101,6 @@ fn execute_sync_cycle(
                         mark_meta_change(
                             &rel_path,
                             &mut bookmarks_changed,
-                            &mut theme_changed,
                             &mut snippets_changed,
                             &mut vault_settings_changed,
                         );
@@ -1167,7 +1167,6 @@ fn execute_sync_cycle(
                 mark_meta_change(
                     &rel_path,
                     &mut bookmarks_changed,
-                    &mut theme_changed,
                     &mut snippets_changed,
                     &mut vault_settings_changed,
                 );
@@ -1224,7 +1223,6 @@ fn execute_sync_cycle(
         deleted_remote_files,
         conflicts,
         bookmarks_changed,
-        theme_changed,
         snippets_changed,
         vault_settings_changed,
         total_synced_files,
@@ -1232,6 +1230,13 @@ fn execute_sync_cycle(
         head_commit,
         new_state,
     })
+}
+
+fn is_hash_algorithm_mismatch_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("hash algorithm")
+        || lower.contains("mismatched algorithms")
+        || lower.contains("object format")
 }
 
 fn run_sync_with_retry(
@@ -1251,9 +1256,31 @@ fn run_sync_with_retry(
         self_writes,
         allow_local_file_protocol,
         kdf_override.clone(),
+        None,
     ) {
         Ok(out) => Ok(out),
         Err(first_err) => {
+            if is_hash_algorithm_mismatch_error(&first_err) {
+                let repo_dir = shadow_repo_path(vault_root);
+                let current_fmt = detect_repo_object_format(&repo_dir, allow_local_file_protocol)
+                    .unwrap_or_else(|| String::from("sha1"));
+                let alternate_fmt = if current_fmt == "sha256" {
+                    "sha1"
+                } else {
+                    "sha256"
+                };
+                return execute_sync_cycle(
+                    vault_root,
+                    config,
+                    passphrase,
+                    https_token,
+                    self_writes,
+                    allow_local_file_protocol,
+                    kdf_override,
+                    Some(alternate_fmt),
+                );
+            }
+
             let lower = first_err.to_ascii_lowercase();
             let is_non_ff = lower.contains("non-fast-forward")
                 || lower.contains("fetch first")
@@ -1267,6 +1294,7 @@ fn run_sync_with_retry(
                     self_writes,
                     allow_local_file_protocol,
                     kdf_override,
+                    None,
                 )
             } else {
                 Err(first_err)
@@ -1381,7 +1409,6 @@ pub fn setup_and_sync_inksync(
         deleted_remote_files: cycle.deleted_remote_files,
         conflicts: cycle.conflicts,
         bookmarks_changed: cycle.bookmarks_changed,
-        theme_changed: cycle.theme_changed,
         snippets_changed: cycle.snippets_changed,
         vault_settings_changed: cycle.vault_settings_changed,
         total_synced_files: cycle.total_synced_files,
@@ -1481,7 +1508,6 @@ pub fn sync_now_inksync(
                 deleted_remote_files: cycle.deleted_remote_files,
                 conflicts: cycle.conflicts,
                 bookmarks_changed: cycle.bookmarks_changed,
-                theme_changed: cycle.theme_changed,
                 snippets_changed: cycle.snippets_changed,
                 vault_settings_changed: cycle.vault_settings_changed,
                 total_synced_files: cycle.total_synced_files,
@@ -1592,17 +1618,24 @@ mod tests {
     fn init_bare_remote(dir: &Path) -> String {
         let clean_path = strip_windows_verbatim_prefix(&dir.to_string_lossy());
         let out = std::process::Command::new("git")
-            .args(["init", "--bare", "-b", "main"])
+            .args(["init", "--bare", "--object-format=sha1", "-b", "main"])
             .current_dir(&clean_path)
             .output()
             .unwrap();
         if !out.status.success() {
             let fallback = std::process::Command::new("git")
-                .args(["init", "--bare"])
+                .args(["init", "--bare", "-b", "main"])
                 .current_dir(&clean_path)
                 .output()
                 .unwrap();
-            assert!(fallback.status.success(), "git init --bare failed");
+            if !fallback.status.success() {
+                let legacy = std::process::Command::new("git")
+                    .args(["init", "--bare"])
+                    .current_dir(&clean_path)
+                    .output()
+                    .unwrap();
+                assert!(legacy.status.success(), "git init --bare failed");
+            }
         }
         let clean = clean_path.replace('\\', "/");
         if clean.starts_with('/') {
@@ -1634,10 +1667,10 @@ mod tests {
         assert!(is_allowed_sync_path("daily/2026-12-25.md"));
         assert!(is_allowed_sync_path("attachments/diagram.png"));
         assert!(is_allowed_sync_path(".inktine/bookmarks.json"));
-        assert!(is_allowed_sync_path(".inktine/theme.json"));
         assert!(is_allowed_sync_path(".inktine/settings.json"));
         assert!(is_allowed_sync_path(".inktine/snippets/custom.css"));
 
+        assert!(!is_allowed_sync_path(".inktine/theme.json"));
         assert!(!is_allowed_sync_path(".inktine/layout.json"));
         assert!(!is_allowed_sync_path(".inktine/inksync-config.json"));
         assert!(!is_allowed_sync_path(".inktine/inksync-state.json"));
@@ -1683,6 +1716,7 @@ mod tests {
             &self_writes,
             true,
             Some(KdfParams::generate_fast_for_test()),
+            None,
         )
         .unwrap();
         save_local_sync_state(&vault_a, &res_a1.new_state).unwrap();
@@ -1716,6 +1750,7 @@ mod tests {
             &self_writes,
             true,
             None,
+            None,
         );
         assert!(bad_pass.is_err());
         assert!(!vault_b.join("secret-journal.md").exists());
@@ -1728,6 +1763,7 @@ mod tests {
             None,
             &self_writes,
             true,
+            None,
             None,
         )
         .unwrap();
@@ -1755,6 +1791,7 @@ mod tests {
             &self_writes,
             true,
             None,
+            None,
         )
         .unwrap();
         save_local_sync_state(&vault_a, &res_a2.new_state).unwrap();
@@ -1768,6 +1805,7 @@ mod tests {
             None,
             &self_writes,
             true,
+            None,
             None,
         )
         .unwrap();
@@ -1793,6 +1831,7 @@ mod tests {
             &self_writes,
             true,
             None,
+            None,
         )
         .unwrap();
         save_local_sync_state(&vault_a, &res_a3.new_state).unwrap();
@@ -1806,11 +1845,77 @@ mod tests {
             &self_writes,
             true,
             None,
+            None,
         )
         .unwrap();
         save_local_sync_state(&vault_b, &res_b3.new_state).unwrap();
         assert!(res_b3.deleted_local_files.contains(&String::from("projects/plan.md")));
         assert!(!vault_b.join("projects/plan.md").exists());
+
+        let _ = fs::remove_dir_all(&remote_dir);
+        let _ = fs::remove_dir_all(&vault_a);
+        let _ = fs::remove_dir_all(&vault_b);
+    }
+
+    #[test]
+    fn auto_adapts_to_sha256_remote_repository() {
+        if check_git_available().is_err() {
+            return;
+        }
+
+        let remote_dir = make_temp_dir("remote-sha256");
+        let clean_path = strip_windows_verbatim_prefix(&remote_dir.to_string_lossy());
+        let init_out = std::process::Command::new("git")
+            .args(["init", "--bare", "--object-format=sha256", "-b", "main"])
+            .current_dir(&clean_path)
+            .output()
+            .unwrap();
+        if !init_out.status.success() {
+            let _ = fs::remove_dir_all(&remote_dir);
+            return;
+        }
+
+        let clean = clean_path.replace('\\', "/");
+        let remote_url = if clean.starts_with('/') {
+            format!("file://{clean}")
+        } else {
+            format!("file:///{clean}")
+        };
+
+        let vault_a = make_temp_dir("vault-sha256-a");
+        let vault_b = make_temp_dir("vault-sha256-b");
+        let cfg = test_config(&remote_url);
+        let self_writes = SelfWriteRegistry::default();
+        let passphrase = "sha256-remote-passphrase";
+
+        fs::write(vault_a.join("hello.md"), "SHA-256 remote note").unwrap();
+        let res_a = run_sync_with_retry(
+            &vault_a,
+            &cfg,
+            passphrase,
+            None,
+            &self_writes,
+            true,
+            Some(KdfParams::generate_fast_for_test()),
+        )
+        .unwrap();
+        assert!(res_a.pushed);
+
+        let res_b = run_sync_with_retry(
+            &vault_b,
+            &cfg,
+            passphrase,
+            None,
+            &self_writes,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res_b.pulled_files, vec![String::from("hello.md")]);
+        assert_eq!(
+            fs::read_to_string(vault_b.join("hello.md")).unwrap(),
+            "SHA-256 remote note"
+        );
 
         let _ = fs::remove_dir_all(&remote_dir);
         let _ = fs::remove_dir_all(&vault_a);

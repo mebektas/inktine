@@ -41,6 +41,15 @@ pub struct ParsedWikilink {
     pub byte_end: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedProperty {
+    pub key_lower: String,
+    pub value_lower: String,
+    pub line_number: usize,
+    pub line_text: String,
+    pub offset: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct IndexedDocument {
     pub relative_path: String,
@@ -52,6 +61,7 @@ pub struct IndexedDocument {
     pub content_lower: String,
     pub modified_ms: Option<u64>,
     pub tags: Vec<String>,
+    pub properties: Vec<IndexedProperty>,
     pub headings: Vec<IndexedHeading>,
     pub outgoing_links: Vec<ParsedWikilink>,
 }
@@ -496,6 +506,118 @@ pub fn extract_wikilinks(markdown: &str) -> Vec<ParsedWikilink> {
     links
 }
 
+fn strip_yaml_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+fn extract_frontmatter_properties(content: &str) -> Vec<IndexedProperty> {
+    let lines = split_lines_with_offsets(content);
+    let Some(first) = lines.first() else {
+        return Vec::new();
+    };
+    if first.text.trim_start_matches('\u{feff}').trim() != "---" {
+        return Vec::new();
+    }
+
+    let mut closing_idx = None;
+    for (idx, slice) in lines.iter().enumerate().skip(1) {
+        let trimmed = slice.text.trim();
+        if trimmed == "---" || trimmed == "..." {
+            closing_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(end_idx) = closing_idx else {
+        return Vec::new();
+    };
+
+    let mut props: Vec<IndexedProperty> = Vec::new();
+    let mut current_list_key: Option<(String, usize)> = None;
+
+    for slice in &lines[1..end_idx] {
+        let raw_line = slice.text;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let indented = raw_line.starts_with(' ') || raw_line.starts_with('\t');
+        if let Some(item_rest) = trimmed.strip_prefix("- ")
+            && let Some((ref key_lower, prop_idx)) = current_list_key
+        {
+            let clean_item = strip_yaml_quotes(item_rest).to_lowercase();
+            if !clean_item.is_empty() {
+                if let Some(existing) = props.get_mut(prop_idx) {
+                    if !existing.value_lower.is_empty() {
+                        existing.value_lower.push(' ');
+                    }
+                    existing.value_lower.push_str(&clean_item);
+                } else {
+                    props.push(IndexedProperty {
+                        key_lower: key_lower.clone(),
+                        value_lower: clean_item,
+                        line_number: slice.line_number,
+                        line_text: raw_line.to_owned(),
+                        offset: slice.utf16_start,
+                    });
+                }
+            }
+            continue;
+        }
+
+        if indented {
+            continue;
+        }
+
+        current_list_key = None;
+        let Some((raw_key, raw_val)) = raw_line.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty() || key.contains(' ') {
+            continue;
+        }
+        let key_lower = key.to_lowercase();
+        let val_trimmed = raw_val.trim();
+
+        let value_lower = if val_trimmed.starts_with('[') && val_trimmed.ends_with(']') {
+            let inner = &val_trimmed[1..val_trimmed.len() - 1];
+            inner
+                .split(',')
+                .map(strip_yaml_quotes)
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            strip_yaml_quotes(val_trimmed).to_lowercase()
+        };
+
+        let prop_idx = props.len();
+        props.push(IndexedProperty {
+            key_lower: key_lower.clone(),
+            value_lower,
+            line_number: slice.line_number,
+            line_text: raw_line.to_owned(),
+            offset: slice.utf16_start,
+        });
+
+        if val_trimmed.is_empty() {
+            current_list_key = Some((key_lower, prop_idx));
+        }
+    }
+
+    props
+}
+
 fn build_indexed_document(
     relative_path: String,
     content: String,
@@ -507,6 +629,7 @@ fn build_indexed_document(
     let path_no_ext_lower = strip_markdown_extension(&relative_path).to_lowercase();
     let content_lower = content.to_lowercase();
     let tags = extract_markdown_tags(&content);
+    let properties = extract_frontmatter_properties(&content);
     let headings = extract_headings(&content);
     let outgoing_links = extract_wikilinks(&content);
 
@@ -520,6 +643,7 @@ fn build_indexed_document(
         content_lower,
         modified_ms,
         tags,
+        properties,
         headings,
         outgoing_links,
     }
@@ -779,9 +903,14 @@ impl VaultIndex {
             .map(|s| s.trim().trim_start_matches('#').to_lowercase())
             .filter(|s| !s.is_empty())
             .or(parsed.tag_filter);
+        let property_filters = parsed.property_filters;
         let needle = parsed.text;
 
-        if needle.is_empty() && effective_path.is_none() && effective_tag.is_none() {
+        if needle.is_empty()
+            && effective_path.is_none()
+            && effective_tag.is_none()
+            && property_filters.is_empty()
+        {
             return Ok(VaultSearchResponse::default());
         }
 
@@ -818,22 +947,55 @@ impl VaultIndex {
                 continue;
             }
 
-            // Filter-only query (e.g. `tag:rust` or `path:notes` without text needle)
+            let mut matched_property: Option<&IndexedProperty> = None;
+            if !property_filters.is_empty() {
+                let mut all_matched = true;
+                for filter in &property_filters {
+                    let hit = doc.properties.iter().find(|prop| {
+                        prop.key_lower == filter.key_lower
+                            && match filter.value_lower {
+                                Some(ref expected) => prop.value_lower.contains(expected),
+                                None => true,
+                            }
+                    });
+                    if let Some(prop) = hit {
+                        if matched_property.is_none() {
+                            matched_property = Some(prop);
+                        }
+                    } else {
+                        all_matched = false;
+                        break;
+                    }
+                }
+                if !all_matched {
+                    continue;
+                }
+            }
+
+            // Filter-only query (e.g. `tag:rust`, `path:notes`, or `prop:status=done` without text needle)
             if needle.is_empty() {
                 if files.len() >= max_files {
                     truncated = true;
                     break;
                 }
-                let preview = doc.content.lines().next().unwrap_or_default().to_owned();
+                let (line_number, preview, offset) = if let Some(prop) = matched_property {
+                    (prop.line_number, prop.line_text.clone(), prop.offset)
+                } else {
+                    (
+                        1,
+                        doc.content.lines().next().unwrap_or_default().to_owned(),
+                        0,
+                    )
+                };
                 files.push(SearchFileResult {
                     relative_path: doc.relative_path.clone(),
                     name: doc.name.clone(),
                     matches: vec![SearchLineMatch {
-                        line_number: 1,
+                        line_number,
                         line_text: preview,
                         match_start: 0,
                         match_end: 0,
-                        offset: 0,
+                        offset,
                     }],
                     total_matches: 1,
                 });
@@ -1374,32 +1536,115 @@ fn format_rewritten_target(
     }
 }
 
+struct PropertySearchFilter {
+    key_lower: String,
+    value_lower: Option<String>,
+}
+
 struct ParsedSearchOperators {
     path_filter: Option<String>,
     tag_filter: Option<String>,
+    property_filters: Vec<PropertySearchFilter>,
     text: String,
+}
+
+fn tokenize_search_query(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes: Option<char> = None;
+
+    for ch in raw.chars() {
+        match in_quotes {
+            Some(q) if ch == q => {
+                in_quotes = None;
+                current.push(ch);
+            }
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                in_quotes = Some(ch);
+                current.push(ch);
+            }
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn parse_property_operator_body(raw_body: &str) -> Option<PropertySearchFilter> {
+    let body = raw_body.trim();
+    if body.is_empty() {
+        return None;
+    }
+
+    let split = body.split_once('=').or_else(|| body.split_once(':'));
+    if let Some((raw_key, raw_val)) = split {
+        let key = raw_key.trim().trim_matches('"').trim_matches('\'');
+        if key.is_empty() {
+            return None;
+        }
+        let val = strip_yaml_quotes(raw_val).trim();
+        let value_lower = if val.is_empty() {
+            None
+        } else {
+            Some(val.to_lowercase())
+        };
+        return Some(PropertySearchFilter {
+            key_lower: key.to_lowercase(),
+            value_lower,
+        });
+    }
+
+    let key = body.trim_matches('"').trim_matches('\'');
+    if key.is_empty() {
+        return None;
+    }
+    Some(PropertySearchFilter {
+        key_lower: key.to_lowercase(),
+        value_lower: None,
+    })
 }
 
 fn parse_search_operators(raw: &str) -> ParsedSearchOperators {
     let mut path_filter: Option<String> = None;
     let mut tag_filter: Option<String> = None;
+    let mut property_filters: Vec<PropertySearchFilter> = Vec::new();
     let mut remaining = Vec::new();
 
-    for token in raw.split_whitespace() {
+    for token in tokenize_search_query(raw) {
         let lower = token.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("path:") {
             let val = &token[5..];
             if !rest.is_empty() {
-                path_filter = Some(val.trim_matches('"').to_lowercase());
+                path_filter = Some(strip_yaml_quotes(val).to_lowercase());
                 continue;
             }
         }
         if let Some(rest) = lower.strip_prefix("tag:") {
-            let val = token[4..].trim_matches('"').trim_start_matches('#');
+            let val = strip_yaml_quotes(&token[4..]).trim_start_matches('#');
             if !rest.is_empty() && !val.is_empty() {
                 tag_filter = Some(val.to_lowercase());
                 continue;
             }
+        }
+        if lower.starts_with("prop:")
+            && let Some(filter) = parse_property_operator_body(&token[5..])
+        {
+            property_filters.push(filter);
+            continue;
+        }
+        if lower.starts_with("property:")
+            && let Some(filter) = parse_property_operator_body(&token[9..])
+        {
+            property_filters.push(filter);
+            continue;
         }
         remaining.push(token);
     }
@@ -1407,6 +1652,7 @@ fn parse_search_operators(raw: &str) -> ParsedSearchOperators {
     ParsedSearchOperators {
         path_filter,
         tag_filter,
+        property_filters,
         text: remaining.join(" "),
     }
 }
@@ -1589,6 +1835,66 @@ Heading link [[#Local Heading]] works too.
             updated,
             "Check [[NewNote]] and [[NewNote#Old|My Alias]]!\n"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn searches_with_frontmatter_property_operators() {
+        let root = make_temp_vault("prop-search");
+        fs::write(
+            root.join("task-done.md"),
+            "---\nstatus: Done\npriority: high\nauthors:\n  - Ada\n  - Grace\n---\nShipped Inksync release.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("task-wip.md"),
+            "---\nstatus: \"In Progress\"\npriority: low\nreviewers: [Linus, Ken]\n---\nWorking on diagram studio.\n",
+        )
+        .unwrap();
+        fs::write(root.join("plain.md"), "# No frontmatter\nstatus: Done\n").unwrap();
+
+        let mut index = VaultIndex::default();
+        index.rebuild(&root, &VaultSettings::default());
+
+        // Key-only match ignores body text that lacks YAML frontmatter
+        let by_key = index
+            .search(&VaultSearchQuery {
+                query: "prop:status".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_key.total_files, 2);
+
+        // Key=value and quoted value with spaces via `property:` alias
+        let by_quoted = index
+            .search(&VaultSearchQuery {
+                query: "property:status=\"in progress\"".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_quoted.total_files, 1);
+        assert_eq!(by_quoted.files[0].relative_path, "task-wip.md");
+        assert_eq!(by_quoted.files[0].matches[0].line_number, 2);
+
+        // Multi-line YAML list + inline YAML array + combined prop + text
+        let by_list = index
+            .search(&VaultSearchQuery {
+                query: "prop:authors=ada prop:priority:high Inksync".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_list.total_files, 1);
+        assert_eq!(by_list.files[0].relative_path, "task-done.md");
+
+        let by_inline_array = index
+            .search(&VaultSearchQuery {
+                query: "prop:reviewers=linus".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_inline_array.total_files, 1);
+        assert_eq!(by_inline_array.files[0].relative_path, "task-wip.md");
 
         let _ = fs::remove_dir_all(&root);
     }

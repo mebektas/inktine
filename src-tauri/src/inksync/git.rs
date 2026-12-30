@@ -2,11 +2,16 @@ use crate::security::strip_windows_verbatim_prefix;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_REMOTE_URL_CHARS: usize = 1024;
 const MAX_BRANCH_CHARS: usize = 128;
+const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const NETWORK_GIT_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[cfg(target_os = "windows")]
 fn configure_hidden_windows_command(cmd: &mut Command) {
@@ -159,6 +164,13 @@ pub struct GitOutput {
     pub success: bool,
 }
 
+fn git_timeout_for_args(args: &[&str]) -> Duration {
+    match args.first().copied() {
+        Some("fetch" | "push" | "ls-remote" | "clone") => NETWORK_GIT_TIMEOUT,
+        _ => LOCAL_GIT_TIMEOUT,
+    }
+}
+
 pub fn run_git_raw(
     repo_dir: &Path,
     args: &[&str],
@@ -189,8 +201,19 @@ pub fn run_git_raw(
         ])
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never");
+
+    // Prevent OpenSSH from hanging indefinitely waiting for interactive passphrase
+    // or unknown host-key confirmation on `/dev/tty`.
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=2",
+        );
+    }
 
     // Pass HTTPS PAT via Git environment config (never in argv, never persisted in .git/config).
     if let Some(token) = https_token
@@ -204,14 +227,61 @@ pub fn run_git_raw(
 
     configure_hidden_windows_command(&mut cmd);
 
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to execute git: {e}"))?;
 
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let timeout = git_timeout_for_args(args);
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(format!(
+                        "Git command timed out after {}s. Check your network, SSH key (ssh-agent), or HTTPS token.",
+                        timeout.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed while waiting for git process: {err}"));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_reader.join().unwrap_or_default();
+    let stderr_bytes = stderr_reader.join().unwrap_or_default();
+
     Ok(GitOutput {
-        stdout: redact_secrets(&String::from_utf8_lossy(&out.stdout), https_token),
-        stderr: redact_secrets(&String::from_utf8_lossy(&out.stderr), https_token),
-        success: out.status.success(),
+        stdout: redact_secrets(&String::from_utf8_lossy(&stdout_bytes), https_token),
+        stderr: redact_secrets(&String::from_utf8_lossy(&stderr_bytes), https_token),
+        success: status.success(),
     })
 }
 
@@ -235,10 +305,34 @@ pub fn run_git_checked(
     Err(detail)
 }
 
+pub fn detect_repo_object_format(
+    repo_dir: &Path,
+    allow_local_file_protocol: bool,
+) -> Option<String> {
+    if !repo_dir.join(".git").exists() {
+        return None;
+    }
+    let out = run_git_raw(
+        repo_dir,
+        &["rev-parse", "--show-object-format"],
+        None,
+        allow_local_file_protocol,
+    )
+    .ok()?;
+    if out.success {
+        let fmt = out.stdout.trim().to_ascii_lowercase();
+        if fmt == "sha1" || fmt == "sha256" {
+            return Some(fmt);
+        }
+    }
+    None
+}
+
 pub fn ensure_shadow_repo(
     repo_dir: &Path,
     remote_url: &str,
     branch: &str,
+    preferred_object_format: Option<&str>,
     allow_local_file_protocol: bool,
 ) -> Result<(), String> {
     if !repo_dir.exists() {
@@ -246,22 +340,43 @@ pub fn ensure_shadow_repo(
             .map_err(|e| format!("Failed to create Inksync shadow repository directory: {e}"))?;
     }
 
+    if let Some(target_fmt) = preferred_object_format
+        && repo_dir.join(".git").exists()
+        && let Some(current_fmt) = detect_repo_object_format(repo_dir, allow_local_file_protocol)
+        && !current_fmt.eq_ignore_ascii_case(target_fmt)
+    {
+        fs::remove_dir_all(repo_dir)
+            .map_err(|e| format!("Failed to reset shadow repository for {target_fmt}: {e}"))?;
+        fs::create_dir_all(repo_dir)
+            .map_err(|e| format!("Failed to recreate shadow repository directory: {e}"))?;
+    }
+
     if !repo_dir.join(".git").exists() {
-        let init_try = run_git_raw(
+        let init_fmt = preferred_object_format.unwrap_or("sha1");
+        let fmt_arg = format!("--object-format={init_fmt}");
+        let init_with_fmt = run_git_raw(
             repo_dir,
-            &["init", "-b", branch],
+            &["init", &fmt_arg, "-b", branch],
             None,
             allow_local_file_protocol,
         )?;
-        if !init_try.success {
-            run_git_checked(repo_dir, &["init"], None, allow_local_file_protocol)?;
-            let head_ref = format!("refs/heads/{branch}");
-            let _ = run_git_raw(
+        if !init_with_fmt.success {
+            let init_try = run_git_raw(
                 repo_dir,
-                &["symbolic-ref", "HEAD", &head_ref],
+                &["init", "-b", branch],
                 None,
                 allow_local_file_protocol,
-            );
+            )?;
+            if !init_try.success {
+                run_git_checked(repo_dir, &["init"], None, allow_local_file_protocol)?;
+                let head_ref = format!("refs/heads/{branch}");
+                let _ = run_git_raw(
+                    repo_dir,
+                    &["symbolic-ref", "HEAD", &head_ref],
+                    None,
+                    allow_local_file_protocol,
+                );
+            }
         }
     }
 

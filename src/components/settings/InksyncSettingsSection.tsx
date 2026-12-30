@@ -32,6 +32,21 @@ export interface InksyncSettingsSectionProps {
   onOpenConflictFile: (relativePath: string) => void;
 }
 
+const INTERVAL_PRESETS = [0, 1, 5, 10, 15, 30] as const;
+const MAX_CUSTOM_INTERVAL_MINUTES = 1440;
+
+function isIntervalPreset(minutes: number): boolean {
+  return (INTERVAL_PRESETS as readonly number[]).includes(minutes);
+}
+
+function clampCustomInterval(raw: string): number {
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return 1;
+  }
+  return Math.min(parsed, MAX_CUSTOM_INTERVAL_MINUTES);
+}
+
 function formatSyncTimestamp(ms?: number): string {
   if (!ms) {
     return "Never synced yet";
@@ -68,6 +83,8 @@ export function InksyncSettingsSection({
   const [rememberPassphrase, setRememberPassphrase] = useState(true);
   const [autoSyncOnOpen, setAutoSyncOnOpen] = useState(true);
   const [autoSyncInterval, setAutoSyncInterval] = useState<number>(5);
+  const [setupCustomMode, setSetupCustomMode] = useState(false);
+  const [setupCustomMinutes, setSetupCustomMinutes] = useState("2");
   const [backupAck, setBackupAck] = useState(false);
 
   // Connected state controls
@@ -75,6 +92,8 @@ export function InksyncSettingsSection({
   const [unlockRemember, setUnlockRemember] = useState(true);
   const [deviceName, setDeviceName] = useState("");
   const [newToken, setNewToken] = useState("");
+  const [prefsCustomMode, setPrefsCustomMode] = useState(false);
+  const [prefsCustomMinutes, setPrefsCustomMinutes] = useState("2");
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
@@ -85,15 +104,40 @@ export function InksyncSettingsSection({
     }
   }, [onRefreshStatus, status, vault]);
 
+  const statusDeviceName = status?.config.deviceName;
+  const statusAuthMode = status?.config.authMode;
+  const statusAutoSyncOnOpen = status?.config.autoSyncOnOpen;
+  const statusIntervalMinutes = status?.config.autoSyncIntervalMinutes;
+
   useEffect(() => {
-    if (!status) {
+    if (statusDeviceName !== undefined) {
+      setDeviceName(statusDeviceName);
+    }
+  }, [statusDeviceName]);
+
+  useEffect(() => {
+    if (statusAuthMode !== undefined) {
+      setAuthMode(statusAuthMode);
+    }
+  }, [statusAuthMode]);
+
+  useEffect(() => {
+    if (statusAutoSyncOnOpen !== undefined) {
+      setAutoSyncOnOpen(statusAutoSyncOnOpen);
+    }
+  }, [statusAutoSyncOnOpen]);
+
+  useEffect(() => {
+    if (statusIntervalMinutes === undefined) {
       return;
     }
-    setDeviceName(status.config.deviceName);
-    setAuthMode(status.config.authMode);
-    setAutoSyncOnOpen(status.config.autoSyncOnOpen);
-    setAutoSyncInterval(status.config.autoSyncIntervalMinutes);
-  }, [status]);
+    setAutoSyncInterval(statusIntervalMinutes);
+    const isCustom = !isIntervalPreset(statusIntervalMinutes);
+    setPrefsCustomMode(isCustom);
+    if (isCustom) {
+      setPrefsCustomMinutes(String(statusIntervalMinutes));
+    }
+  }, [statusIntervalMinutes]);
 
   const activeError = localError ?? errorMessage ?? status?.config.lastError ?? null;
 
@@ -133,7 +177,9 @@ export function InksyncSettingsSection({
         passphrase,
         rememberPassphrase,
         autoSyncOnOpen,
-        autoSyncIntervalMinutes: autoSyncInterval,
+        autoSyncIntervalMinutes: setupCustomMode
+          ? clampCustomInterval(setupCustomMinutes)
+          : autoSyncInterval,
         deviceName: null,
       });
       setPassphrase("");
@@ -364,20 +410,47 @@ export function InksyncSettingsSection({
 
             <div className="inksync-field">
               <label htmlFor="inksync-init-interval" className="inksync-label">
-                Background Auto-Sync
+                Auto-Sync Delay After Edit
               </label>
-              <select
-                id="inksync-init-interval"
-                className="settings-select inksync-input"
-                value={autoSyncInterval}
-                disabled={syncing}
-                onChange={(e) => setAutoSyncInterval(Number(e.target.value))}
-              >
-                <option value={0}>Manual only</option>
-                <option value={5}>Every 5 minutes</option>
-                <option value={15}>Every 15 minutes</option>
-                <option value={30}>Every 30 minutes</option>
-              </select>
+              <div className="inksync-interval-control">
+                <select
+                  id="inksync-init-interval"
+                  className="settings-select inksync-input"
+                  value={setupCustomMode ? "custom" : String(autoSyncInterval)}
+                  disabled={syncing}
+                  onChange={(e) => {
+                    if (e.target.value === "custom") {
+                      setSetupCustomMode(true);
+                      return;
+                    }
+                    setSetupCustomMode(false);
+                    setAutoSyncInterval(Number(e.target.value));
+                  }}
+                >
+                  <option value="0">Manual only</option>
+                  <option value="1">1 minute</option>
+                  <option value="5">5 minutes</option>
+                  <option value="10">10 minutes</option>
+                  <option value="15">15 minutes</option>
+                  <option value="30">30 minutes</option>
+                  <option value="custom">Custom...</option>
+                </select>
+                {setupCustomMode && (
+                  <div className="inksync-custom-minutes">
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_CUSTOM_INTERVAL_MINUTES}
+                      className="settings-text-input inksync-custom-input"
+                      aria-label="Custom sync delay in minutes"
+                      value={setupCustomMinutes}
+                      disabled={syncing}
+                      onChange={(e) => setSetupCustomMinutes(e.target.value)}
+                    />
+                    <span className="inksync-unit">min</span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -588,26 +661,84 @@ export function InksyncSettingsSection({
             <SettingRow
               settingId="inksync.interval"
               highlighted={false}
-              label="Background Sync Interval"
+              label="Auto-Sync Delay After Edit"
               htmlFor="inksync-interval-select"
-              hint="Periodically sync in the background while unlocked. Only modified files are re-encrypted."
+              hint="Countdown starts after each local save and resets while you keep editing. Only modified files are re-encrypted."
             >
-              <select
-                id="inksync-interval-select"
-                className="settings-select"
-                value={status.config.autoSyncIntervalMinutes}
-                disabled={savingPrefs}
-                onChange={(e) => {
-                  void handleSavePreferences({
-                    autoSyncIntervalMinutes: Number(e.target.value),
-                  });
-                }}
-              >
-                <option value={0}>Manual only</option>
-                <option value={5}>Every 5 minutes</option>
-                <option value={15}>Every 15 minutes</option>
-                <option value={30}>Every 30 minutes</option>
-              </select>
+              <div className="inksync-interval-control">
+                <select
+                  id="inksync-interval-select"
+                  className="settings-select"
+                  value={
+                    prefsCustomMode
+                      ? "custom"
+                      : String(status.config.autoSyncIntervalMinutes)
+                  }
+                  disabled={savingPrefs}
+                  onChange={(e) => {
+                    if (e.target.value === "custom") {
+                      setPrefsCustomMode(true);
+                      const fallback =
+                        status.config.autoSyncIntervalMinutes > 0
+                          ? status.config.autoSyncIntervalMinutes
+                          : 2;
+                      setPrefsCustomMinutes(String(fallback));
+                      return;
+                    }
+                    setPrefsCustomMode(false);
+                    void handleSavePreferences({
+                      autoSyncIntervalMinutes: Number(e.target.value),
+                    });
+                  }}
+                >
+                  <option value="0">Manual only</option>
+                  <option value="1">1 minute</option>
+                  <option value="5">5 minutes</option>
+                  <option value="10">10 minutes</option>
+                  <option value="15">15 minutes</option>
+                  <option value="30">30 minutes</option>
+                  <option value="custom">Custom...</option>
+                </select>
+                {prefsCustomMode && (
+                  <div className="inksync-custom-minutes">
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_CUSTOM_INTERVAL_MINUTES}
+                      className="settings-text-input inksync-custom-input"
+                      aria-label="Custom sync delay in minutes"
+                      value={prefsCustomMinutes}
+                      disabled={savingPrefs}
+                      onChange={(e) => setPrefsCustomMinutes(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          const mins = clampCustomInterval(prefsCustomMinutes);
+                          setPrefsCustomMinutes(String(mins));
+                          void handleSavePreferences({
+                            autoSyncIntervalMinutes: mins,
+                          });
+                        }
+                      }}
+                    />
+                    <span className="inksync-unit">min</span>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={savingPrefs}
+                      onClick={() => {
+                        const mins = clampCustomInterval(prefsCustomMinutes);
+                        setPrefsCustomMinutes(String(mins));
+                        void handleSavePreferences({
+                          autoSyncIntervalMinutes: mins,
+                        });
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
+              </div>
             </SettingRow>
 
             <SettingRow

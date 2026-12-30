@@ -726,8 +726,85 @@
   animation: inksync-spin 1.1s linear infinite;
 }
 
-.sidebar-footer-btn.is-error {
+.inksync-corner-btn {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: calc(var(--z-overlay) + 2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+  background-color: var(--bg-surface-2);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+  opacity: 0.78;
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+
+.inksync-corner-btn:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--text-bright);
+  background-color: var(--bg-elevated);
+}
+
+.inksync-corner-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.inksync-corner-btn.is-setup,
+.inksync-corner-btn.is-muted {
+  opacity: 0.56;
+}
+
+.inksync-corner-btn.is-setup:hover,
+.inksync-corner-btn.is-muted:hover {
+  opacity: 1;
+}
+
+.inksync-corner-btn.is-synced {
+  opacity: 0.84;
+  color: var(--text-primary);
+}
+
+.inksync-corner-btn.is-pending {
+  opacity: 0.96;
+  color: var(--text-bright);
+  background-color: var(--bg-elevated);
+}
+
+.inksync-corner-btn.is-syncing {
+  opacity: 1;
+  color: var(--text-bright);
+  background-color: var(--bg-elevated);
+}
+
+.inksync-corner-btn.is-locked {
+  opacity: 0.96;
+  color: var(--text-bright);
+  background-color: var(--accent-muted);
+}
+
+.inksync-corner-btn.is-error {
+  opacity: 1;
   color: var(--danger);
+  background-color: var(--danger-bg);
+}
+
+.inksync-corner-icon {
+  flex-shrink: 0;
+}
+
+.inksync-corner-countdown {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .inksync-action-btn {
@@ -911,6 +988,29 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.inksync-interval-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.inksync-custom-minutes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inksync-custom-input {
+  width: 72px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inksync-unit {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 
 .inksync-conflict-list {

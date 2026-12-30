@@ -1,8 +1,29 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::thread;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 const KEYRING_SERVICE: &str = "com.inktine.app.inksync";
+const KEYRING_OP_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn run_with_timeout<T: Send + 'static>(
+    op: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(op());
+    });
+    match rx.recv_timeout(KEYRING_OP_TIMEOUT) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(String::from("OS keyring timed out (keyring may be locked)"))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(String::from("OS keyring worker terminated unexpectedly"))
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretKind {
@@ -56,32 +77,39 @@ impl InksyncSecretCache {
 
 pub fn store_os_secret(vault_key: &str, kind: SecretKind, value: &str) -> Result<(), String> {
     let account = kind.account_key(vault_key);
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
-        .map_err(|e| format!("OS keyring unavailable: {e}"))?;
-    entry
-        .set_password(value)
-        .map_err(|e| format!("Failed to save secret in OS keyring: {e}"))
+    let owned_value = Zeroizing::new(value.to_owned());
+    run_with_timeout(move || {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
+            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        entry
+            .set_password(owned_value.as_str())
+            .map_err(|e| format!("Failed to save secret in OS keyring: {e}"))
+    })
 }
 
 pub fn load_os_secret(vault_key: &str, kind: SecretKind) -> Result<Option<Zeroizing<String>>, String> {
     let account = kind.account_key(vault_key);
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
-        .map_err(|e| format!("OS keyring unavailable: {e}"))?;
-    match entry.get_password() {
-        Ok(secret) => Ok(Some(Zeroizing::new(secret))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(err) => Err(format!("Failed to read secret from OS keyring: {err}")),
-    }
+    run_with_timeout(move || {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
+            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        match entry.get_password() {
+            Ok(secret) => Ok(Some(Zeroizing::new(secret))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(format!("Failed to read secret from OS keyring: {err}")),
+        }
+    })
 }
 
 pub fn delete_os_secret(vault_key: &str, kind: SecretKind) -> Result<(), String> {
     let account = kind.account_key(vault_key);
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
-        .map_err(|e| format!("OS keyring unavailable: {e}"))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(err) => Err(format!("Failed to remove secret from OS keyring: {err}")),
-    }
+    run_with_timeout(move || {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
+            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(format!("Failed to remove secret from OS keyring: {err}")),
+        }
+    })
 }
 
 pub fn resolve_secret(

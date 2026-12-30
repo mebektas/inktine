@@ -382,7 +382,6 @@ export interface InksyncRunResult {
   deletedRemoteFiles: string[];
   conflicts: InksyncConflictEntry[];
   bookmarksChanged: boolean;
-  themeChanged: boolean;
   snippetsChanged: boolean;
   vaultSettingsChanged: boolean;
   totalSyncedFiles: number;

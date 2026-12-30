@@ -53,12 +53,25 @@ fn restore_main_window_state(app: &tauri::App) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn configure_linux_prgname() {
+    // Must run before GTK/Tao initializes so Wayland xdg_toplevel `app_id`
+    // consistently resolves to `inktine` (matching `inktine.desktop`) across dev, AppImage, and .deb.
+    gtk::glib::set_prgname(Some("inktine"));
+    gtk::glib::set_application_name("inktine");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    configure_linux_prgname();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            gtk::Window::set_default_icon_name("inktine");
             restore_main_window_state(app);
             Ok(())
         })

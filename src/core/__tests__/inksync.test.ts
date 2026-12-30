@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { formatInksyncSummary } from "../../hooks/useInksync";
+import {
+  computeCountdownMinutes,
+  formatInksyncSummary,
+} from "../../hooks/useInksync";
 import type { InksyncRunResult, InksyncStatus } from "../../types/vault";
 import {
   SETTINGS_SECTIONS,
@@ -37,7 +40,6 @@ function makeRunResult(overrides: Partial<InksyncRunResult> = {}): InksyncRunRes
     deletedRemoteFiles: [],
     conflicts: [],
     bookmarksChanged: false,
-    themeChanged: false,
     snippetsChanged: false,
     vaultSettingsChanged: false,
     totalSyncedFiles: 12,
@@ -87,5 +89,17 @@ describe("Inksync catalog and summary helpers", () => {
         }),
       ),
     ).toBe("Inksync: 2 uploaded, 1 downloaded, 1 removed, 1 conflict copy saved");
+  });
+
+  it("computes remaining countdown minutes for auto-sync badge", () => {
+    const base = 1_700_000_000_000;
+    expect(computeCountdownMinutes(null, base)).toBeNull();
+    expect(computeCountdownMinutes(base + 5 * 60_000, base)).toBe(5);
+    expect(computeCountdownMinutes(base + 10 * 60_000, base)).toBe(10);
+    expect(computeCountdownMinutes(base + 4 * 60_000 + 1_000, base)).toBe(5);
+    expect(computeCountdownMinutes(base + 4 * 60_000, base)).toBe(4);
+    expect(computeCountdownMinutes(base + 15_000, base)).toBe(1);
+    expect(computeCountdownMinutes(base, base)).toBe(0);
+    expect(computeCountdownMinutes(base - 1_000, base)).toBe(0);
   });
 });
