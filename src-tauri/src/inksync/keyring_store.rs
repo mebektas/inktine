@@ -1,11 +1,49 @@
 use std::collections::HashMap;
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
 const KEYRING_SERVICE: &str = "com.inktine.app.inksync";
 const KEYRING_OP_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn build_platform_store() -> Result<Arc<keyring_core::CredentialStore>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let config = HashMap::from([("connect-timeout", "3")]);
+        let store: Arc<keyring_core::CredentialStore> =
+            dbus_secret_service_keyring_store::Store::new_with_configuration(&config)
+                .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        Ok(store)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let store: Arc<keyring_core::CredentialStore> =
+            apple_native_keyring_store::keychain::Store::new()
+                .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        Ok(store)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let store: Arc<keyring_core::CredentialStore> =
+            windows_native_keyring_store::Store::new()
+                .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        Ok(store)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        Err(String::from("OS keyring is not supported on this platform"))
+    }
+}
+
+fn open_entry(account: &str) -> Result<keyring_core::Entry, String> {
+    if keyring_core::get_default_store().is_none() {
+        let store = build_platform_store()?;
+        keyring_core::set_default_store(store);
+    }
+    keyring_core::Entry::new(KEYRING_SERVICE, account)
+        .map_err(|e| format!("OS keyring unavailable: {e}"))
+}
 
 fn run_with_timeout<T: Send + 'static>(
     op: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -79,8 +117,7 @@ pub fn store_os_secret(vault_key: &str, kind: SecretKind, value: &str) -> Result
     let account = kind.account_key(vault_key);
     let owned_value = Zeroizing::new(value.to_owned());
     run_with_timeout(move || {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
-            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        let entry = open_entry(&account)?;
         entry
             .set_password(owned_value.as_str())
             .map_err(|e| format!("Failed to save secret in OS keyring: {e}"))
@@ -90,11 +127,10 @@ pub fn store_os_secret(vault_key: &str, kind: SecretKind, value: &str) -> Result
 pub fn load_os_secret(vault_key: &str, kind: SecretKind) -> Result<Option<Zeroizing<String>>, String> {
     let account = kind.account_key(vault_key);
     run_with_timeout(move || {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
-            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        let entry = open_entry(&account)?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(Zeroizing::new(secret))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(err) => Err(format!("Failed to read secret from OS keyring: {err}")),
         }
     })
@@ -103,10 +139,9 @@ pub fn load_os_secret(vault_key: &str, kind: SecretKind) -> Result<Option<Zeroiz
 pub fn delete_os_secret(vault_key: &str, kind: SecretKind) -> Result<(), String> {
     let account = kind.account_key(vault_key);
     run_with_timeout(move || {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
-            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+        let entry = open_entry(&account)?;
         match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(err) => Err(format!("Failed to remove secret from OS keyring: {err}")),
         }
     })
