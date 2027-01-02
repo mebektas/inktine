@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.check.outputs.version }}
+      display_version: ${{ steps.check.outputs.display_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -51,16 +52,20 @@ jobs:
             exit 1
           fi
 
+          # Strip trailing .0 patch only for human-facing labels (e.g. 1.0.0 -> 1.0)
+          DISPLAY_VER="${PKG_VER%.0}"
+
           if [[ "${REF_TYPE}" == "tag" ]]; then
             TAG_VER="${REF_NAME#v}"
             echo "git tag version:        ${TAG_VER}"
-            if [[ "${TAG_VER}" != "${PKG_VER}" ]]; then
+            if [[ "${TAG_VER}" != "${PKG_VER}" && "${TAG_VER}.0" != "${PKG_VER}" ]]; then
               echo "::error::Git tag (${REF_NAME}) does not match manifest version (${PKG_VER})"
               exit 1
             fi
           fi
 
           echo "version=${PKG_VER}" >> "${GITHUB_OUTPUT}"
+          echo "display_version=${DISPLAY_VER}" >> "${GITHUB_OUTPUT}"
 
   build:
     name: Build (${{ matrix.label }})
@@ -71,10 +76,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: linux-x64
+          - label: linux-deb-x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            bundles: appimage,deb
+            bundles: deb
           - label: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -129,7 +134,6 @@ jobs:
       - name: Build Tauri bundle
         env:
           CI: "true"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
 
       - name: Stage release artifacts
@@ -144,8 +148,7 @@ jobs:
           mkdir -p "${STAGE_DIR}"
 
           case "${LABEL}" in
-            linux-x64)
-              find "${BUNDLE_DIR}/appimage" -maxdepth 1 -type f -name "*.AppImage" -exec cp -v {} "${STAGE_DIR}/" \;
+            linux-deb-x64)
               find "${BUNDLE_DIR}/deb" -maxdepth 1 -type f -name "*.deb" -exec cp -v {} "${STAGE_DIR}/" \;
               ;;
             windows-x64)
@@ -169,9 +172,110 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-appimage:
+    name: Build (linux-anylinux-appimage-x64)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/pkgforge-dev/archlinux:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Arch Linux build and WebKit2GTK dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            curl \
+            wget \
+            git \
+            patchelf \
+            nodejs \
+            npm \
+            rustup \
+            webkit2gtk-4.1 \
+            gtk3 \
+            libappindicator-gtk3 \
+            librsvg \
+            xdotool \
+            dbus \
+            openssl \
+            bubblewrap \
+            squashfs-tools \
+            zsync
+          rustup default stable
+
+      - name: Install frontend dependencies and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run build
+
+      - name: Build release binary
+        shell: bash
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          npx tauri build --no-bundle -- --locked
+
+      - name: Package self-contained Anylinux AppImage (quick-sharun + uruntime)
+        shell: bash
+        env:
+          DISPLAY_VERSION: ${{ needs.verify.outputs.display_version }}
+        run: |
+          set -euo pipefail
+          SHARUN_URL="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/useful-tools/quick-sharun.sh"
+          wget --retry-connrefused --tries=30 "${SHARUN_URL}" -O ./quick-sharun
+          chmod +x ./quick-sharun
+
+          cat <<'EOF' > ./inktine.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=inktine
+          Comment=Lightweight local-first Markdown notebook
+          Exec=inktine %U
+          Icon=inktine
+          Terminal=false
+          Categories=Office;Utility;TextEditor;
+          StartupWMClass=inktine
+          EOF
+
+          export ARCH="x86_64"
+          export OUTPATH="./release-assets"
+          export OUTNAME="inktine_${DISPLAY_VERSION}_x86_64.AppImage"
+          export ICON="./src-tauri/icons/128x128@2x.png"
+          export DESKTOP="./inktine.desktop"
+          export DEPLOY_GTK=1
+          export GTK_DIR="gtk-3.0"
+          export DEPLOY_OPENGL=1
+          export ADD_HOOKS="self-updater.hook"
+          export UPINFO="gh-releases-zsync|${GITHUB_REPOSITORY%/*}|${GITHUB_REPOSITORY#*/}|latest|*${ARCH}.AppImage.zsync"
+
+          mkdir -p "${OUTPATH}"
+          ./quick-sharun ./src-tauri/target/release/inktine
+          ./quick-sharun --make-appimage
+
+          test -s "${OUTPATH}/${OUTNAME}"
+          chmod +x "${OUTPATH}/${OUTNAME}"
+          ls -lh "${OUTPATH}"
+
+      - name: Upload Anylinux AppImage artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-linux-appimage-x64
+          path: release-assets/*.AppImage*
+          if-no-files-found: error
+
   publish:
     name: Publish Draft Release
-    needs: [verify, build]
+    needs: [verify, build, build-appimage]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -203,17 +307,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.verify.outputs.version }}
+          DISPLAY_VERSION: ${{ needs.verify.outputs.display_version }}
         run: |
           set -euo pipefail
           NOTES=$(cat <<EOF
-          ## inktine v${VERSION}
+          ## inktine v${DISPLAY_VERSION}
 
-          Desktop builds for Linux (\`.AppImage\`, \`.deb\`), Windows (\`.exe\`), and macOS Apple Silicon (\`.dmg\`).
+          Desktop builds for Linux (self-contained Anylinux \`.AppImage\`, \`.deb\`), Windows (\`.exe\`), and macOS Apple Silicon (\`.dmg\`).
 
           ### Installation Notes (Unsigned Community Builds)
 
-          - **Linux:** Run \`chmod +x *.AppImage && ./inktine_*.AppImage\` or install the \`.deb\` package with \`sudo apt install ./inktine_*.deb\`.
+          - **Linux (Any distro - Recommended):** Download the \`.AppImage\`, mark it executable (\`chmod +x inktine_*.AppImage\` or via File Properties -> Permissions), and run it directly. Built with Anylinux-AppImages (\`sharun\` + \`uruntime\`): bundles GTK3/WebKit2GTK, runs without \`libfuse2\`, and includes optional delta self-updates via \`.zsync\` (asks permission first; the only background network check in inktine).
+          - **Linux (Debian/Ubuntu):** Install the lightweight package with \`sudo apt install ./inktine_*.deb\`.
           - **Windows:** SmartScreen may warn on unsigned installers. Click **More info** -> **Run anyway**.
           - **macOS (Apple Silicon):** After dragging \`inktine.app\` into Applications, remove the quarantine attribute once in Terminal:
             \`\`\`bash
@@ -235,7 +340,7 @@ jobs:
           else
             gh release create "${TAG}" dist-release/* \
               --draft \
-              --title "inktine v${VERSION}" \
+              --title "inktine v${DISPLAY_VERSION}" \
               --notes "${NOTES}" \
               --generate-notes
           fi

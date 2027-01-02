@@ -7,6 +7,7 @@ import {
   listBookmarkGroups,
 } from "../core/bookmarks";
 import { AUTO_EXPAND_HOVER_MS } from "../core/dragGuard";
+import { useI18n } from "../i18n";
 import { baseNameFromRelativePath, parentRelativePath } from "../lib/relativePath";
 import { usePointerDrag } from "../lib/usePointerDrag";
 import type {
@@ -111,6 +112,7 @@ function BookmarkBranch({
   onRowPointerMove,
   onRowPointerUp,
 }: BookmarkBranchProps) {
+  const { t } = useI18n();
   return (
     <>
       {items.map((item, idx) => {
@@ -127,7 +129,7 @@ function BookmarkBranch({
               {isRenaming ? (
                 <InlineNameForm
                   initialValue={item.title}
-                  placeholder="Folder name"
+                  placeholder={t("bookmarks.folderNamePlaceholder")}
                   selectStemOnly={false}
                   onSubmit={(nextTitle) => onCommitRenameGroup(item.id, nextTitle)}
                   onCancel={onCancelRenameGroup}
@@ -188,8 +190,8 @@ function BookmarkBranch({
                     <button
                       type="button"
                       className="icon-btn"
-                      title="Rename Folder (F2)"
-                      aria-label={`Rename folder ${item.title}`}
+                      title={`${t("bookmarks.renameFolder")} (F2)`}
+                      aria-label={`${t("bookmarks.renameFolder")} ${item.title}`}
                       onClick={() => onStartRenameGroup(item.id)}
                     >
                       <EditIcon />
@@ -197,8 +199,8 @@ function BookmarkBranch({
                     <button
                       type="button"
                       className="icon-btn icon-btn-danger"
-                      title="Delete Folder"
-                      aria-label={`Delete folder ${item.title}`}
+                      title={t("bookmarks.deleteFolder")}
+                      aria-label={`${t("bookmarks.deleteFolder")} ${item.title}`}
                       onClick={() => onDeleteGroup(item.id)}
                     >
                       <TrashIcon />
@@ -216,14 +218,16 @@ function BookmarkBranch({
                   {creatingInGroupId === item.id && (
                     <InlineNameForm
                       initialValue=""
-                      placeholder="New subfolder name"
+                      placeholder={t("bookmarks.newSubfolderPlaceholder")}
                       selectStemOnly={false}
                       onSubmit={(title) => onSubmitNewGroup(title, item.id)}
                       onCancel={onCancelNewGroup}
                     />
                   )}
                   {item.items.length === 0 && creatingInGroupId !== item.id ? (
-                    <div className="bookmark-group-empty">Empty folder</div>
+                    <div className="bookmark-group-empty">
+                      {t("bookmarks.emptyFolder")}
+                    </div>
                   ) : (
                     <BookmarkBranch
                       items={item.items}
@@ -332,8 +336,8 @@ function BookmarkBranch({
               <button
                 type="button"
                 className="icon-btn"
-                title="Edit Bookmark"
-                aria-label={`Edit bookmark ${displayName}`}
+                title={t("bookmarks.edit")}
+                aria-label={`${t("bookmarks.edit")} ${displayName}`}
                 onClick={() => onEditBookmark(item.relativePath)}
               >
                 <EditIcon />
@@ -341,8 +345,8 @@ function BookmarkBranch({
               <button
                 type="button"
                 className="icon-btn icon-btn-danger"
-                title="Remove Bookmark"
-                aria-label={`Remove ${displayName} from bookmarks`}
+                title={t("bookmarks.remove")}
+                aria-label={`${t("bookmarks.remove")} ${displayName}`}
                 onClick={() => onRemoveBookmark(item.relativePath)}
               >
                 <CloseIcon />
@@ -369,6 +373,7 @@ export function BookmarksPanel({
   onReorderBookmarkNode,
   onMoveBookmarkNode,
 }: BookmarksPanelProps) {
+  const { t } = useI18n();
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
@@ -515,14 +520,14 @@ export function BookmarksPanel({
       items.push({
         kind: "item",
         id: "open-new-tab",
-        label: "Open in New Tab",
+        label: t("bookmarks.openInNewTab"),
         onSelect: () => onOpenFile(item.relativePath, { openInNewTab: true }),
       });
     } else {
       items.push({
         kind: "item",
         id: "reveal-folder",
-        label: "Reveal in Explorer",
+        label: t("menu.revealInExplorer"),
         onSelect: () => onRevealFolder(item.relativePath),
       });
     }
@@ -530,7 +535,7 @@ export function BookmarksPanel({
     items.push({
       kind: "item",
       id: "edit-bookmark",
-      label: "Edit Bookmark...",
+      label: `${t("bookmarks.edit")}...`,
       onSelect: () => onEditBookmark(item.relativePath),
     });
 
@@ -538,14 +543,14 @@ export function BookmarksPanel({
     items.push({
       kind: "item",
       id: "move-up",
-      label: "Move Up",
+      label: t("bookmarks.moveUp"),
       disabled: index === 0,
       onSelect: () => onReorderBookmarkNode(nodeKey, -1),
     });
     items.push({
       kind: "item",
       id: "move-down",
-      label: "Move Down",
+      label: t("bookmarks.moveDown"),
       disabled: index >= siblingCount - 1,
       onSelect: () => onReorderBookmarkNode(nodeKey, 1),
     });
@@ -554,7 +559,7 @@ export function BookmarksPanel({
     items.push({
       kind: "item",
       id: "remove-bookmark",
-      label: "Remove Bookmark",
+      label: t("bookmarks.remove"),
       danger: true,
       onSelect: () => onRemoveBookmark(item.relativePath),
     });
@@ -582,14 +587,14 @@ export function BookmarksPanel({
       {
         kind: "item",
         id: "new-subfolder",
-        label: "New Subfolder",
+        label: t("bookmarks.newSubfolder"),
         disabled: !canNest,
         onSelect: () => handleStartNewFolder(group.id),
       },
       {
         kind: "item",
         id: "rename-folder",
-        label: "Rename Folder",
+        label: t("bookmarks.renameFolder"),
         onSelect: () => {
           setCreatingTargetGroupId(undefined);
           setRenamingGroupId(group.id);
@@ -599,14 +604,14 @@ export function BookmarksPanel({
       {
         kind: "item",
         id: "move-group-up",
-        label: "Move Up",
+        label: t("bookmarks.moveUp"),
         disabled: index === 0,
         onSelect: () => onReorderBookmarkNode(nodeKey, -1),
       },
       {
         kind: "item",
         id: "move-group-down",
-        label: "Move Down",
+        label: t("bookmarks.moveDown"),
         disabled: index >= siblingCount - 1,
         onSelect: () => onReorderBookmarkNode(nodeKey, 1),
       },
@@ -614,7 +619,7 @@ export function BookmarksPanel({
       {
         kind: "item",
         id: "delete-folder",
-        label: "Delete Folder",
+        label: t("bookmarks.deleteFolder"),
         danger: true,
         onSelect: () => onDeleteGroup(group.id),
       },
@@ -654,15 +659,15 @@ export function BookmarksPanel({
   };
 
   return (
-    <div className="bookmarks-pane" aria-label="Bookmarks">
+    <div className="bookmarks-pane" aria-label={t("sidebar.bookmarks")}>
       <div className="explorer-toolbar">
         <div className="sidebar-actions">
           <button
             type="button"
             className="icon-btn"
             disabled={!vault}
-            title="New Bookmark Folder"
-            aria-label="New Bookmark Folder"
+            title={t("bookmarks.newFolder")}
+            aria-label={t("bookmarks.newFolder")}
             onClick={() => handleStartNewFolder(null)}
           >
             <NewFolderIcon />
@@ -671,8 +676,16 @@ export function BookmarksPanel({
             type="button"
             className="icon-btn"
             disabled={!vault || !hasAnyGroups}
-            title={allGroupsExpanded ? "Collapse All Folders" : "Expand All Folders"}
-            aria-label={allGroupsExpanded ? "Collapse All Folders" : "Expand All Folders"}
+            title={
+              allGroupsExpanded
+                ? t("bookmarks.collapseAll")
+                : t("bookmarks.expandAll")
+            }
+            aria-label={
+              allGroupsExpanded
+                ? t("bookmarks.collapseAll")
+                : t("bookmarks.expandAll")
+            }
             onClick={handleToggleExpandAll}
           >
             {allGroupsExpanded ? <CollapseAllIcon /> : <ExpandAllIcon />}
@@ -686,20 +699,22 @@ export function BookmarksPanel({
       >
         {!vault ? (
           <div className="sidebar-empty">
-            <span>Open a vault to manage bookmarks.</span>
+            <span>{t("bookmarks.openVault")}</span>
           </div>
         ) : bookmarks.items.length === 0 && creatingTargetGroupId === undefined ? (
           <div className="sidebar-empty">
-            <span>
-              No bookmarks yet. Right-click any note or folder in Explorer and choose Bookmark, or create a folder above.
-            </span>
+            <span>{t("bookmarks.empty")}</span>
           </div>
         ) : (
-          <div className="bookmarks-list" role="tree" aria-label="Bookmarked items">
+          <div
+            className="bookmarks-list"
+            role="tree"
+            aria-label={t("sidebar.bookmarks")}
+          >
             {creatingTargetGroupId === null && (
               <InlineNameForm
                 initialValue=""
-                placeholder="New folder name"
+                placeholder={t("bookmarks.newFolderPlaceholder")}
                 selectStemOnly={false}
                 onSubmit={(title) => handleSubmitNewFolder(title, null)}
                 onCancel={() => setCreatingTargetGroupId(undefined)}

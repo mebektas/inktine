@@ -6,6 +6,7 @@ import {
   type GraphSimulation,
   type SimNode,
 } from "../core/graphSimulation";
+import { useI18n } from "../i18n";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import { vaultFs } from "../lib/vaultFs";
 import type { VaultGraphData, VaultInfo } from "../types/vault";
@@ -62,6 +63,7 @@ export function GraphViewPane({
   onOpenNote,
   onCreateUnresolvedNote,
 }: GraphViewPaneProps) {
+  const { t } = useI18n();
   const [filterInput, setFilterInput] = useState("");
   const [includeOrphans, setIncludeOrphans] = useState(true);
   const [localDepth, setLocalDepth] = useState<1 | 2 | 3>(1);
@@ -385,7 +387,7 @@ export function GraphViewPane({
         hit
           ? hit.exists
             ? hit.id
-            : `${hit.label} (unresolved link)`
+            : t("graph.unresolvedLink", { label: hit.label })
           : null,
       );
       drawFrame();
@@ -452,24 +454,30 @@ export function GraphViewPane({
   if (!vault) {
     return (
       <div className="pane-host">
-        <div className="graph-empty">Open a vault to explore the note graph.</div>
+        <div className="graph-empty">{t("graph.openVault")}</div>
       </div>
     );
   }
 
+  const noteUnit =
+    stats.nodes === 1 ? t("welcome.noteSingular") : t("welcome.notePlural");
+  const linkUnit =
+    stats.edges === 1 ? t("graph.linkSingular") : t("graph.linkPlural");
+
   return (
-    <div className="pane-host graph-view" aria-label="Graph View">
+    <div className="pane-host graph-view" aria-label={t("graph.title")}>
       <div className="graph-toolbar">
         <div className="graph-title-group">
           <GraphIcon className="graph-title-icon" />
           <span className="graph-title">
             {mode === "local" && centerPath
-              ? `Local Graph: ${baseNameFromRelativePath(centerPath)}`
-              : "Global Graph"}
+              ? t("graph.localTitle", {
+                  name: baseNameFromRelativePath(centerPath),
+                })
+              : t("graph.globalTitle")}
           </span>
           <span className="graph-stats">
-            {stats.nodes} {stats.nodes === 1 ? "note" : "notes"} /{" "}
-            {stats.edges} {stats.edges === 1 ? "link" : "links"}
+            {stats.nodes} {noteUnit} · {stats.edges} {linkUnit}
           </span>
         </div>
 
@@ -482,15 +490,15 @@ export function GraphViewPane({
                   type="text"
                   className="graph-filter-input"
                   value={filterInput}
-                  placeholder="Filter notes or #tag..."
-                  aria-label="Filter graph nodes"
+                  placeholder={t("graph.filterPlaceholder")}
+                  aria-label={t("graph.filterPlaceholder")}
                   onChange={(e) => setFilterInput(e.target.value)}
                 />
                 {filterInput && (
                   <button
                     type="button"
                     className="icon-btn graph-filter-clear"
-                    aria-label="Clear graph filter"
+                    aria-label={t("common.close")}
                     onClick={() => setFilterInput("")}
                   >
                     <CloseIcon />
@@ -500,22 +508,28 @@ export function GraphViewPane({
 
               <button
                 type="button"
-                className={`search-flag-btn${includeOrphans ? " is-active" : ""}`}
-                aria-pressed={includeOrphans}
-                title="Show notes without links"
+                className={`graph-toggle-btn${!includeOrphans ? " is-active" : ""}`}
+                aria-pressed={!includeOrphans}
+                title={t("graph.toggleOrphansHint")}
                 onClick={() => setIncludeOrphans((prev) => !prev)}
               >
-                Orphans
+                {includeOrphans
+                  ? t("graph.withOrphans")
+                  : t("graph.linkedOnly")}
               </button>
             </>
           ) : (
-            <div className="graph-depth-group" role="group" aria-label="Graph depth">
-              <span className="graph-depth-label">Depth</span>
+            <div
+              className="graph-depth-group"
+              role="group"
+              aria-label={t("graph.depth")}
+            >
+              <span className="graph-depth-label">{t("graph.depth")}</span>
               {([1, 2, 3] as const).map((d) => (
                 <button
                   key={d}
                   type="button"
-                  className={`search-flag-btn${localDepth === d ? " is-active" : ""}`}
+                  className={`graph-toggle-btn graph-depth-btn${localDepth === d ? " is-active" : ""}`}
                   aria-pressed={localDepth === d}
                   onClick={() => setLocalDepth(d)}
                 >
@@ -528,8 +542,8 @@ export function GraphViewPane({
           <button
             type="button"
             className="icon-btn"
-            title="Reset zoom and center"
-            aria-label="Reset graph view"
+            title={t("graph.resetView")}
+            aria-label={t("graph.resetView")}
             onClick={handleResetView}
           >
             <ResetIcon />
@@ -557,8 +571,16 @@ export function GraphViewPane({
 
         {stats.nodes === 0 && (
           <div className="graph-empty-overlay">
-            No matching notes to display. Add <code>[[wikilinks]]</code> between
-            notes to build connections.
+            <span>{t("graph.empty")}</span>
+            {mode === "global" && !includeOrphans && !filterInput.trim() && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setIncludeOrphans(true)}
+              >
+                {t("graph.showOrphansBtn")}
+              </button>
+            )}
           </div>
         )}
 

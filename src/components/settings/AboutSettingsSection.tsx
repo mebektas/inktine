@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import type { VaultInfo } from "../../types/vault";
 import { InktineLogo } from "../Icons";
 import { ShortcutBadges } from "../ShortcutBadges";
@@ -21,6 +22,8 @@ export function AboutSettingsSection({
   isMac,
   highlightedSettingId,
 }: AboutSettingsSectionProps) {
+  const { t } = useI18n();
+
   return (
     <section
       data-setting-id="about.info"
@@ -30,12 +33,9 @@ export function AboutSettingsSection({
       <header className="settings-panel-header">
         <div>
           <h2 id="settings-about-title" className="settings-panel-title">
-            About inktine
+            {t("settings.about.title")}
           </h2>
-          <p className="settings-panel-desc">
-            Local-first Markdown workspace engineered for speed, privacy, and
-            plain-file durability.
-          </p>
+          <p className="settings-panel-desc">{t("settings.about.desc")}</p>
         </div>
       </header>
 
@@ -46,38 +46,49 @@ export function AboutSettingsSection({
           </span>
           <div className="about-brand-text">
             <div className="about-brand-name">inktine</div>
-            <div className="about-brand-version">Version {APP_VERSION}</div>
+            <div className="about-brand-version">
+              {t("settings.about.version", { version: APP_VERSION })}
+            </div>
           </div>
         </div>
 
         <div className="about-principles">
           <div className="about-info-row">
-            <span className="about-info-label">Architecture</span>
+            <span className="about-info-label">
+              {t("settings.about.architecture")}
+            </span>
             <span className="about-info-value">
-              Local-first plain Markdown files on your disk with Rust filesystem
-              safety
+              {t("settings.about.architectureValue")}
             </span>
           </div>
           <div className="about-info-row">
-            <span className="about-info-label">Privacy &amp; Telemetry</span>
+            <span className="about-info-label">
+              {t("settings.about.privacy")}
+            </span>
             <span className="about-info-value">
-              Zero telemetry, zero analytics, zero background network calls
+              {t("settings.about.privacyValue")}
             </span>
           </div>
           <div className="about-info-row">
-            <span className="about-info-label">Runtime</span>
+            <span className="about-info-label">
+              {t("settings.about.runtime")}
+            </span>
             <span className="about-info-value">
               {detectRuntimeLabel()} ({detectPlatformLabel()})
             </span>
           </div>
           <div className="about-info-row">
-            <span className="about-info-label">Active Vault</span>
+            <span className="about-info-label">
+              {t("settings.about.activeVault")}
+            </span>
             <span className="about-info-value">
-              {vault ? vault.name : "No vault open"}
+              {vault ? vault.name : t("settings.about.noVaultOpen")}
             </span>
           </div>
           <div className="about-info-row">
-            <span className="about-info-label">Emergency CSS Disable</span>
+            <span className="about-info-label">
+              {t("settings.about.emergencyCss")}
+            </span>
             <span className="about-info-value">
               <ShortcutBadges
                 shortcut={emergencySnippetShortcut}

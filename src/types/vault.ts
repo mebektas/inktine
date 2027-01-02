@@ -129,6 +129,16 @@ export interface EditorSettings {
   showInlineTitle: boolean;
 }
 
+export type AppLanguage =
+  | "auto"
+  | "en"
+  | "tr"
+  | "es"
+  | "ru"
+  | "de"
+  | "fr"
+  | "it";
+
 /** Global settings (`app_config_dir/settings.json`). Absolute vault paths never cross IPC. */
 export interface AppSettings {
   zoomLevel: number;
@@ -142,15 +152,26 @@ export interface AppSettings {
   recentVaults: RecentVaultInfo[];
   keybindings: KeybindingsMap;
   editor: EditorSettings;
+  language: AppLanguage;
+  autoTrashUnusedAttachments: boolean;
+  unusedAttachmentGraceMinutes: number;
 }
 
 export type ThemeMode = "dark" | "light" | "system";
-export type DarkSurface = "classic" | "midnight" | "slate";
+export type DarkSurface =
+  | "classic"
+  | "midnight"
+  | "slate"
+  | "nord"
+  | "gruvbox"
+  | "forest";
+export type LightSurface = "paper" | "sepia";
 
 /** Per-vault appearance (`.inktine/theme.json`). */
 export interface VaultTheme {
   mode: ThemeMode;
   darkSurface: DarkSurface;
+  lightSurface: LightSurface;
   useCustomAccent: boolean;
   accentColor: string;
   editorFontSize: number;

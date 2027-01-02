@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
 import type { SidebarViewDescriptor } from "../core/sidebarRegistry";
+import { useI18n, type TranslationKey } from "../i18n";
 import { usePointerDrag } from "../lib/usePointerDrag";
+
+const SIDEBAR_TITLE_KEYS: Record<string, TranslationKey> = {
+  explorer: "sidebar.explorer",
+  bookmarks: "sidebar.bookmarks",
+  inspector: "sidebar.inspector",
+};
 
 export interface PanelDragState {
   panelId: string;
@@ -39,6 +46,11 @@ export function SidebarDock<THost>({
   onMovePanel,
   footer,
 }: SidebarDockProps<THost>) {
+  const { t } = useI18n();
+  const resolveViewTitle = (view: SidebarViewDescriptor<THost>): string => {
+    const key = SIDEBAR_TITLE_KEYS[view.id];
+    return key ? t(key) : view.title;
+  };
   const {
     draggingPayload: draggingLocal,
     suppressClickRef,
@@ -153,6 +165,7 @@ export function SidebarDock<THost>({
       >
         {views.map((view, idx) => {
           const Icon = view.icon;
+          const localizedTitle = resolveViewTitle(view);
           const isActive = resolvedActive?.id === view.id;
           const isDraggingThis = activePanelDrag?.panelId === view.id;
           const isDropBefore =
@@ -172,7 +185,7 @@ export function SidebarDock<THost>({
               type="button"
               role="tab"
               aria-selected={isActive}
-              aria-label={view.title}
+              aria-label={localizedTitle}
               data-sidebar-panel-tab={view.id}
               data-sidebar-logical-side={logicalSide}
               data-sidebar-panel-index={idx}
@@ -181,7 +194,7 @@ export function SidebarDock<THost>({
               }${isDropBefore ? " is-drop-before" : ""}${
                 isDropAfter ? " is-drop-after" : ""
               }`}
-              title={`${view.title} (drag to reorder or move between sidebars)`}
+              title={localizedTitle}
               onPointerDown={(e) => handleTabPointerDown(view, e)}
               onPointerMove={handleTabPointerMove}
               onPointerUp={handleTabPointerUp}
@@ -195,7 +208,7 @@ export function SidebarDock<THost>({
               }}
             >
               {Icon && <Icon className="sidebar-dock-tab-icon" />}
-              <span className="sidebar-dock-tab-label">{view.title}</span>
+              <span className="sidebar-dock-tab-label">{localizedTitle}</span>
             </button>
           );
         })}

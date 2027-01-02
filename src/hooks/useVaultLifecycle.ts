@@ -176,6 +176,22 @@ export function useVaultLifecycle({
     setIndexVersion((v) => v + 1);
   }, []);
 
+  const runAutoCleanUnusedAttachments = useCallback(async () => {
+    if (
+      !vaultRef.current ||
+      !appSettingsRef.current.autoTrashUnusedAttachments
+    ) {
+      return;
+    }
+    const graceMinutes = appSettingsRef.current.unusedAttachmentGraceMinutes;
+    await Promise.race([
+      vaultFs.trashUnusedAttachments(graceMinutes).catch(() => {}),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 2500);
+      }),
+    ]);
+  }, [appSettingsRef, vaultRef]);
+
   const handleBeforeClose = useCallback(async () => {
     await Promise.all([
       core.documentStore.flushAll(),
@@ -185,12 +201,14 @@ export function useVaultLifecycle({
       core.bookmarksPersister.flush(),
       vaultFs.saveWindowState().catch(() => {}),
     ]);
+    await runAutoCleanUnusedAttachments();
   }, [
     core.bookmarksPersister,
     core.documentStore,
     core.layoutPersister,
     core.settingsPersister,
     core.themePersister,
+    runAutoCleanUnusedAttachments,
   ]);
 
   const refreshSpotlightIndex = useCallback(() => {
@@ -448,7 +466,12 @@ export function useVaultLifecycle({
           ) &&
           areRecentVaultsEqual(cur.recentVaults, settings.recentVaults) &&
           areKeybindingsEqual(cur.keybindings, settings.keybindings) &&
-          areEditorSettingsEqual(cur.editor, settings.editor)
+          areEditorSettingsEqual(cur.editor, settings.editor) &&
+          cur.language === settings.language &&
+          cur.autoTrashUnusedAttachments ===
+            settings.autoTrashUnusedAttachments &&
+          cur.unusedAttachmentGraceMinutes ===
+            settings.unusedAttachmentGraceMinutes
         ) {
           return;
         }
@@ -784,11 +807,13 @@ export function useVaultLifecycle({
       core.layoutPersister.flush(),
       core.bookmarksPersister.flush(),
     ]);
+    await runAutoCleanUnusedAttachments();
   }, [
     core.bookmarksPersister,
     core.documentStore,
     core.layoutPersister,
     core.themePersister,
+    runAutoCleanUnusedAttachments,
   ]);
 
   const handleOpenVault = useCallback(async () => {

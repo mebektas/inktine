@@ -306,6 +306,60 @@
   color: var(--text-bright);
 }
 
+/* Floating Portal Menu for Interactive Tables (mounted on document.body) */
+.cm-lp-table-floating-menu {
+  position: fixed;
+  left: var(--menu-x, 0px);
+  top: var(--menu-y, 0px);
+  z-index: calc(var(--z-modal) + 20);
+  min-width: 168px;
+  padding: 4px;
+  border-radius: var(--radius);
+  background-color: var(--bg-modal);
+  box-shadow: var(--shadow-md), 0 0 0 1px var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+}
+
+.cm-lp-table-floating-item {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 450;
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.cm-lp-table-floating-item:hover:not(:disabled) {
+  background-color: var(--bg-active);
+  color: var(--text-bright);
+}
+
+.cm-lp-table-floating-item.is-danger {
+  color: var(--danger);
+}
+
+.cm-lp-table-floating-item.is-danger:hover:not(:disabled) {
+  background-color: var(--bg-active);
+  color: var(--danger);
+}
+
+.cm-lp-table-floating-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.cm-lp-table-floating-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background-color: var(--border-subtle);
+}
+
 /* Borderless Floating Inkbar with Mode Tabs */
 .vaultbar-backdrop {
   align-items: flex-start;
@@ -424,6 +478,7 @@
   gap: 2px;
   padding: var(--space-1) var(--space-2) var(--space-2);
   overflow-y: auto;
+  contain: layout paint;
   min-height: 120px;
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { isBookmarked } from "../core/bookmarks";
 import { hasAnyExpandedFolder, hasAnyFolder } from "../core/explorerUtils";
 import type { SplitDirection } from "../core/layoutTree";
+import { useI18n } from "../i18n";
 import type {
   NodeKind,
   SortOrder,
@@ -111,6 +112,7 @@ export function Sidebar({
   onRevealInFileManager,
   onTrashEntry,
 }: SidebarProps) {
+  const { t } = useI18n();
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [rootDropActive, setRootDropActive] = useState(false);
   const skipTriggerClickRef = useRef<string | null>(null);
@@ -338,7 +340,7 @@ export function Sidebar({
   };
 
   return (
-    <div className="sidebar-pane" aria-label="Vault Explorer">
+    <div className="sidebar-pane" aria-label={t("sidebar.explorer")}>
       <div className="explorer-toolbar">
         <div className="sidebar-actions">
           <button
@@ -346,8 +348,8 @@ export function Sidebar({
             className="icon-btn"
             disabled={!vault}
             onClick={() => onCreateSmartNote(selectedFolderPath)}
-            title="New Note"
-            aria-label="New Note"
+            title={t("sidebar.newNote")}
+            aria-label={t("sidebar.newNote")}
           >
             <NewFileIcon />
           </button>
@@ -356,8 +358,8 @@ export function Sidebar({
             className="icon-btn"
             disabled={!vault}
             onClick={() => onCreateNewFolder(selectedFolderPath)}
-            title="New Folder"
-            aria-label="New Folder"
+            title={t("sidebar.newFolder")}
+            aria-label={t("sidebar.newFolder")}
           >
             <NewFolderIcon />
           </button>
@@ -367,8 +369,8 @@ export function Sidebar({
             disabled={!vault}
             onMouseDown={() => handleTriggerMouseDown("sort")}
             onClick={openSortMenu}
-            title="Sort Order"
-            aria-label="Sort Order"
+            title={t("sidebar.sortOrder")}
+            aria-label={t("sidebar.sortOrder")}
           >
             <SortIcon />
           </button>
@@ -377,8 +379,8 @@ export function Sidebar({
             className="icon-btn"
             disabled={!vault || !hasFolders}
             onClick={onToggleCollapseExpand}
-            title={hasExpanded ? "Collapse All" : "Expand All"}
-            aria-label={hasExpanded ? "Collapse All" : "Expand All"}
+            title={hasExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
+            aria-label={hasExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
           >
             {hasExpanded ? <CollapseAllIcon /> : <ExpandAllIcon />}
           </button>
@@ -387,8 +389,8 @@ export function Sidebar({
             className="icon-btn"
             disabled={!vault || !activeFilePath}
             onClick={onRevealActiveFile}
-            title="Reveal Active File"
-            aria-label="Reveal Active File"
+            title={t("sidebar.revealActiveFile")}
+            aria-label={t("sidebar.revealActiveFile")}
           >
             <RevealFileIcon />
           </button>
@@ -427,14 +429,14 @@ export function Sidebar({
               className="btn btn-primary"
               onClick={onCreateVault}
             >
-              Create New Vault
+              {t("welcome.createNewVault")}
             </button>
             <button
               type="button"
               className="btn"
               onClick={onOpenVault}
             >
-              Open Vault Folder
+              {t("welcome.openVaultFolder")}
             </button>
           </div>
         ) : tree.length === 0 ? (

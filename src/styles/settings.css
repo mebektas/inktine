@@ -99,6 +99,7 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
+  contain: layout paint;
   padding: var(--space-6) 44px 40px 32px;
 }
 
@@ -336,8 +337,9 @@
 .settings-value-readout {
   min-width: 44px;
   text-align: right;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--text-sm);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   color: var(--text-primary);
@@ -346,8 +348,9 @@
 .settings-zoom-readout {
   min-width: 48px;
   text-align: center;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--text-sm);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   color: var(--text-primary);
@@ -375,6 +378,11 @@
 .settings-input-mono {
   font-family: var(--font-mono);
   width: 168px;
+}
+
+.settings-input-compact {
+  width: 84px;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-banner {
@@ -727,7 +735,7 @@
 }
 
 .inksync-corner-btn {
-  position: fixed;
+  position: absolute;
   right: 14px;
   bottom: 14px;
   z-index: calc(var(--z-overlay) + 2);
@@ -740,6 +748,7 @@
   padding: 0 7px;
   border-radius: var(--radius);
   background-color: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   box-shadow: var(--shadow-sm);
   opacity: 0.78;
@@ -800,7 +809,7 @@
 }
 
 .inksync-corner-countdown {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

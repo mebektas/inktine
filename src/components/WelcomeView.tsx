@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useI18n } from "../i18n";
 import { parentRelativePath } from "../lib/relativePath";
 import type {
   RecentVaultInfo,
@@ -36,6 +37,7 @@ export function WelcomeView({
   onOpenSettings,
   onOpenNote,
 }: WelcomeViewProps) {
+  const { t } = useI18n();
   const recentNotes = useMemo(() => {
     if (!vault || vaultFiles.length === 0) {
       return [];
@@ -58,8 +60,14 @@ export function WelcomeView({
           <h1 className="welcome-title">{vault ? vault.name : "inktine"}</h1>
           <p className="welcome-subtitle">
             {vault
-              ? `${noteCount} ${noteCount === 1 ? "note" : "notes"} · local disk · offline`
-              : "Local-first Markdown workspace. Open a folder to begin."}
+              ? t("welcome.vaultSubtitle", {
+                  count: noteCount,
+                  unit:
+                    noteCount === 1
+                      ? t("welcome.noteSingular")
+                      : t("welcome.notePlural"),
+                })
+              : t("welcome.emptySubtitle")}
           </p>
         </div>
 
@@ -70,7 +78,7 @@ export function WelcomeView({
             onClick={onOpenVaultBar}
           >
             <SearchIcon />
-            <span>Open a note or search commands</span>
+            <span>{t("welcome.searchPlaceholder")}</span>
           </button>
         )}
 
@@ -82,16 +90,16 @@ export function WelcomeView({
                 className="btn btn-primary"
                 onClick={onNewNote}
               >
-                New Note
+                {t("welcome.newNote")}
               </button>
               {onOpenGraph && (
                 <button type="button" className="btn" onClick={onOpenGraph}>
-                  Graph View
+                  {t("welcome.graphView")}
                 </button>
               )}
               {onOpenSettings && (
                 <button type="button" className="btn" onClick={onOpenSettings}>
-                  Settings
+                  {t("welcome.settings")}
                 </button>
               )}
             </>
@@ -103,7 +111,7 @@ export function WelcomeView({
                   className="btn btn-primary"
                   onClick={onCreateVault}
                 >
-                  Create New Vault
+                  {t("welcome.createNewVault")}
                 </button>
               )}
               <button
@@ -111,7 +119,7 @@ export function WelcomeView({
                 className={onCreateVault ? "btn" : "btn btn-primary"}
                 onClick={onOpenVault}
               >
-                Open Vault Folder
+                {t("welcome.openVaultFolder")}
               </button>
             </>
           )}
@@ -120,7 +128,7 @@ export function WelcomeView({
 
       {vault && recentNotes.length > 0 && onOpenNote && (
         <div className="welcome-section">
-          <div className="welcome-section-heading">Recent Notes</div>
+          <div className="welcome-section-heading">{t("welcome.recentNotes")}</div>
           <div className="welcome-notes-grid" role="list">
             {recentNotes.map((entry) => {
               const folder = parentRelativePath(entry.relativePath);
@@ -154,7 +162,7 @@ export function WelcomeView({
 
       {!vault && recentVaults.length > 0 && (
         <div className="welcome-recent">
-          <div className="welcome-recent-heading">Recent Vaults</div>
+          <div className="welcome-recent-heading">{t("welcome.recentVaults")}</div>
           <div className="welcome-recent-list" role="list">
             {recentVaults.map((item) => (
               <div key={item.id} className="welcome-recent-row" role="listitem">

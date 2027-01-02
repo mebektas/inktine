@@ -36,12 +36,15 @@ describe("RGB themeEngine", () => {
 
     const clean = sanitizeVaultTheme({
       mode: "light",
-      darkSurface: "slate",
+      darkSurface: "nord",
+      lightSurface: "sepia",
       useCustomAccent: true,
       accentColor: "#FF6B35",
       editorFontSize: 99,
       enabledSnippets: ["b.css", "a.css", "b.css", "not-css.txt", ""],
     });
+    expect(clean.darkSurface).toBe("nord");
+    expect(clean.lightSurface).toBe("sepia");
     expect(clean.accentColor).toBe("#ff6b35");
     expect(clean.editorFontSize).toBe(MAX_EDITOR_FONT_SIZE);
     expect(clean.enabledSnippets).toEqual(["a.css", "b.css"]);
@@ -159,7 +162,19 @@ describe("RGB themeEngine", () => {
     expect(
       areVaultThemesEqual(DEFAULT_VAULT_THEME, {
         ...DEFAULT_VAULT_THEME,
-        darkSurface: "slate",
+        darkSurface: "gruvbox",
+      }),
+    ).toBe(false);
+    expect(
+      areVaultThemesEqual(DEFAULT_VAULT_THEME, {
+        ...DEFAULT_VAULT_THEME,
+        darkSurface: "forest",
+      }),
+    ).toBe(false);
+    expect(
+      areVaultThemesEqual(DEFAULT_VAULT_THEME, {
+        ...DEFAULT_VAULT_THEME,
+        lightSurface: "sepia",
       }),
     ).toBe(false);
 

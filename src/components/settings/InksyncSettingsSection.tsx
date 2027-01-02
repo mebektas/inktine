@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "../../i18n";
 import { formatError } from "../../lib/errors";
 import type {
   InksyncAuthMode,
@@ -73,6 +74,7 @@ export function InksyncSettingsSection({
   onDisconnect,
   onOpenConflictFile,
 }: InksyncSettingsSectionProps) {
+  const { t } = useI18n();
   // Setup form state (for unconnected vaults)
   const [remoteUrl, setRemoteUrl] = useState("");
   const [branch, setBranch] = useState("main");
@@ -240,11 +242,7 @@ export function InksyncSettingsSection({
       <header className="settings-panel-header">
         <div>
           <h2 className="settings-panel-title">Inksync</h2>
-          <p className="settings-panel-desc">
-            Zero-knowledge client-side encrypted Git sync. Filenames and note
-            contents are encrypted locally with XChaCha20-Poly1305 and Argon2id
-            before touching your remote repository.
-          </p>
+          <p className="settings-panel-desc">{t("settings.inksync.desc")}</p>
         </div>
         {vault && status?.config.enabled && status.gitAvailable && (
           <div className="settings-panel-actions">
@@ -258,7 +256,11 @@ export function InksyncSettingsSection({
               }}
             >
               <SyncIcon className={syncing ? "inksync-spin" : undefined} />
-              <span>{syncing ? "Syncing..." : "Sync Now"}</span>
+              <span>
+                {syncing
+                  ? t("settings.inksync.syncing")
+                  : t("settings.inksync.syncNow")}
+              </span>
             </button>
           </div>
         )}
@@ -266,15 +268,13 @@ export function InksyncSettingsSection({
 
       {!vault ? (
         <div className="settings-empty">
-          Open or create a vault to configure Inksync encrypted Git sync.
+          {t("settings.inksync.openVaultHint")}
         </div>
       ) : !status ? (
-        <div className="settings-empty">Checking Git and Inksync status...</div>
+        <div className="settings-empty">{t("settings.inksync.checking")}</div>
       ) : !status.gitAvailable ? (
         <div className="inksync-banner is-error" role="alert">
-          <strong>Git not found on this device.</strong> Install Git and restart
-          inktine to use Inksync. Your local notes continue to work offline as
-          usual.
+          {t("settings.inksync.gitMissing")}
         </div>
       ) : !status.config.enabled ? (
         <form
@@ -291,13 +291,11 @@ export function InksyncSettingsSection({
             <div className="inksync-card-title-row">
               <LockIcon className="inksync-lock-icon" />
               <h3 className="settings-subsection-title">
-                Initialize or Connect Encrypted Repository
+                {t("settings.inksync.setupTitle")}
               </h3>
             </div>
             <p className="settings-row-hint">
-              Point to an empty private Git repo to start syncing this vault, or
-              point to an existing Inksync repo with your passphrase to pull
-              your notes onto this device.
+              {t("settings.inksync.setupHint")}
             </p>
           </div>
 
@@ -310,7 +308,7 @@ export function InksyncSettingsSection({
           <div className="inksync-form-grid">
             <div className="inksync-field inksync-field-wide">
               <label htmlFor="inksync-remote-url" className="inksync-label">
-                Private Git Repository URL
+                {t("settings.inksync.repoUrl")}
               </label>
               <input
                 id="inksync-remote-url"
@@ -325,7 +323,7 @@ export function InksyncSettingsSection({
 
             <div className="inksync-field">
               <label htmlFor="inksync-branch" className="inksync-label">
-                Branch
+                {t("settings.inksync.branch")}
               </label>
               <input
                 id="inksync-branch"
@@ -339,7 +337,7 @@ export function InksyncSettingsSection({
 
             <div className="inksync-field">
               <label htmlFor="inksync-auth-mode" className="inksync-label">
-                Git Authentication
+                {t("settings.inksync.auth")}
               </label>
               <select
                 id="inksync-auth-mode"
@@ -350,22 +348,22 @@ export function InksyncSettingsSection({
                   setAuthMode(e.target.value as InksyncAuthMode)
                 }
               >
-                <option value="system">System SSH / Git Credential Helper</option>
-                <option value="httpsToken">HTTPS Personal Access Token</option>
+                <option value="system">{t("settings.inksync.authSystem")}</option>
+                <option value="httpsToken">{t("settings.inksync.authPat")}</option>
               </select>
             </div>
 
             {authMode === "httpsToken" && (
               <div className="inksync-field inksync-field-wide">
                 <label htmlFor="inksync-pat" className="inksync-label">
-                  Personal Access Token (stored in OS Keyring)
+                  {t("settings.inksync.patLabel")}
                 </label>
                 <input
                   id="inksync-pat"
                   type="password"
                   autoComplete="off"
                   className="settings-text-input inksync-input"
-                  placeholder="github_pat_... (never written to plaintext config)"
+                  placeholder="github_pat_..."
                   value={httpsToken}
                   disabled={syncing}
                   onChange={(e) => setHttpsToken(e.target.value)}
@@ -375,14 +373,13 @@ export function InksyncSettingsSection({
 
             <div className="inksync-field">
               <label htmlFor="inksync-passphrase" className="inksync-label">
-                Encryption Passphrase (min 8 chars)
+                {t("settings.inksync.passphrase")}
               </label>
               <input
                 id="inksync-passphrase"
                 type="password"
                 autoComplete="new-password"
                 className="settings-text-input inksync-input"
-                placeholder="Choose or enter your vault passphrase"
                 value={passphrase}
                 disabled={syncing}
                 onChange={(e) => setPassphrase(e.target.value)}
@@ -394,14 +391,13 @@ export function InksyncSettingsSection({
                 htmlFor="inksync-passphrase-confirm"
                 className="inksync-label"
               >
-                Confirm Passphrase
+                {t("settings.inksync.confirmPassphrase")}
               </label>
               <input
                 id="inksync-passphrase-confirm"
                 type="password"
                 autoComplete="new-password"
                 className="settings-text-input inksync-input"
-                placeholder="Re-enter encryption passphrase"
                 value={confirmPassphrase}
                 disabled={syncing}
                 onChange={(e) => setConfirmPassphrase(e.target.value)}
@@ -410,7 +406,7 @@ export function InksyncSettingsSection({
 
             <div className="inksync-field">
               <label htmlFor="inksync-init-interval" className="inksync-label">
-                Auto-Sync Delay After Edit
+                {t("settings.inksync.delay")}
               </label>
               <div className="inksync-interval-control">
                 <select
@@ -427,13 +423,13 @@ export function InksyncSettingsSection({
                     setAutoSyncInterval(Number(e.target.value));
                   }}
                 >
-                  <option value="0">Manual only</option>
-                  <option value="1">1 minute</option>
-                  <option value="5">5 minutes</option>
-                  <option value="10">10 minutes</option>
-                  <option value="15">15 minutes</option>
-                  <option value="30">30 minutes</option>
-                  <option value="custom">Custom...</option>
+                  <option value="0">{t("settings.inksync.manualOnly")}</option>
+                  <option value="1">1 min</option>
+                  <option value="5">5 min</option>
+                  <option value="10">10 min</option>
+                  <option value="15">15 min</option>
+                  <option value="30">30 min</option>
+                  <option value="custom">{t("common.customMinutes")}</option>
                 </select>
                 {setupCustomMode && (
                   <div className="inksync-custom-minutes">
@@ -442,7 +438,7 @@ export function InksyncSettingsSection({
                       min={1}
                       max={MAX_CUSTOM_INTERVAL_MINUTES}
                       className="settings-text-input inksync-custom-input"
-                      aria-label="Custom sync delay in minutes"
+                      aria-label={t("common.customMinutes")}
                       value={setupCustomMinutes}
                       disabled={syncing}
                       onChange={(e) => setSetupCustomMinutes(e.target.value)}
@@ -462,7 +458,7 @@ export function InksyncSettingsSection({
                 disabled={syncing}
                 onChange={(e) => setAutoSyncOnOpen(e.target.checked)}
               />
-              <span>Automatically sync when this vault opens</span>
+              <span>{t("settings.inksync.syncOnOpenHint")}</span>
             </label>
 
             <label className="inksync-checkbox-row">
@@ -472,9 +468,7 @@ export function InksyncSettingsSection({
                 disabled={syncing}
                 onChange={(e) => setRememberPassphrase(e.target.checked)}
               />
-              <span>
-                Remember encryption passphrase in OS Keyring on this device
-              </span>
+              <span>{t("settings.inksync.rememberPassphrase")}</span>
             </label>
 
             <label className="inksync-checkbox-row">
@@ -484,17 +478,13 @@ export function InksyncSettingsSection({
                 disabled={syncing}
                 onChange={(e) => setBackupAck(e.target.checked)}
               />
-              <span>
-                I understand that Inksync is zero-knowledge: if I lose this
-                passphrase, remote encrypted data cannot be recovered.
-              </span>
+              <span>{t("settings.inksync.backupAck")}</span>
             </label>
           </div>
 
           <div className="inksync-form-footer">
             <span className="settings-row-hint">
-              {status.gitVersion ?? "Git ready"} · Shadow repo stays isolated in{" "}
-              <code>.inktine/inksync-repo/</code>
+              {status.gitVersion ?? "Git"} · <code>.inktine/inksync-repo/</code>
             </span>
             <button
               type="submit"
@@ -502,7 +492,11 @@ export function InksyncSettingsSection({
               disabled={syncing}
             >
               <SyncIcon className={syncing ? "inksync-spin" : undefined} />
-              <span>{syncing ? "Encrypting & Syncing..." : "Connect & Sync"}</span>
+              <span>
+                {syncing
+                  ? t("settings.inksync.encrypting")
+                  : t("settings.inksync.connectSync")}
+              </span>
             </button>
           </div>
         </form>
@@ -517,33 +511,41 @@ export function InksyncSettingsSection({
           >
             <div className="inksync-status-grid">
               <div className="inksync-status-item">
-                <span className="inksync-status-label">Remote Repository</span>
+                <span className="inksync-status-label">
+                  {t("settings.inksync.remoteRepo")}
+                </span>
                 <code className="inksync-status-code">
                   {status.config.remoteUrl}
                 </code>
               </div>
               <div className="inksync-status-item">
-                <span className="inksync-status-label">Branch</span>
+                <span className="inksync-status-label">
+                  {t("settings.inksync.branch")}
+                </span>
                 <span className="inksync-status-value">
                   {status.config.branch}
                 </span>
               </div>
               <div className="inksync-status-item">
-                <span className="inksync-status-label">Last Synced</span>
+                <span className="inksync-status-label">
+                  {t("settings.inksync.lastSynced")}
+                </span>
                 <span className="inksync-status-value">
                   {formatSyncTimestamp(status.config.lastSyncedAtMs)}
                 </span>
               </div>
               <div className="inksync-status-item">
-                <span className="inksync-status-label">Encryption Key</span>
+                <span className="inksync-status-label">
+                  {t("settings.inksync.encryptionKey")}
+                </span>
                 <span
                   className={`inksync-pill${
                     status.hasSavedPassphrase ? " is-unlocked" : " is-locked"
                   }`}
                 >
                   {status.hasSavedPassphrase
-                    ? "Unlocked (OS Keyring / Session)"
-                    : "Locked (Passphrase required)"}
+                    ? t("settings.inksync.unlocked")
+                    : t("settings.inksync.locked")}
                 </span>
               </div>
             </div>
@@ -569,7 +571,7 @@ export function InksyncSettingsSection({
                   type="password"
                   autoComplete="current-password"
                   className="settings-text-input inksync-input"
-                  placeholder="Enter encryption passphrase to unlock and sync"
+                  placeholder={t("settings.inksync.passphrase")}
                   value={unlockPassphrase}
                   disabled={syncing}
                   onChange={(e) => setUnlockPassphrase(e.target.value)}
@@ -581,14 +583,16 @@ export function InksyncSettingsSection({
                     disabled={syncing}
                     onChange={(e) => setUnlockRemember(e.target.checked)}
                   />
-                  <span>Remember</span>
+                  <span>{t("settings.inksync.remember")}</span>
                 </label>
                 <button
                   type="submit"
                   className="btn btn-primary"
                   disabled={syncing}
                 >
-                  {syncing ? "Unlocking..." : "Unlock & Sync"}
+                  {syncing
+                    ? t("settings.inksync.syncing")
+                    : t("settings.inksync.unlockSync")}
                 </button>
               </form>
             )}
@@ -637,8 +641,8 @@ export function InksyncSettingsSection({
             <SettingRow
               settingId="inksync.autoSync"
               highlighted={highlightedSettingId === "inksync.autoSync"}
-              label="Sync on Vault Open"
-              hint="Automatically pull and push encrypted changes whenever this vault is opened."
+              label={t("settings.inksync.syncOnOpen")}
+              hint={t("settings.inksync.syncOnOpenHint")}
             >
               <button
                 type="button"
@@ -661,9 +665,9 @@ export function InksyncSettingsSection({
             <SettingRow
               settingId="inksync.interval"
               highlighted={false}
-              label="Auto-Sync Delay After Edit"
+              label={t("settings.inksync.delay")}
               htmlFor="inksync-interval-select"
-              hint="Countdown starts after each local save and resets while you keep editing. Only modified files are re-encrypted."
+              hint={t("settings.inksync.delayHint")}
             >
               <div className="inksync-interval-control">
                 <select
@@ -691,13 +695,13 @@ export function InksyncSettingsSection({
                     });
                   }}
                 >
-                  <option value="0">Manual only</option>
-                  <option value="1">1 minute</option>
-                  <option value="5">5 minutes</option>
-                  <option value="10">10 minutes</option>
-                  <option value="15">15 minutes</option>
-                  <option value="30">30 minutes</option>
-                  <option value="custom">Custom...</option>
+                  <option value="0">{t("settings.inksync.manualOnly")}</option>
+                  <option value="1">1 min</option>
+                  <option value="5">5 min</option>
+                  <option value="10">10 min</option>
+                  <option value="15">15 min</option>
+                  <option value="30">30 min</option>
+                  <option value="custom">{t("common.customMinutes")}</option>
                 </select>
                 {prefsCustomMode && (
                   <div className="inksync-custom-minutes">
@@ -706,7 +710,7 @@ export function InksyncSettingsSection({
                       min={1}
                       max={MAX_CUSTOM_INTERVAL_MINUTES}
                       className="settings-text-input inksync-custom-input"
-                      aria-label="Custom sync delay in minutes"
+                      aria-label={t("common.customMinutes")}
                       value={prefsCustomMinutes}
                       disabled={savingPrefs}
                       onChange={(e) => setPrefsCustomMinutes(e.target.value)}
@@ -734,7 +738,7 @@ export function InksyncSettingsSection({
                         });
                       }}
                     >
-                      Apply
+                      {t("settings.inksync.apply")}
                     </button>
                   </div>
                 )}
@@ -744,9 +748,9 @@ export function InksyncSettingsSection({
             <SettingRow
               settingId="inksync.device"
               highlighted={false}
-              label="Device Name"
+              label={t("settings.inksync.deviceName")}
               htmlFor="inksync-device-name"
-              hint="Local label identifying this machine in your vault config."
+              hint={t("settings.inksync.deviceNameHint")}
             >
               <input
                 id="inksync-device-name"
@@ -772,13 +776,9 @@ export function InksyncSettingsSection({
               <SettingRow
                 settingId="inksync.token"
                 highlighted={false}
-                label="HTTPS Personal Access Token"
+                label={t("settings.inksync.authPat")}
                 htmlFor="inksync-update-token"
-                hint={
-                  status.hasSavedToken
-                    ? "Token saved in OS Keyring. Enter a new value only to rotate it."
-                    : "Token missing from OS Keyring. Enter your PAT to re-authorize pushes."
-                }
+                hint={t("settings.inksync.patLabel")}
               >
                 <div className="inksync-inline-control">
                   <input
@@ -786,7 +786,7 @@ export function InksyncSettingsSection({
                     type="password"
                     autoComplete="off"
                     className="settings-text-input"
-                    placeholder="New PAT..."
+                    placeholder="PAT..."
                     value={newToken}
                     disabled={savingPrefs}
                     onChange={(e) => setNewToken(e.target.value)}
@@ -801,7 +801,7 @@ export function InksyncSettingsSection({
                       });
                     }}
                   >
-                    Save
+                    {t("common.save")}
                   </button>
                 </div>
               </SettingRow>
@@ -818,8 +818,8 @@ export function InksyncSettingsSection({
             <SettingRow
               settingId="inksync.forgetPassphrase"
               highlighted={false}
-              label="Forget Saved Passphrase"
-              hint="Clears the passphrase from OS Keyring and session memory. You will be prompted before the next sync."
+              label={t("settings.inksync.forgetPassphrase")}
+              hint={t("settings.inksync.forgetPassphraseHint")}
             >
               <button
                 type="button"
@@ -829,15 +829,15 @@ export function InksyncSettingsSection({
                   void onForgetPassphrase();
                 }}
               >
-                Lock & Forget
+                {t("settings.inksync.lockForget")}
               </button>
             </SettingRow>
 
             <SettingRow
               settingId="inksync.disconnect"
               highlighted={false}
-              label="Disconnect Inksync"
-              hint="Removes .inktine/inksync-repo/ and OS Keyring secrets. Your local Markdown notes and remote Git history stay untouched."
+              label={t("settings.inksync.disconnect")}
+              hint={t("settings.inksync.disconnectHint")}
             >
               {confirmDisconnect ? (
                 <div className="inksync-inline-control">
@@ -846,7 +846,7 @@ export function InksyncSettingsSection({
                     className="btn"
                     onClick={() => setConfirmDisconnect(false)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                   <button
                     type="button"
@@ -857,7 +857,7 @@ export function InksyncSettingsSection({
                       void onDisconnect();
                     }}
                   >
-                    Confirm Disconnect
+                    {t("settings.inksync.confirmDisconnect")}
                   </button>
                 </div>
               ) : (
@@ -867,7 +867,7 @@ export function InksyncSettingsSection({
                   disabled={syncing}
                   onClick={() => setConfirmDisconnect(true)}
                 >
-                  Disconnect
+                  {t("settings.inksync.disconnectBtn")}
                 </button>
               )}
             </SettingRow>

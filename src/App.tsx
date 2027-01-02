@@ -48,6 +48,7 @@ import { useGlobalCommands } from "./hooks/useGlobalCommands";
 import { useInksync } from "./hooks/useInksync";
 import { useVaultLifecycle } from "./hooks/useVaultLifecycle";
 import { useWorkspaceLayout } from "./hooks/useWorkspaceLayout";
+import { I18nProvider } from "./i18n";
 import { formatError } from "./lib/errors";
 import { useEscapeKey } from "./lib/useEscapeKey";
 import { vaultFs } from "./lib/vaultFs";
@@ -969,12 +970,13 @@ export default function App() {
     renderSidebarSlot(appSettings.swapSidebars ? "left" : "right", "right");
 
   return (
-    <div
-      className={`app-shell${windowMaximized ? " is-maximized" : ""}`}
-      onContextMenu={(e) => {
-        e.preventDefault();
-      }}
-    >
+    <I18nProvider language={appSettings.language}>
+      <div
+        className={`app-shell${windowMaximized ? " is-maximized" : ""}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+        }}
+      >
       <WindowResizeFrame disabled={windowMaximized} />
       <TitleBar
         vault={vault}
@@ -1015,6 +1017,18 @@ export default function App() {
             onOpenTabContextMenu={handleOpenTabContextMenu}
             onResizeSplitDivider={handleResizeSplitDivider}
           />
+
+          {vault && !settingsOpen && (
+            <InksyncCornerButton
+              status={inksyncStatus}
+              syncing={inksyncSyncing}
+              errorMessage={inksyncError}
+              hasPendingChanges={inksyncHasPendingChanges}
+              countdownMinutes={inksyncCountdownMinutes}
+              onSyncNow={handleTriggerInksyncAction}
+              onOpenSettings={handleOpenInksyncSettings}
+            />
+          )}
         </main>
 
         {renderPhysicalRightPanel()}
@@ -1131,18 +1145,6 @@ export default function App() {
         }}
       />
 
-      {vault && !settingsOpen && (
-        <InksyncCornerButton
-          status={inksyncStatus}
-          syncing={inksyncSyncing}
-          errorMessage={inksyncError}
-          hasPendingChanges={inksyncHasPendingChanges}
-          countdownMinutes={inksyncCountdownMinutes}
-          onSyncNow={handleTriggerInksyncAction}
-          onOpenSettings={handleOpenInksyncSettings}
-        />
-      )}
-
       {undoSnapshot.lastNotification && (
         <div
           key={undoSnapshot.lastNotification.id}
@@ -1155,6 +1157,7 @@ export default function App() {
           {undoSnapshot.lastNotification.message}
         </div>
       )}
-    </div>
+      </div>
+    </I18nProvider>
   );
 }

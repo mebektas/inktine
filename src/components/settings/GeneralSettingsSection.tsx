@@ -6,7 +6,8 @@ import {
   MIN_ZOOM,
   formatZoomPercent,
 } from "../../core/layoutSettings";
-import type { AppSettings } from "../../types/vault";
+import { LANGUAGE_OPTIONS, useI18n } from "../../i18n";
+import type { AppLanguage, AppSettings } from "../../types/vault";
 import { SettingResetButton, SettingRow } from "./SettingsPrimitives";
 
 export interface GeneralSettingsSectionProps {
@@ -33,25 +34,68 @@ export function GeneralSettingsSection({
   onResetPanelWidths,
   onUpdateAppSettings,
 }: GeneralSettingsSectionProps) {
+  const { locale, t } = useI18n();
+
   return (
     <section className="settings-panel" aria-labelledby="settings-general-title">
       <header className="settings-panel-header">
         <div>
           <h2 id="settings-general-title" className="settings-panel-title">
-            General
+            {t("settings.general.title")}
           </h2>
-          <p className="settings-panel-desc">
-            Global window and layout preferences saved in your app config directory.
-          </p>
+          <p className="settings-panel-desc">{t("settings.general.desc")}</p>
         </div>
       </header>
 
       <div className="settings-group">
         <SettingRow
+          settingId="general.language"
+          highlighted={highlightedSettingId === "general.language"}
+          label={t("settings.general.language")}
+          htmlFor="general-language-select"
+          hint={t("settings.general.languageHint")}
+        >
+          <select
+            id="general-language-select"
+            className="settings-select"
+            value={locale}
+            onChange={(e) => {
+              const nextLang = e.target.value as AppLanguage;
+              onUpdateAppSettings(
+                (prev) => ({ ...prev, language: nextLang }),
+                { label: `Language (${nextLang})` },
+              );
+            }}
+          >
+            {LANGUAGE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.nativeLabel}
+              </option>
+            ))}
+          </select>
+          <SettingResetButton
+            disabled={locale === "en"}
+            label={t("settings.general.language")}
+            onClick={() =>
+              onUpdateAppSettings(
+                (prev) => ({
+                  ...prev,
+                  language: "en",
+                }),
+                { label: "Reset Language" },
+              )
+            }
+          />
+        </SettingRow>
+
+        <SettingRow
           settingId="general.zoomLevel"
           highlighted={highlightedSettingId === "general.zoomLevel"}
-          label="Window Zoom"
-          hint={`Scale the entire interface (${formatZoomPercent(MIN_ZOOM)} to ${formatZoomPercent(MAX_ZOOM)}).`}
+          label={t("settings.general.windowZoom")}
+          hint={t("settings.general.windowZoomHint", {
+            min: formatZoomPercent(MIN_ZOOM),
+            max: formatZoomPercent(MAX_ZOOM),
+          })}
         >
           <button
             type="button"
@@ -76,7 +120,7 @@ export function GeneralSettingsSection({
           </button>
           <SettingResetButton
             disabled={appSettings.zoomLevel === DEFAULT_ZOOM}
-            label="Window Zoom"
+            label={t("settings.general.windowZoom")}
             onClick={() => onAdjustZoom("reset")}
           />
         </SettingRow>
@@ -87,24 +131,24 @@ export function GeneralSettingsSection({
               key: "swapSidebars",
               settingId: "general.swapSidebars",
               switchId: "swap-sidebars-switch",
-              label: "Swap Sidebars",
-              hint: "Place the primary sidebar on the right and secondary sidebar on the left.",
+              label: t("settings.general.swapSidebars"),
+              hint: t("settings.general.swapSidebarsHint"),
               onToggle: onSwapSidebars,
             },
             {
               key: "sidebarOpen",
               settingId: "general.sidebarOpen",
               switchId: "show-sidebar-switch",
-              label: "Primary Sidebar Visible",
-              hint: "Show or hide the primary sidebar dock.",
+              label: t("settings.general.sidebarOpen"),
+              hint: t("settings.general.sidebarOpenHint"),
               onToggle: onToggleSidebar,
             },
             {
               key: "rightPanelOpen",
               settingId: "general.rightPanelOpen",
               switchId: "show-right-panel-switch",
-              label: "Secondary Sidebar Visible",
-              hint: "Show or hide the secondary sidebar dock.",
+              label: t("settings.general.rightPanelOpen"),
+              hint: t("settings.general.rightPanelOpenHint"),
               onToggle: onToggleRightPanel,
             },
           ] as const
@@ -144,8 +188,11 @@ export function GeneralSettingsSection({
         <SettingRow
           settingId="general.panelWidths"
           highlighted={highlightedSettingId === "general.panelWidths"}
-          label="Panel Widths"
-          hint={`Primary: ${appSettings.leftSidebarWidth}px, Secondary: ${appSettings.rightPanelWidth}px.`}
+          label={t("settings.general.panelWidths")}
+          hint={t("settings.general.panelWidthsHint", {
+            left: appSettings.leftSidebarWidth,
+            right: appSettings.rightPanelWidth,
+          })}
         >
           <button
             type="button"
@@ -156,14 +203,16 @@ export function GeneralSettingsSection({
             }
             onClick={onResetPanelWidths}
           >
-            Reset to {DEFAULT_PANEL_WIDTH}px
+            {t("settings.general.resetPanelWidths", {
+              width: DEFAULT_PANEL_WIDTH,
+            })}
           </button>
           <SettingResetButton
             disabled={
               appSettings.leftSidebarWidth === DEFAULT_PANEL_WIDTH &&
               appSettings.rightPanelWidth === DEFAULT_PANEL_WIDTH
             }
-            label="Panel Widths"
+            label={t("settings.general.panelWidths")}
             onClick={onResetPanelWidths}
           />
         </SettingRow>

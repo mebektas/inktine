@@ -67,6 +67,7 @@ import {
   isCaretStrictlyInsideRange,
   parseWikilinkInner,
 } from "../editor/wikilinks";
+import { t } from "../i18n";
 import { isMacOS } from "../lib/platform";
 import {
   baseNameFromRelativePath,
@@ -1723,14 +1724,14 @@ export function EditorPane({
         {
           kind: "item",
           id: "note-rename",
-          label: "Rename Note",
+          label: t("menu.renameNote"),
           icon: EditIcon,
           onSelect: () => onStartRenameInExplorer(doc.relativePath),
         },
         {
           kind: "item",
           id: "note-bookmark",
-          label: isBookmarked ? "Remove Bookmark" : "Bookmark Note",
+          label: isBookmarked ? "Remove Bookmark" : t("menu.bookmarkNote"),
           icon: BookmarkIcon,
           onSelect: () => onToggleBookmark(doc.relativePath),
         },
@@ -1738,14 +1739,14 @@ export function EditorPane({
         {
           kind: "item",
           id: "note-split-right",
-          label: "Split Right",
+          label: t("menu.splitRight"),
           icon: SplitHorizontalIcon,
           onSelect: () => onSplitNote(doc.relativePath, "horizontal"),
         },
         {
           kind: "item",
           id: "note-split-down",
-          label: "Split Down",
+          label: t("menu.splitDown"),
           icon: SplitVerticalIcon,
           onSelect: () => onSplitNote(doc.relativePath, "vertical"),
         },
@@ -1753,14 +1754,14 @@ export function EditorPane({
         {
           kind: "item",
           id: "note-duplicate",
-          label: "Duplicate Note",
+          label: t("menu.duplicateNote"),
           icon: CopyIcon,
           onSelect: () => onDuplicateNote(doc.relativePath),
         },
         {
           kind: "item",
           id: "note-copy-path",
-          label: "Copy Relative Path",
+          label: t("menu.copyRelativePath"),
           icon: LinkIcon,
           onSelect: () => {
             void copyTextWithFallback(doc.relativePath).then(() => {
@@ -1771,7 +1772,7 @@ export function EditorPane({
         {
           kind: "item",
           id: "note-copy-full-path",
-          label: "Copy Full Path",
+          label: t("menu.copyFullPath"),
           icon: CopyIcon,
           onSelect: () => {
             void onGetFullPath(doc.relativePath)
@@ -1785,14 +1786,14 @@ export function EditorPane({
         {
           kind: "item",
           id: "note-reveal-explorer",
-          label: "Reveal in Explorer",
+          label: t("menu.revealInExplorer"),
           icon: FolderIcon,
           onSelect: () => onRevealInExplorer(doc.relativePath),
         },
         {
           kind: "item",
           id: "note-reveal-os",
-          label: "Reveal in File Manager",
+          label: t("menu.revealInFileManager"),
           icon: RevealFileIcon,
           onSelect: () => onRevealInFileManager(doc.relativePath),
         },
@@ -1800,7 +1801,7 @@ export function EditorPane({
         {
           kind: "item",
           id: "note-delete",
-          label: "Delete Note",
+          label: t("menu.deleteNote"),
           icon: TrashIcon,
           danger: true,
           onSelect: () => onTrashNote(doc.relativePath),
@@ -1874,14 +1875,14 @@ export function EditorPane({
         {
           kind: "item",
           id: "img-reveal-explorer",
-          label: "Reveal in Explorer",
+          label: t("menu.revealInExplorer"),
           icon: FolderIcon,
           onSelect: () => onRevealInExplorer(imageMenuState.relativePath),
         },
         {
           kind: "item",
           id: "img-reveal-fm",
-          label: "Reveal in File Manager",
+          label: t("menu.revealInFileManager"),
           icon: RevealFileIcon,
           onSelect: () => onRevealInFileManager(imageMenuState.relativePath),
         },

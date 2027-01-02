@@ -54,7 +54,7 @@ describe("EditorSettings sanitization and DarkSurface", () => {
     ).toBe(true);
     expect(
       filterSettingsCatalog("midnight slate").some(
-        (e) => e.settingId === "appearance.darkSurface",
+        (e) => e.settingId === "appearance.theme",
       ),
     ).toBe(true);
   });

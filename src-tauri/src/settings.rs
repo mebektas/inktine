@@ -587,4 +587,36 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
     }
+
+    #[test]
+    fn vault_theme_supports_new_dark_and_light_surfaces_and_legacy_fallback() {
+        use crate::state::{DarkSurface, LightSurface, ThemeMode};
+
+        let root = make_temp_dir("theme-surfaces");
+        fs::create_dir_all(root.join(VAULT_META_DIR)).unwrap();
+
+        // Legacy theme.json without lightSurface defaults cleanly to Paper.
+        let legacy = r##"{"mode":"dark","darkSurface":"nord","useCustomAccent":false,"accentColor":"#3b82f6","editorFontSize":15,"enabledSnippets":[]}"##;
+        fs::write(root.join(VAULT_META_DIR).join(VAULT_THEME_FILE), legacy).unwrap();
+        let loaded_legacy = load_vault_theme(&root).unwrap();
+        assert_eq!(loaded_legacy.dark_surface, DarkSurface::Nord);
+        assert_eq!(loaded_legacy.light_surface, LightSurface::Paper);
+
+        // Round-trip new dark & light surfaces.
+        for dark_surface in [DarkSurface::Nord, DarkSurface::Gruvbox, DarkSurface::Forest] {
+            let theme = VaultTheme {
+                mode: ThemeMode::System,
+                dark_surface,
+                light_surface: LightSurface::Sepia,
+                ..VaultTheme::default()
+            };
+            let saved = save_vault_theme(&root, &theme).unwrap();
+            let loaded = load_vault_theme(&root).unwrap();
+            assert_eq!(loaded, saved);
+            assert_eq!(loaded.dark_surface, dark_surface);
+            assert_eq!(loaded.light_surface, LightSurface::Sepia);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

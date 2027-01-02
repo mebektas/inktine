@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 import { modKeyLabel } from "../lib/platform";
 import type { RecentVaultInfo, VaultInfo } from "../types/vault";
 import {
@@ -33,6 +34,7 @@ export function SidebarFooter({
   onOpenGraph,
   onOpenSettings,
 }: SidebarFooterProps) {
+  const { t } = useI18n();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const skipTriggerRef = useRef(false);
   const mod = modKeyLabel();
@@ -57,20 +59,20 @@ export function SidebarFooter({
     items.push({
       kind: "item",
       id: "create-new-vault",
-      label: "Create New Vault...",
+      label: t("sidebar.createNewVaultEllipsis"),
       onSelect: onCreateVault,
     });
     items.push({
       kind: "item",
       id: "open-vault-folder",
-      label: "Open Vault Folder...",
+      label: t("sidebar.openVaultFolderEllipsis"),
       onSelect: onOpenVault,
     });
     if (vault) {
       items.push({
         kind: "item",
         id: "close-vault",
-        label: "Close Vault",
+        label: t("sidebar.closeVault"),
         onSelect: onCloseVault,
       });
     }
@@ -79,7 +81,7 @@ export function SidebarFooter({
       x: rect.left,
       y: rect.top - 4,
       placement: "above",
-      label: "Switch vault",
+      label: t("sidebar.switchVault"),
       items,
     });
   };
@@ -95,11 +97,15 @@ export function SidebarFooter({
           }
         }}
         onClick={openVaultSwitcherMenu}
-        title={vault ? `Switch vault (${vault.name})` : "Open Vault Folder"}
+        title={
+          vault
+            ? `${t("sidebar.switchVault")} (${vault.name})`
+            : t("welcome.openVaultFolder")
+        }
       >
         <VaultIcon className="vault-switcher-icon" />
         <span className="vault-switcher-name">
-          {vault ? vault.name : "Open Vault..."}
+          {vault ? vault.name : t("sidebar.openVault")}
         </span>
       </button>
 
@@ -108,8 +114,8 @@ export function SidebarFooter({
           type="button"
           className={`sidebar-footer-btn${graphOpen ? " is-active" : ""}`}
           aria-pressed={graphOpen}
-          aria-label="Open Graph View"
-          title={`Graph View (${mod}+Shift+G)`}
+          aria-label={t("welcome.graphView")}
+          title={`${t("welcome.graphView")} (${mod}+Shift+G)`}
           onClick={onOpenGraph}
         >
           <GraphIcon />
@@ -120,8 +126,8 @@ export function SidebarFooter({
         type="button"
         className={`sidebar-footer-btn${settingsOpen ? " is-active" : ""}`}
         aria-pressed={settingsOpen}
-        aria-label="Open Settings"
-        title={`Settings (${mod}+,)`}
+        aria-label={t("welcome.settings")}
+        title={`${t("welcome.settings")} (${mod}+,)`}
         onClick={onOpenSettings}
       >
         <SettingsIcon />

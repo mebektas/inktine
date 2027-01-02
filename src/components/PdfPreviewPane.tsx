@@ -7,6 +7,7 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SplitDirection } from "../core/layoutTree";
 import { formatByteSize, type VaultMediaCache } from "../core/mediaFiles";
+import { t } from "../i18n";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import {
   ArrowLeftIcon,
@@ -301,14 +302,14 @@ export function PdfPreviewPane({
       {
         kind: "item",
         id: "reveal-explorer",
-        label: "Reveal in Explorer",
+        label: t("menu.revealInExplorer"),
         icon: RevealFileIcon,
         onSelect: () => onRevealInExplorer(relativePath),
       },
       {
         kind: "item",
         id: "reveal-fm",
-        label: "Reveal in File Manager",
+        label: t("menu.revealInFileManager"),
         icon: FolderIcon,
         onSelect: () => onRevealInFileManager(relativePath),
       },

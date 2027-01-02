@@ -685,6 +685,34 @@ pub struct AppSettings {
     pub keybindings: KeybindingsMap,
     #[serde(default)]
     pub editor: EditorSettings,
+    #[serde(default = "default_app_language")]
+    pub language: String,
+    #[serde(default = "default_auto_trash_unused_attachments")]
+    pub auto_trash_unused_attachments: bool,
+    #[serde(default = "default_unused_attachment_grace_minutes")]
+    pub unused_attachment_grace_minutes: u32,
+}
+
+pub const DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES: u32 = 15;
+pub const MAX_UNUSED_ATTACHMENT_GRACE_MINUTES: u32 = 10_080;
+
+fn default_app_language() -> String {
+    String::from("auto")
+}
+
+fn default_auto_trash_unused_attachments() -> bool {
+    true
+}
+
+fn default_unused_attachment_grace_minutes() -> u32 {
+    DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES
+}
+
+pub fn sanitize_app_language(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "en" | "tr" | "es" | "ru" | "de" | "fr" | "it" => raw.trim().to_ascii_lowercase(),
+        _ => String::from("auto"),
+    }
 }
 
 fn default_left_sidebar_panels() -> Vec<String> {
@@ -746,6 +774,9 @@ impl Default for AppSettings {
             right_sidebar_panels: default_right_sidebar_panels(),
             keybindings: KeybindingsMap::new(),
             editor: EditorSettings::default(),
+            language: default_app_language(),
+            auto_trash_unused_attachments: default_auto_trash_unused_attachments(),
+            unused_attachment_grace_minutes: default_unused_attachment_grace_minutes(),
         }
     }
 }
@@ -787,6 +818,10 @@ impl AppSettings {
         self.recent_vaults.clear();
         self.keybindings = sanitize_keybindings(std::mem::take(&mut self.keybindings));
         self.editor = std::mem::take(&mut self.editor).sanitized();
+        self.language = sanitize_app_language(&self.language);
+        self.unused_attachment_grace_minutes = self
+            .unused_attachment_grace_minutes
+            .min(MAX_UNUSED_ATTACHMENT_GRACE_MINUTES);
         self
     }
 
@@ -845,9 +880,9 @@ pub fn sanitize_keybindings(bindings: KeybindingsMap) -> KeybindingsMap {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ThemeMode {
-    #[default]
     Dark,
     Light,
+    #[default]
     System,
 }
 
@@ -858,6 +893,17 @@ pub enum DarkSurface {
     Classic,
     Midnight,
     Slate,
+    Nord,
+    Gruvbox,
+    Forest,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LightSurface {
+    #[default]
+    Paper,
+    Sepia,
 }
 
 /// Validate a 6-digit RGB hex color (`#rrggbb`). Invalid or untrusted values fall back to default.
@@ -877,6 +923,7 @@ pub fn sanitize_hex_color(raw: &str) -> String {
 pub struct VaultTheme {
     pub mode: ThemeMode,
     pub dark_surface: DarkSurface,
+    pub light_surface: LightSurface,
     pub use_custom_accent: bool,
     pub accent_color: String,
     pub editor_font_size: u16,
@@ -886,8 +933,9 @@ pub struct VaultTheme {
 impl Default for VaultTheme {
     fn default() -> Self {
         Self {
-            mode: ThemeMode::Dark,
+            mode: ThemeMode::System,
             dark_surface: DarkSurface::Classic,
+            light_surface: LightSurface::Paper,
             use_custom_accent: false,
             accent_color: String::from(DEFAULT_ACCENT_COLOR),
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,

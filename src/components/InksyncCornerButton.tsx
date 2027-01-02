@@ -1,3 +1,4 @@
+import { useI18n } from "../i18n";
 import { modKeyLabel } from "../lib/platform";
 import type { InksyncStatus } from "../types/vault";
 import { CheckIcon, LockIcon, SyncIcon } from "./Icons";
@@ -21,6 +22,7 @@ export function InksyncCornerButton({
   onSyncNow,
   onOpenSettings,
 }: InksyncCornerButtonProps) {
+  const { t } = useI18n();
   const mod = modKeyLabel();
   const enabled = Boolean(status?.config.enabled);
   const locked = Boolean(enabled && !status?.hasSavedPassphrase);
@@ -41,29 +43,32 @@ export function InksyncCornerButton({
       countdownMinutes > 0,
   );
 
-  let title = "Set up Inksync encrypted Git sync";
+  let title = t("inksync.corner.setup");
   let stateClass = " is-setup";
 
   if (gitMissing) {
-    title = "Git not found (click to open Inksync settings)";
+    title = t("inksync.corner.gitMissing");
     stateClass = " is-muted";
   } else if (syncing) {
-    title = "Inksync: encrypting and synchronizing...";
+    title = t("inksync.corner.syncing");
     stateClass = " is-syncing";
   } else if (locked) {
-    title = "Inksync locked (click to unlock)";
+    title = t("inksync.corner.locked");
     stateClass = " is-locked";
   } else if (hasError) {
-    title = `Inksync failed (click to retry, right-click for settings, ${mod}+Shift+S)`;
+    title = t("inksync.corner.error", { mod });
     stateClass = " is-error";
   } else if (showCountdown) {
-    title = `Auto-sync in ~${countdownMinutes} min · Click to sync now (${mod}+Shift+S) · Right-click for settings`;
+    title = t("inksync.corner.countdown", {
+      minutes: countdownMinutes ?? 0,
+      mod,
+    });
     stateClass = " is-pending";
   } else if (enabled && hasPendingChanges) {
-    title = `Unsynced changes · Click to sync now (${mod}+Shift+S) · Right-click for settings`;
+    title = t("inksync.corner.pending", { mod });
     stateClass = " is-pending";
   } else if (isSynced) {
-    title = `Synced with remote · Click to sync now (${mod}+Shift+S) · Right-click for settings`;
+    title = t("inksync.corner.synced", { mod });
     stateClass = " is-synced";
   }
 

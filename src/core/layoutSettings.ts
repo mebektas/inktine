@@ -15,6 +15,9 @@ export const MIN_ZOOM = 0.75;
 export const MAX_ZOOM = 1.5;
 export const ZOOM_STEP = 0.1;
 
+export const DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES = 15;
+export const MAX_UNUSED_ATTACHMENT_GRACE_MINUTES = 10_080;
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   zoomLevel: DEFAULT_ZOOM,
   swapSidebars: false,
@@ -27,6 +30,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   recentVaults: [],
   keybindings: {},
   editor: { ...DEFAULT_EDITOR_SETTINGS },
+  language: "auto",
+  autoTrashUnusedAttachments: true,
+  unusedAttachmentGraceMinutes: DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES,
 };
 
 export function clampPanelWidth(width: number): number {

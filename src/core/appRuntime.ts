@@ -87,6 +87,7 @@ export function areVaultThemesEqual(a: VaultTheme, b: VaultTheme): boolean {
   return (
     a.mode === b.mode &&
     a.darkSurface === b.darkSurface &&
+    a.lightSurface === b.lightSurface &&
     a.useCustomAccent === b.useCustomAccent &&
     a.accentColor === b.accentColor &&
     a.editorFontSize === b.editorFontSize &&

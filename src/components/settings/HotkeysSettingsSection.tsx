@@ -7,6 +7,7 @@ import {
   type CommandDescriptor,
   type ShortcutConflict,
 } from "../../core/commandRegistry";
+import { useI18n } from "../../i18n";
 import type { KeybindingsMap } from "../../types/vault";
 import { CloseIcon, ResetIcon } from "../Icons";
 import { ShortcutBadges } from "../ShortcutBadges";
@@ -48,6 +49,7 @@ export function HotkeysSettingsSection({
   onSetCommandRoutingSuspended,
   onUpdateKeybinding,
 }: HotkeysSettingsSectionProps) {
+  const { t } = useI18n();
   const [recordingCommandId, setRecordingCommandId] = useState<string | null>(
     null,
   );
@@ -186,21 +188,17 @@ export function HotkeysSettingsSection({
       <header className="settings-panel-header">
         <div>
           <h2 id="settings-hotkeys-title" className="settings-panel-title">
-            Hotkeys
+            {t("settings.hotkeys.title")}
           </h2>
-          <p className="settings-panel-desc">
-            Click any shortcut badge to record a new key combination. Press{" "}
-            <code>Esc</code> to cancel recording. Saved globally in{" "}
-            <code>settings.json</code>.
-          </p>
+          <p className="settings-panel-desc">{t("settings.hotkeys.desc")}</p>
         </div>
         <div className="settings-panel-actions">
           <input
             type="text"
             className="settings-input"
             value={hotkeyFilter}
-            placeholder="Filter commands..."
-            aria-label="Filter hotkey commands"
+            placeholder={t("settings.hotkeys.filterPlaceholder")}
+            aria-label={t("settings.hotkeys.filterPlaceholder")}
             onChange={(e) => setHotkeyFilter(e.target.value)}
           />
         </div>
@@ -226,7 +224,7 @@ export function HotkeysSettingsSection({
             className="btn btn-xs"
             onClick={() => setShortcutError(null)}
           >
-            Dismiss
+            {t("settings.hotkeys.dismiss")}
           </button>
         </div>
       )}
@@ -264,7 +262,7 @@ export function HotkeysSettingsSection({
               className="btn"
               onClick={() => setPendingConflict(null)}
             >
-              Cancel
+              {t("common.cancel")}
             </button>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { formatShortcutTokens } from "../core/commandRegistry";
 import { DEFAULT_ZOOM, formatZoomPercent } from "../core/layoutSettings";
+import { useI18n } from "../i18n";
 import { isMacOS, modKeyLabel } from "../lib/platform";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import {
@@ -49,6 +50,7 @@ export function TitleBar({
   onToggleRightPanel,
   onResetZoom,
 }: TitleBarProps) {
+  const { t } = useI18n();
   const mod = modKeyLabel();
   const isMac = isMacOS();
   const vaultBarTokens = formatShortcutTokens(vaultBarShortcut, isMac);
@@ -87,8 +89,8 @@ export function TitleBar({
             type="button"
             className={`titlebar-tool-btn${sidebarOpen ? " is-active" : ""}`}
             aria-pressed={sidebarOpen}
-            aria-label="Toggle Explorer Sidebar"
-            title={`Toggle Explorer (${mod}+Shift+B)`}
+            aria-label={t("titlebar.toggleExplorer")}
+            title={`${t("titlebar.toggleExplorer")} (${mod}+Shift+B)`}
             onClick={onToggleSidebar}
           >
             <SidebarLeftIcon />
@@ -103,10 +105,10 @@ export function TitleBar({
           onClick={onOpenVaultBar}
           title={
             vaultBarTokens.length > 0
-              ? `Open Inkbar (${vaultBarTokens.join("+")})`
-              : "Open Inkbar"
+              ? `${t("titlebar.openInkbar")} (${vaultBarTokens.join("+")})`
+              : t("titlebar.openInkbar")
           }
-          aria-label="Open Inkbar"
+          aria-label={t("titlebar.openInkbar")}
         >
           <SearchIcon className="titlebar-vaultbar-icon" />
           <span className="titlebar-vaultbar-label">{titleLabel}</span>
@@ -120,8 +122,8 @@ export function TitleBar({
               type="button"
               className="titlebar-zoom-btn"
               onClick={onResetZoom}
-              title={`Reset Zoom (${mod}+0)`}
-              aria-label={`Zoom ${formatZoomPercent(zoomLevel)}, click to reset`}
+              title={`${t("titlebar.resetZoom")} (${mod}+0)`}
+              aria-label={`${t("titlebar.resetZoom")} (${formatZoomPercent(zoomLevel)})`}
             >
               {formatZoomPercent(zoomLevel)}
             </button>
@@ -130,8 +132,8 @@ export function TitleBar({
             type="button"
             className={`titlebar-tool-btn${rightPanelOpen ? " is-active" : ""}`}
             aria-pressed={rightPanelOpen}
-            aria-label="Toggle Inspector Panel"
-            title={`Toggle Inspector (${mod}+\\)`}
+            aria-label={t("titlebar.toggleInspector")}
+            title={`${t("titlebar.toggleInspector")} (${mod}+\\)`}
             onClick={onToggleRightPanel}
           >
             <SidebarRightIcon />
@@ -142,8 +144,8 @@ export function TitleBar({
           <button
             type="button"
             className="window-ctrl-btn"
-            aria-label="Minimize window"
-            title="Minimize"
+            aria-label={t("titlebar.minimize")}
+            title={t("titlebar.minimize")}
             onClick={() => {
               void minimizeWindow().catch(() => {});
             }}
@@ -154,8 +156,8 @@ export function TitleBar({
           <button
             type="button"
             className="window-ctrl-btn"
-            aria-label={maximized ? "Restore window" : "Maximize window"}
-            title={maximized ? "Restore" : "Maximize"}
+            aria-label={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
+            title={maximized ? t("titlebar.restore") : t("titlebar.maximize")}
             onClick={handleToggleMaximize}
           >
             {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
@@ -164,8 +166,8 @@ export function TitleBar({
           <button
             type="button"
             className="window-ctrl-btn window-ctrl-close"
-            aria-label="Close window"
-            title="Close"
+            aria-label={t("titlebar.close")}
+            title={t("titlebar.close")}
             onClick={handleClose}
           >
             <WindowCloseIcon />

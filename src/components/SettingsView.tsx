@@ -15,6 +15,7 @@ import {
   findSettingById,
   type SettingsSectionId,
 } from "../core/settingsCatalog";
+import { useI18n, type TranslationKey } from "../i18n";
 import { isMacOS } from "../lib/platform";
 import type {
   AppSettings,
@@ -150,6 +151,10 @@ export function SettingsView({
   onDisconnectInksync,
   onOpenInksyncConflictFile,
 }: SettingsViewProps) {
+  const { t } = useI18n();
+  const sectionLabelKey = (id: SettingsSectionId): TranslationKey =>
+    `settings.section.${id}`;
+
   const [section, setSection] = useState<SettingsSectionId>("general");
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedSettingId, setHighlightedSettingId] = useState<string | null>(
@@ -235,16 +240,16 @@ export function SettingsView({
 
   return (
     <div className="settings-view">
-      <nav className="settings-nav" aria-label="Settings categories">
-        <div className="settings-nav-heading">Settings</div>
+      <nav className="settings-nav" aria-label={t("settings.title")}>
+        <div className="settings-nav-heading">{t("settings.title")}</div>
         <div className="settings-search-box">
           <SearchIcon className="settings-search-icon" />
           <input
             type="text"
             className="settings-search-input"
             value={searchQuery}
-            placeholder="Search settings..."
-            aria-label="Search settings"
+            placeholder={t("settings.searchPlaceholder")}
+            aria-label={t("settings.searchPlaceholder")}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape" && searchQuery) {
@@ -277,7 +282,7 @@ export function SettingsView({
               setSection(item.id);
             }}
           >
-            <span>{item.label}</span>
+            <span>{t(sectionLabelKey(item.id))}</span>
             {item.id === "appearance" && snippetsEmergencyDisabled && (
               <span className="settings-nav-badge">Off</span>
             )}
@@ -299,15 +304,15 @@ export function SettingsView({
         {isSearching ? (
           <section
             className="settings-panel"
-            aria-label="Settings search results"
+            aria-label={t("settings.searchResults")}
           >
             <header className="settings-panel-header">
               <div>
-                <h2 className="settings-panel-title">Search Results</h2>
+                <h2 className="settings-panel-title">
+                  {t("settings.searchResults")}
+                </h2>
                 <p className="settings-panel-desc">
-                  Showing {searchResults.length} matching setting
-                  {searchResults.length === 1 ? "" : "s"} for &ldquo;
-                  {searchQuery.trim()}&rdquo;.
+                  &ldquo;{searchQuery.trim()}&rdquo; ({searchResults.length})
                 </p>
               </div>
               <button
@@ -315,14 +320,12 @@ export function SettingsView({
                 className="btn"
                 onClick={() => setSearchQuery("")}
               >
-                Clear Search
+                {t("settings.clearSearch")}
               </button>
             </header>
 
             {searchResults.length === 0 ? (
-              <div className="settings-empty">
-                No settings matched &ldquo;{searchQuery.trim()}&rdquo;.
-              </div>
+              <div className="settings-empty">{t("settings.noResults")}</div>
             ) : (
               <div className="settings-search-results" role="list">
                 {searchResults.map((entry) => (
@@ -340,7 +343,7 @@ export function SettingsView({
                       </span>
                     </div>
                     <span className="settings-section-pill">
-                      {entry.sectionLabel}
+                      {t(sectionLabelKey(entry.section))}
                     </span>
                   </button>
                 ))}
@@ -390,8 +393,10 @@ export function SettingsView({
             {section === "vault" && (
               <VaultSettingsSection
                 vault={vault}
+                appSettings={appSettings}
                 vaultSettings={vaultSettings}
                 highlightedSettingId={highlightedSettingId}
+                onUpdateAppSettings={onUpdateAppSettings}
                 onUpdateVaultSettings={onUpdateVaultSettings}
                 onOpenAttachmentsFolder={onOpenAttachmentsFolder}
                 onScanUnusedAttachments={onScanUnusedAttachments}

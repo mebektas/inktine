@@ -1503,7 +1503,39 @@ fn collect_note_texts_recursive(
     }
 }
 
-fn scan_unused_attachments_in_vault(vault_root: &Path) -> Result<UnusedAttachmentsReport, String> {
+fn is_attachment_older_than_grace(
+    vault_root: &Path,
+    relative_path: &str,
+    min_age_minutes: Option<u32>,
+    now: std::time::SystemTime,
+) -> bool {
+    let Some(minutes) = min_age_minutes else {
+        return true;
+    };
+    if minutes == 0 {
+        return true;
+    }
+    let min_age = std::time::Duration::from_secs(u64::from(minutes) * 60);
+    let Ok(target) = resolve_existing_path(vault_root, relative_path) else {
+        return false;
+    };
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return false;
+    };
+    let ts = meta.modified().or_else(|_| meta.created());
+    let Ok(file_time) = ts else {
+        return false;
+    };
+    match now.duration_since(file_time) {
+        Ok(age) => age >= min_age,
+        Err(_) => false,
+    }
+}
+
+fn scan_unused_attachments_in_vault(
+    vault_root: &Path,
+    min_age_minutes: Option<u32>,
+) -> Result<UnusedAttachmentsReport, String> {
     let dir = vault_root.join(ATTACHMENTS_DIR);
     match fs::symlink_metadata(&dir) {
         Ok(meta) => {
@@ -1532,6 +1564,7 @@ fn scan_unused_attachments_in_vault(vault_root: &Path) -> Result<UnusedAttachmen
     let mut decoded_texts = Vec::new();
     collect_note_texts_recursive(vault_root, 0, &mut raw_texts, &mut decoded_texts);
 
+    let now = std::time::SystemTime::now();
     let mut unused = Vec::new();
     let mut total_bytes: u64 = 0;
 
@@ -1551,7 +1584,9 @@ fn scan_unused_attachments_in_vault(vault_root: &Path) -> Result<UnusedAttachmen
             .chain(decoded_texts.iter())
             .any(|text| text.contains(sub_path) || text.contains(base_name));
 
-        if !is_referenced {
+        if !is_referenced
+            && is_attachment_older_than_grace(vault_root, &item.relative_path, min_age_minutes, now)
+        {
             total_bytes = total_bytes.saturating_add(item.byte_length);
             unused.push(item);
         }
@@ -1566,8 +1601,9 @@ fn scan_unused_attachments_in_vault(vault_root: &Path) -> Result<UnusedAttachmen
 
 fn trash_unused_attachments_in_vault(
     vault_root: &Path,
+    min_age_minutes: Option<u32>,
 ) -> Result<TrashUnusedAttachmentsResult, String> {
-    let report = scan_unused_attachments_in_vault(vault_root)?;
+    let report = scan_unused_attachments_in_vault(vault_root, min_age_minutes)?;
     let mut trashed_count = 0usize;
     let mut freed_bytes = 0u64;
     let mut failed_count = 0usize;
@@ -1607,21 +1643,27 @@ pub async fn open_attachments_folder(state: State<'_, AppState>) -> Result<(), S
 #[tauri::command]
 pub async fn scan_unused_attachments(
     state: State<'_, AppState>,
+    min_age_minutes: Option<u32>,
 ) -> Result<UnusedAttachmentsReport, String> {
     let vault_root = require_vault_root(&state)?;
-    tauri::async_runtime::spawn_blocking(move || scan_unused_attachments_in_vault(&vault_root))
-        .await
-        .map_err(|e| format!("Failed to scan unused attachments: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_unused_attachments_in_vault(&vault_root, min_age_minutes)
+    })
+    .await
+    .map_err(|e| format!("Failed to scan unused attachments: {e}"))?
 }
 
 #[tauri::command]
 pub async fn trash_unused_attachments(
     state: State<'_, AppState>,
+    min_age_minutes: Option<u32>,
 ) -> Result<TrashUnusedAttachmentsResult, String> {
     let vault_root = require_vault_root(&state)?;
-    tauri::async_runtime::spawn_blocking(move || trash_unused_attachments_in_vault(&vault_root))
-        .await
-        .map_err(|e| format!("Failed to clean unused attachments: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        trash_unused_attachments_in_vault(&vault_root, min_age_minutes)
+    })
+    .await
+    .map_err(|e| format!("Failed to clean unused attachments: {e}"))?
 }
 
 #[tauri::command]
@@ -3662,11 +3704,19 @@ mod tests {
             collect_tree(&root, &[], 0, SortOrder::NameAsc, false, true, &[]).unwrap();
         assert!(visible_tree.iter().any(|n| n.name == "attachments"));
 
-        let report = scan_unused_attachments_in_vault(&root).unwrap();
+        let report = scan_unused_attachments_in_vault(&root, None).unwrap();
         assert_eq!(report.files.len(), 1);
         assert_eq!(report.files[0].relative_path, orphan);
         assert_eq!(report.total_bytes, b"orphan-bytes".len() as u64);
         assert!(!report.files.iter().any(|f| f.relative_path == used));
+
+        // Newly created orphan is protected when a grace period is configured.
+        let protected = scan_unused_attachments_in_vault(&root, Some(15)).unwrap();
+        assert!(protected.files.is_empty());
+
+        // Grace period of 0 minutes cleans immediately.
+        let immediate = scan_unused_attachments_in_vault(&root, Some(0)).unwrap();
+        assert_eq!(immediate.files.len(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -5,6 +5,7 @@ import {
   MAX_EDITOR_LINE_HEIGHT,
   MIN_EDITOR_LINE_HEIGHT,
 } from "../../core/editorSettings";
+import { useI18n } from "../../i18n";
 import type { AppSettings, EditorSettings } from "../../types/vault";
 import { SettingResetButton, SettingRow } from "./SettingsPrimitives";
 
@@ -26,6 +27,7 @@ export function EditorSettingsSection({
   highlightedSettingId,
   onUpdateAppSettings,
 }: EditorSettingsSectionProps) {
+  const { t } = useI18n();
   const updateEditorSetting = useCallback(
     <K extends keyof EditorSettings>(
       key: K,
@@ -51,11 +53,9 @@ export function EditorSettingsSection({
       <header className="settings-panel-header">
         <div>
           <h2 id="settings-editor-title" className="settings-panel-title">
-            Editor
+            {t("settings.editor.title")}
           </h2>
-          <p className="settings-panel-desc">
-            Typography, layout width, indentation, and typing behavior across all vaults.
-          </p>
+          <p className="settings-panel-desc">{t("settings.editor.desc")}</p>
         </div>
         <div className="settings-panel-actions">
           <button
@@ -71,7 +71,7 @@ export function EditorSettingsSection({
               )
             }
           >
-            Reset Editor
+            {t("settings.editor.reset")}
           </button>
         </div>
       </header>
@@ -80,9 +80,9 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.fontFamily"
           highlighted={highlightedSettingId === "editor.fontFamily"}
-          label="Font Family"
+          label={t("settings.editor.fontFamily")}
           htmlFor="editor-font-family-select"
-          hint="Choose any installed system font for notes, or use the default interface font."
+          hint={t("settings.editor.fontFamilyHint")}
         >
           <select
             id="editor-font-family-select"
@@ -97,7 +97,7 @@ export function EditorSettingsSection({
               });
             }}
           >
-            <option value="">System Default</option>
+            <option value="">{t("settings.editor.systemDefaultFont")}</option>
             {editor.fontFamily && !systemFonts.includes(editor.fontFamily) && (
               <option value={editor.fontFamily}>{editor.fontFamily}</option>
             )}
@@ -123,9 +123,9 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.readableLineWidth"
           highlighted={highlightedSettingId === "editor.readableLineWidth"}
-          label="Readable Line Width"
+          label={t("settings.editor.readableLineWidth")}
           htmlFor="editor-readable-width-switch"
-          hint="Center notes in a 760px reading column instead of spanning the full pane."
+          hint={t("settings.editor.readableLineWidthHint")}
         >
           <button
             id="editor-readable-width-switch"
@@ -149,7 +149,7 @@ export function EditorSettingsSection({
               editor.readableLineWidth ===
               DEFAULT_EDITOR_SETTINGS.readableLineWidth
             }
-            label="Readable Line Width"
+            label={t("settings.editor.readableLineWidth")}
             onClick={() =>
               updateEditorSetting(
                 "readableLineWidth",
@@ -163,9 +163,9 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.lineHeight"
           highlighted={highlightedSettingId === "editor.lineHeight"}
-          label="Line Height"
+          label={t("settings.editor.lineHeight")}
           htmlFor="editor-line-height-slider"
-          hint={`Vertical spacing between lines (${MIN_EDITOR_LINE_HEIGHT.toFixed(1)} to ${MAX_EDITOR_LINE_HEIGHT.toFixed(1)}).`}
+          hint={t("settings.editor.lineHeightHint")}
         >
           <div className="settings-slider-group">
             <input
@@ -190,7 +190,7 @@ export function EditorSettingsSection({
           </div>
           <SettingResetButton
             disabled={editor.lineHeight === DEFAULT_EDITOR_LINE_HEIGHT}
-            label="Line Height"
+            label={t("settings.editor.lineHeight")}
             onClick={() =>
               updateEditorSetting("lineHeight", DEFAULT_EDITOR_LINE_HEIGHT, {
                 label: "Reset Line Height",
@@ -202,13 +202,13 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.tabSize"
           highlighted={highlightedSettingId === "editor.tabSize"}
-          label="Tab Size"
-          hint="Spaces inserted per indentation level when pressing Tab."
+          label={t("settings.editor.tabSize")}
+          hint={t("settings.editor.tabSizeHint")}
         >
           <div
             className="settings-segmented"
             role="radiogroup"
-            aria-label="Tab Size"
+            aria-label={t("settings.editor.tabSize")}
           >
             {TAB_SIZE_OPTIONS.map((size) => (
               <button
@@ -231,7 +231,7 @@ export function EditorSettingsSection({
           </div>
           <SettingResetButton
             disabled={editor.tabSize === DEFAULT_EDITOR_SETTINGS.tabSize}
-            label="Tab Size"
+            label={t("settings.editor.tabSize")}
             onClick={() =>
               updateEditorSetting("tabSize", DEFAULT_EDITOR_SETTINGS.tabSize, {
                 label: "Reset Tab Size",
@@ -243,9 +243,9 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.autoPairBrackets"
           highlighted={highlightedSettingId === "editor.autoPairBrackets"}
-          label="Auto-Pair Brackets"
+          label={t("settings.editor.autoPairBrackets")}
           htmlFor="editor-autopair-switch"
-          hint="Automatically close (), [], {}, quotes, and backticks while typing."
+          hint={t("settings.editor.autoPairBracketsHint")}
         >
           <button
             id="editor-autopair-switch"
@@ -269,7 +269,7 @@ export function EditorSettingsSection({
               editor.autoPairBrackets ===
               DEFAULT_EDITOR_SETTINGS.autoPairBrackets
             }
-            label="Auto-Pair Brackets"
+            label={t("settings.editor.autoPairBrackets")}
             onClick={() =>
               updateEditorSetting(
                 "autoPairBrackets",
@@ -283,9 +283,9 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.wrapSelection"
           highlighted={highlightedSettingId === "editor.wrapSelection"}
-          label="Wrap Selection on Typing"
+          label={t("settings.editor.wrapSelection")}
           htmlFor="editor-wrap-selection-switch"
-          hint="Surround selected text when typing *, ~, =, `, $, quotes, or brackets."
+          hint={t("settings.editor.wrapSelectionHint")}
         >
           <button
             id="editor-wrap-selection-switch"
@@ -308,7 +308,7 @@ export function EditorSettingsSection({
             disabled={
               editor.wrapSelection === DEFAULT_EDITOR_SETTINGS.wrapSelection
             }
-            label="Wrap Selection on Typing"
+            label={t("settings.editor.wrapSelection")}
             onClick={() =>
               updateEditorSetting(
                 "wrapSelection",
@@ -322,9 +322,9 @@ export function EditorSettingsSection({
         <SettingRow
           settingId="editor.showInlineTitle"
           highlighted={highlightedSettingId === "editor.showInlineTitle"}
-          label="Inline Note Title"
+          label={t("settings.editor.inlineTitle")}
           htmlFor="editor-inline-title-switch"
-          hint="Display an editable file-name title header at the top of each note."
+          hint={t("settings.editor.inlineTitleHint")}
         >
           <button
             id="editor-inline-title-switch"
@@ -347,7 +347,7 @@ export function EditorSettingsSection({
             disabled={
               editor.showInlineTitle === DEFAULT_EDITOR_SETTINGS.showInlineTitle
             }
-            label="Inline Note Title"
+            label={t("settings.editor.inlineTitle")}
             onClick={() =>
               updateEditorSetting(
                 "showInlineTitle",

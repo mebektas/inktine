@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { validateExcludedFolderInput } from "../../core/explorerUtils";
+import {
+  DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES,
+  MAX_UNUSED_ATTACHMENT_GRACE_MINUTES,
+} from "../../core/layoutSettings";
 import { formatByteSize } from "../../core/mediaFiles";
+import { useI18n, type TranslationKey } from "../../i18n";
 import type {
+  AppSettings,
   SortOrder,
   TrashUnusedAttachmentsResult,
   UnusedAttachmentsReport,
@@ -15,10 +21,27 @@ import {
   rowHighlightClass,
 } from "./SettingsPrimitives";
 
+const GRACE_PRESETS: readonly { value: number; labelKey: TranslationKey }[] = [
+  { value: 0, labelKey: "settings.vault.graceImmediate" },
+  { value: 5, labelKey: "settings.vault.grace5m" },
+  { value: 15, labelKey: "settings.vault.grace15m" },
+  { value: 60, labelKey: "settings.vault.grace1h" },
+  { value: 1440, labelKey: "settings.vault.grace24h" },
+];
+
+function isGracePreset(minutes: number): boolean {
+  return GRACE_PRESETS.some((preset) => preset.value === minutes);
+}
+
 export interface VaultSettingsSectionProps {
   vault: VaultInfo | null;
+  appSettings: AppSettings;
   vaultSettings: VaultSettings;
   highlightedSettingId: string | null;
+  onUpdateAppSettings: (
+    updater: (prev: AppSettings) => AppSettings,
+    meta?: { label?: string; coalesceKey?: string },
+  ) => void;
   onUpdateVaultSettings: (
     next: VaultSettings,
     meta?: { label?: string },
@@ -30,13 +53,16 @@ export interface VaultSettingsSectionProps {
 
 export function VaultSettingsSection({
   vault,
+  appSettings,
   vaultSettings,
   highlightedSettingId,
+  onUpdateAppSettings,
   onUpdateVaultSettings,
   onOpenAttachmentsFolder,
   onScanUnusedAttachments,
   onTrashUnusedAttachments,
 }: VaultSettingsSectionProps) {
+  const { t } = useI18n();
   const [unusedReport, setUnusedReport] =
     useState<UnusedAttachmentsReport | null>(null);
   const [attachmentsBusy, setAttachmentsBusy] = useState(false);
@@ -46,6 +72,19 @@ export function VaultSettingsSection({
   const [attachmentsError, setAttachmentsError] = useState<string | null>(null);
   const [excludedInput, setExcludedInput] = useState("");
   const [excludedError, setExcludedError] = useState<string | null>(null);
+  const [customGraceMode, setCustomGraceMode] = useState(
+    () => !isGracePreset(appSettings.unusedAttachmentGraceMinutes),
+  );
+  const [customGraceInput, setCustomGraceInput] = useState(() =>
+    String(appSettings.unusedAttachmentGraceMinutes),
+  );
+
+  useEffect(() => {
+    setCustomGraceInput(String(appSettings.unusedAttachmentGraceMinutes));
+    if (!isGracePreset(appSettings.unusedAttachmentGraceMinutes)) {
+      setCustomGraceMode(true);
+    }
+  }, [appSettings.unusedAttachmentGraceMinutes]);
 
   useEffect(() => {
     setUnusedReport(null);
@@ -132,27 +171,24 @@ export function VaultSettingsSection({
       <header className="settings-panel-header">
         <div>
           <h2 id="settings-vault-title" className="settings-panel-title">
-            Vault Settings
+            {t("settings.vault.title")}
           </h2>
-          <p className="settings-panel-desc">
-            Stored per vault inside <code>.inktine/settings.json</code>.
-          </p>
+          <p className="settings-panel-desc">{t("settings.vault.desc")}</p>
         </div>
       </header>
 
       {!vault ? (
         <div className="settings-empty">
-          Open a vault to configure its note extension, sort order, and excluded
-          folders.
+          {t("settings.vault.openVaultHint")}
         </div>
       ) : (
         <div className="settings-group">
           <SettingRow
             settingId="vault.defaultNoteExtension"
             highlighted={highlightedSettingId === "vault.defaultNoteExtension"}
-            label="Default Note Extension"
+            label={t("settings.vault.defaultExt")}
             htmlFor="default-ext-select"
-            hint="Extension appended when creating a note without one."
+            hint={t("settings.vault.defaultExtHint")}
           >
             <select
               id="default-ext-select"
@@ -174,7 +210,7 @@ export function VaultSettingsSection({
             </select>
             <SettingResetButton
               disabled={vaultSettings.defaultNoteExtension === "md"}
-              label="Default Note Extension"
+              label={t("settings.vault.defaultExt")}
               onClick={() => {
                 void onUpdateVaultSettings(
                   { ...vaultSettings, defaultNoteExtension: "md" },
@@ -187,9 +223,9 @@ export function VaultSettingsSection({
           <SettingRow
             settingId="vault.sortOrder"
             highlighted={highlightedSettingId === "vault.sortOrder"}
-            label="File Tree Sort Order"
+            label={t("settings.vault.sortOrder")}
             htmlFor="sort-order-select"
-            hint="Controls how files and folders are ordered in the Explorer."
+            hint={t("settings.vault.sortOrderHint")}
           >
             <select
               id="sort-order-select"
@@ -206,14 +242,18 @@ export function VaultSettingsSection({
                 );
               }}
             >
-              <option value="nameAsc">Name (A-Z)</option>
-              <option value="nameDesc">Name (Z-A)</option>
-              <option value="modifiedDesc">Modified (Newest)</option>
-              <option value="modifiedAsc">Modified (Oldest)</option>
+              <option value="nameAsc">{t("settings.vault.sortNameAsc")}</option>
+              <option value="nameDesc">{t("settings.vault.sortNameDesc")}</option>
+              <option value="modifiedDesc">
+                {t("settings.vault.sortModDesc")}
+              </option>
+              <option value="modifiedAsc">
+                {t("settings.vault.sortModAsc")}
+              </option>
             </select>
             <SettingResetButton
               disabled={vaultSettings.sortOrder === "nameAsc"}
-              label="File Tree Sort Order"
+              label={t("settings.vault.sortOrder")}
               onClick={() => {
                 void onUpdateVaultSettings(
                   { ...vaultSettings, sortOrder: "nameAsc" },
@@ -226,14 +266,9 @@ export function VaultSettingsSection({
           <SettingRow
             settingId="vault.showHiddenFiles"
             highlighted={highlightedSettingId === "vault.showHiddenFiles"}
-            label="Show Hidden Files"
+            label={t("settings.vault.showHidden")}
             htmlFor="show-hidden-files-switch"
-            hint={
-              <>
-                Show dotfiles and hidden folders in Explorer. The internal{" "}
-                <code>.inktine</code> directory always stays hidden.
-              </>
-            }
+            hint={t("settings.vault.showHiddenHint")}
           >
             <button
               id="show-hidden-files-switch"
@@ -253,7 +288,7 @@ export function VaultSettingsSection({
             />
             <SettingResetButton
               disabled={vaultSettings.showHiddenFiles === false}
-              label="Show Hidden Files"
+              label={t("settings.vault.showHidden")}
               onClick={() => {
                 void onUpdateVaultSettings(
                   { ...vaultSettings, showHiddenFiles: false },
@@ -266,14 +301,9 @@ export function VaultSettingsSection({
           <SettingRow
             settingId="vault.showAttachmentsFolder"
             highlighted={highlightedSettingId === "vault.showAttachmentsFolder"}
-            label="Show Attachments Folder"
+            label={t("settings.vault.showAttachments")}
             htmlFor="show-attachments-folder-switch"
-            hint={
-              <>
-                Show the vault <code>attachments</code> folder in Explorer. Kept
-                hidden by default to keep your note tree clean.
-              </>
-            }
+            hint={t("settings.vault.showAttachmentsHint")}
           >
             <button
               id="show-attachments-folder-switch"
@@ -293,7 +323,7 @@ export function VaultSettingsSection({
             />
             <SettingResetButton
               disabled={vaultSettings.showAttachmentsFolder === false}
-              label="Show Attachments Folder"
+              label={t("settings.vault.showAttachments")}
               onClick={() => {
                 void onUpdateVaultSettings(
                   { ...vaultSettings, showAttachmentsFolder: false },
@@ -306,14 +336,8 @@ export function VaultSettingsSection({
           <SettingRow
             settingId="vault.attachmentsFolder"
             highlighted={highlightedSettingId === "vault.attachmentsFolder"}
-            label="Attachments Folder"
-            hint={
-              <>
-                Pasted and dropped images and PDFs are stored in{" "}
-                <code>attachments/</code>. Open it directly in your file
-                manager.
-              </>
-            }
+            label={t("settings.vault.attachmentsFolder")}
+            hint={t("settings.vault.attachmentsFolderHint")}
           >
             <button
               type="button"
@@ -328,7 +352,7 @@ export function VaultSettingsSection({
                 });
               }}
             >
-              Open Folder
+              {t("settings.vault.openFolder")}
             </button>
           </SettingRow>
 
@@ -339,11 +363,10 @@ export function VaultSettingsSection({
             <div className="settings-row-top">
               <div className="settings-row-info">
                 <span className="settings-row-label">
-                  Clean Unused Attachments
+                  {t("settings.vault.cleanUnused")}
                 </span>
                 <span className="settings-row-hint">
-                  Find files in <code>attachments/</code> not referenced by any
-                  note and move them safely to Trash.
+                  {t("settings.vault.cleanUnusedHint")}
                 </span>
               </div>
               <div className="settings-control">
@@ -355,7 +378,9 @@ export function VaultSettingsSection({
                     void handleScanUnused();
                   }}
                 >
-                  {attachmentsBusy ? "Scanning..." : "Scan Unused"}
+                  {attachmentsBusy
+                    ? t("settings.vault.scanning")
+                    : t("settings.vault.scanUnused")}
                 </button>
                 {unusedReport && unusedReport.files.length > 0 && (
                   <button
@@ -412,6 +437,145 @@ export function VaultSettingsSection({
             )}
           </div>
 
+          <SettingRow
+            settingId="vault.autoTrashUnusedAttachments"
+            highlighted={
+              highlightedSettingId === "vault.autoTrashUnusedAttachments"
+            }
+            label={t("settings.vault.autoTrash")}
+            htmlFor="vault-auto-trash-attachments"
+            hint={t("settings.vault.autoTrashHint")}
+          >
+            <button
+              id="vault-auto-trash-attachments"
+              type="button"
+              role="switch"
+              aria-checked={appSettings.autoTrashUnusedAttachments}
+              className="settings-switch"
+              onClick={() =>
+                onUpdateAppSettings(
+                  (prev) => ({
+                    ...prev,
+                    autoTrashUnusedAttachments:
+                      !prev.autoTrashUnusedAttachments,
+                  }),
+                  { label: "Auto-clean unused attachments" },
+                )
+              }
+            />
+            <SettingResetButton
+              disabled={appSettings.autoTrashUnusedAttachments === true}
+              label="Auto-Clean Unused Attachments"
+              onClick={() =>
+                onUpdateAppSettings(
+                  (prev) => ({
+                    ...prev,
+                    autoTrashUnusedAttachments: true,
+                  }),
+                  { label: "Reset Auto-Clean Unused Attachments" },
+                )
+              }
+            />
+          </SettingRow>
+
+          {appSettings.autoTrashUnusedAttachments && (
+            <SettingRow
+              settingId="vault.unusedAttachmentGraceMinutes"
+              highlighted={
+                highlightedSettingId === "vault.unusedAttachmentGraceMinutes"
+              }
+              label={t("settings.vault.graceWindow")}
+              htmlFor="vault-attachment-grace-select"
+              hint={t("settings.vault.graceWindowHint")}
+            >
+              <select
+                id="vault-attachment-grace-select"
+                className="settings-select"
+                value={
+                  customGraceMode
+                    ? "custom"
+                    : String(appSettings.unusedAttachmentGraceMinutes)
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "custom") {
+                    setCustomGraceMode(true);
+                    return;
+                  }
+                  const mins = Number.parseInt(val, 10);
+                  if (Number.isFinite(mins)) {
+                    setCustomGraceMode(false);
+                    onUpdateAppSettings(
+                      (prev) => ({
+                        ...prev,
+                        unusedAttachmentGraceMinutes: Math.min(
+                          MAX_UNUSED_ATTACHMENT_GRACE_MINUTES,
+                          Math.max(0, mins),
+                        ),
+                      }),
+                      { label: "Attachment protection window" },
+                    );
+                  }
+                }}
+              >
+                {GRACE_PRESETS.map((preset) => (
+                  <option key={preset.value} value={String(preset.value)}>
+                    {t(preset.labelKey)}
+                  </option>
+                ))}
+                <option value="custom">{t("common.customMinutes")}</option>
+              </select>
+              {customGraceMode && (
+                <input
+                  type="number"
+                  min={0}
+                  max={MAX_UNUSED_ATTACHMENT_GRACE_MINUTES}
+                  className="settings-input settings-input-compact"
+                  aria-label="Custom protection minutes"
+                  value={customGraceInput}
+                  onChange={(e) => {
+                    const nextRaw = e.target.value;
+                    setCustomGraceInput(nextRaw);
+                    const parsed = Number.parseInt(nextRaw, 10);
+                    if (Number.isFinite(parsed)) {
+                      onUpdateAppSettings(
+                        (prev) => ({
+                          ...prev,
+                          unusedAttachmentGraceMinutes: Math.min(
+                            MAX_UNUSED_ATTACHMENT_GRACE_MINUTES,
+                            Math.max(0, parsed),
+                          ),
+                        }),
+                        {
+                          label: "Attachment protection window",
+                          coalesceKey: "vault.unusedAttachmentGraceMinutes",
+                        },
+                      );
+                    }
+                  }}
+                />
+              )}
+              <SettingResetButton
+                disabled={
+                  appSettings.unusedAttachmentGraceMinutes ===
+                  DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES
+                }
+                label="Attachment Protection Window"
+                onClick={() => {
+                  setCustomGraceMode(false);
+                  onUpdateAppSettings(
+                    (prev) => ({
+                      ...prev,
+                      unusedAttachmentGraceMinutes:
+                        DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES,
+                    }),
+                    { label: "Reset Attachment Protection Window" },
+                  );
+                }}
+              />
+            </SettingRow>
+          )}
+
           <div
             data-setting-id="vault.excludedFolders"
             className={`settings-row settings-row-stacked${rowHighlightClass(highlightedSettingId, "vault.excludedFolders")}`}
@@ -422,12 +586,10 @@ export function VaultSettingsSection({
                   htmlFor="excluded-folders-input"
                   className="settings-row-label"
                 >
-                  Excluded Folders
+                  {t("settings.vault.excludedFolders")}
                 </label>
                 <span className="settings-row-hint">
-                  Folder names or relative paths hidden from Explorer, watcher,
-                  and Inkbar (e.g. <code>node_modules</code> or{" "}
-                  <code>archive/drafts</code>).
+                  {t("settings.vault.excludedFoldersHint")}
                 </span>
               </div>
               <div className="settings-control">
@@ -443,7 +605,7 @@ export function VaultSettingsSection({
                     type="text"
                     className="settings-input settings-input-mono"
                     value={excludedInput}
-                    placeholder="e.g. node_modules"
+                    placeholder="node_modules"
                     onChange={(e) => {
                       setExcludedInput(e.target.value);
                       if (excludedError) {
@@ -452,12 +614,12 @@ export function VaultSettingsSection({
                     }}
                   />
                   <button type="submit" className="btn">
-                    Add
+                    {t("settings.vault.add")}
                   </button>
                 </form>
                 <SettingResetButton
                   disabled={vaultSettings.excludedFolders.length === 0}
-                  label="Excluded Folders"
+                  label={t("settings.vault.excludedFolders")}
                   onClick={() => {
                     setExcludedError(null);
                     void onUpdateVaultSettings(

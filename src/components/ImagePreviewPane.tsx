@@ -5,6 +5,7 @@ import {
   type MediaBlobEntry,
   type VaultMediaCache,
 } from "../core/mediaFiles";
+import { t } from "../i18n";
 import { baseNameFromRelativePath } from "../lib/relativePath";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import {
@@ -256,14 +257,14 @@ export function ImagePreviewPane({
       {
         kind: "item",
         id: "reveal-explorer",
-        label: "Reveal in Explorer",
+        label: t("menu.revealInExplorer"),
         icon: RevealFileIcon,
         onSelect: () => onRevealInExplorer(relativePath),
       },
       {
         kind: "item",
         id: "reveal-fm",
-        label: "Reveal in File Manager",
+        label: t("menu.revealInFileManager"),
         icon: FolderIcon,
         onSelect: () => onRevealInFileManager(relativePath),
       },

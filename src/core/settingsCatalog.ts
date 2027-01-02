@@ -31,7 +31,34 @@ export const SETTINGS_SECTIONS: readonly {
 ];
 
 export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
-  // General (Layout & Window)
+  // General (Language, Layout & Window)
+  {
+    settingId: "general.language",
+    section: "general",
+    sectionLabel: "General",
+    title: "Language",
+    description:
+      "Choose the interface language (English, Turkish, Spanish, Russian, German, French, Italian).",
+    keywords: [
+      "language",
+      "locale",
+      "i18n",
+      "translation",
+      "dil",
+      "turkish",
+      "türkçe",
+      "idioma",
+      "español",
+      "язык",
+      "русский",
+      "sprache",
+      "deutsch",
+      "langue",
+      "français",
+      "lingua",
+      "italiano",
+    ],
+  },
   {
     settingId: "general.zoomLevel",
     section: "general",
@@ -133,21 +160,29 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
 
   // Appearance & CSS Snippets
   {
-    settingId: "appearance.mode",
+    settingId: "appearance.theme",
     section: "appearance",
     sectionLabel: "Appearance",
-    title: "Color Mode",
-    description: "Switch between Dark, Light, or System color mode.",
-    keywords: ["theme", "dark", "light", "system", "mode", "color"],
-    requiresVault: true,
-  },
-  {
-    settingId: "appearance.darkSurface",
-    section: "appearance",
-    sectionLabel: "Appearance",
-    title: "Dark Surface Tone",
-    description: "Choose between Classic dark gray, Midnight deep dark, or cool Slate surfaces.",
-    keywords: ["dark", "surface", "contrast", "midnight", "slate", "black", "gray", "theme"],
+    title: "Theme",
+    description:
+      "Follow system preference (Classic / Paper Light) or pick any dark or light theme.",
+    keywords: [
+      "theme",
+      "dark",
+      "light",
+      "system",
+      "mode",
+      "color",
+      "surface",
+      "classic",
+      "midnight",
+      "slate",
+      "nord",
+      "gruvbox",
+      "forest",
+      "paper",
+      "sepia",
+    ],
     requiresVault: true,
   },
   {
@@ -240,6 +275,24 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     title: "Clean Unused Attachments",
     description: "Scan for unreferenced media files in attachments/ and move them to Trash.",
     keywords: ["attachments", "unused", "orphan", "clean", "trash", "storage", "cleanup"],
+    requiresVault: true,
+  },
+  {
+    settingId: "vault.autoTrashUnusedAttachments",
+    section: "vault",
+    sectionLabel: "Vault",
+    title: "Auto-Clean Unused Attachments",
+    description: "Automatically move unreferenced attachments to OS Trash when closing or switching vaults.",
+    keywords: ["attachments", "unused", "auto", "clean", "trash", "automatic", "cleanup"],
+    requiresVault: true,
+  },
+  {
+    settingId: "vault.unusedAttachmentGraceMinutes",
+    section: "vault",
+    sectionLabel: "Vault",
+    title: "Attachment Protection Window",
+    description: "Protect recently added attachments for a configurable number of minutes before auto-cleaning.",
+    keywords: ["attachments", "grace", "delay", "minutes", "protection", "window", "auto"],
     requiresVault: true,
   },
   {

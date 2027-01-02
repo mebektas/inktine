@@ -14,6 +14,7 @@ import {
   type VaultBarTagHit,
 } from "../core/vaultBarIndex";
 import { formatError } from "../lib/errors";
+import { useI18n } from "../i18n";
 import { isMacOS } from "../lib/platform";
 import { parentRelativePath } from "../lib/relativePath";
 import { useEscapeKey } from "../lib/useEscapeKey";
@@ -114,6 +115,7 @@ export function VaultBarModal({
   onNavigateToSetting,
   onClose,
 }: VaultBarModalProps) {
+  const { t } = useI18n();
   const [rawInput, setRawInput] = useState("");
   const [folderScope, setFolderScope] = useState<string | null>(null);
   const [activeTag, setActiveTag] = useState<string | null>(null);
@@ -488,7 +490,7 @@ export function VaultBarModal({
               className={`vaultbar-mode-tab${parsed.mode === "files" ? " is-active" : ""}`}
               onClick={() => switchVaultBarMode("")}
             >
-              Files
+              {t("inkbar.tab.files")}
             </button>
             <button
               type="button"
@@ -497,7 +499,7 @@ export function VaultBarModal({
               className={`vaultbar-mode-tab${parsed.mode === "fulltext" ? " is-active" : ""}`}
               onClick={() => switchVaultBarMode("?")}
             >
-              ? Content
+              ? {t("inkbar.tab.search")}
             </button>
             <button
               type="button"
@@ -506,7 +508,7 @@ export function VaultBarModal({
               className={`vaultbar-mode-tab${parsed.mode === "commands" ? " is-active" : ""}`}
               onClick={() => switchVaultBarMode(">")}
             >
-              &gt; Commands
+              &gt; {t("inkbar.tab.commands")}
             </button>
             <button
               type="button"
@@ -515,7 +517,7 @@ export function VaultBarModal({
               className={`vaultbar-mode-tab${parsed.mode === "tags" ? " is-active" : ""}`}
               onClick={() => switchVaultBarMode("/")}
             >
-              / Tags
+              / {t("inkbar.tab.tags")}
             </button>
             <button
               type="button"
@@ -524,7 +526,7 @@ export function VaultBarModal({
               className={`vaultbar-mode-tab${parsed.mode === "settings" ? " is-active" : ""}`}
               onClick={() => switchVaultBarMode(",")}
             >
-              , Settings
+              , {t("inkbar.tab.settings")}
             </button>
           </div>
           <button
@@ -584,7 +586,15 @@ export function VaultBarModal({
                 ? `Search inside ${folderScope}...`
                 : activeTag
                   ? `Filter notes tagged #${activeTag}...`
-                  : "Search files, ? content, > commands, , settings, / tags..."
+                  : parsed.mode === "fulltext"
+                    ? t("inkbar.placeholder.fulltext")
+                    : parsed.mode === "commands"
+                      ? t("inkbar.placeholder.commands")
+                      : parsed.mode === "settings"
+                        ? t("inkbar.placeholder.settings")
+                        : parsed.mode === "tags"
+                          ? t("inkbar.placeholder.tags")
+                          : t("inkbar.placeholder.files")
             }
             aria-label="Inkbar query"
             onChange={(e) => {

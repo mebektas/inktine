@@ -390,7 +390,7 @@ export function registerBuiltinSidebarViews(
 ): void {
   registry.registerSidebarView({
     id: "explorer",
-    title: "Explorer",
+    title: "Files",
     slot: "left",
     order: 0,
     icon: FolderIcon,

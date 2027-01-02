@@ -8,6 +8,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { CodeBlockCopyWidget } from "./codeBlockWidget";
 import {
   createFrontmatterPreviewExtension,
   findFrontmatterBlock,
@@ -17,7 +18,10 @@ import {
   type InlineImagePreviewOptions,
 } from "./imageWidget";
 import { BARE_URL_RE, trimBareUrlMatch } from "./linkNavigation";
-import { createTablePreviewExtension } from "./tableWidget";
+import {
+  createTablePreviewExtension,
+  isTableInRawMode,
+} from "./tableWidget";
 
 export type EditorMode = "live" | "source" | "reading";
 
@@ -180,11 +184,17 @@ const codeBlockFirstLineDeco = Decoration.line({
 const codeBlockLastLineDeco = Decoration.line({
   class: "cm-lp-codeblock-line cm-lp-codeblock-last",
 });
-const codeBlockFirstFenceMutedDeco = Decoration.line({
-  class: "cm-lp-codeblock-line cm-lp-codeblock-first cm-lp-codeblock-fence",
+const codeBlockFirstFenceCleanDeco = Decoration.line({
+  class: "cm-lp-codeblock-line cm-lp-codeblock-first cm-lp-codeblock-fence-clean",
 });
-const codeBlockLastFenceMutedDeco = Decoration.line({
-  class: "cm-lp-codeblock-line cm-lp-codeblock-last cm-lp-codeblock-fence",
+const codeBlockLastFenceCleanDeco = Decoration.line({
+  class: "cm-lp-codeblock-line cm-lp-codeblock-last cm-lp-codeblock-fence-clean",
+});
+const codeBlockFenceMark = Decoration.mark({
+  class: "cm-lp-codeblock-fence-text",
+});
+const codeBlockLangMark = Decoration.mark({
+  class: "cm-lp-codeblock-lang-text",
 });
 const hrLineDeco = Decoration.line({ class: "cm-lp-hr-line" });
 const frontmatterLineDeco = Decoration.line({
@@ -404,6 +414,17 @@ export function buildMarkdownDecorationsFromState(
 
           const lineFrom = Math.max(startLine.number, visibleStartLine);
           const lineTo = Math.min(endLine.number, visibleEndLine);
+          const hideOpeningTicks = hideSyntax && !firstLineTouched;
+          const hideClosingTicks = isClosed && hideSyntax && !lastLineTouched;
+
+          const bodyLines: string[] = [];
+          const firstBodyLine = startLine.number + 1;
+          const lastBodyLine = isClosed ? endLine.number - 1 : endLine.number;
+          for (let b = firstBodyLine; b <= lastBodyLine; b++) {
+            bodyLines.push(doc.line(b).text);
+          }
+          const codeBody = bodyLines.join("\n");
+
           for (let lineNo = lineFrom; lineNo <= lineTo; lineNo++) {
             if (seenCodeLines.has(lineNo)) {
               continue;
@@ -416,18 +437,47 @@ export function buildMarkdownDecorationsFromState(
               decos.push(codeBlockSingleLineDeco.range(line.from));
             } else if (isFirst) {
               decos.push(
-                (hideSyntax && !firstLineTouched
-                  ? codeBlockFirstFenceMutedDeco
+                (hideOpeningTicks
+                  ? codeBlockFirstFenceCleanDeco
                   : codeBlockFirstLineDeco
                 ).range(line.from),
               );
+              const fenceMatch = /^(\s*(?:`{3,}|~{3,}))(.*)$/.exec(line.text);
+              if (fenceMatch) {
+                const ticksEnd = line.from + fenceMatch[1].length;
+                if (hideOpeningTicks) {
+                  if (ticksEnd > line.from) {
+                    decos.push(hiddenMark.range(line.from, ticksEnd));
+                  }
+                  if (line.to > ticksEnd) {
+                    decos.push(codeBlockLangMark.range(ticksEnd, line.to));
+                  }
+                } else if (line.to > line.from) {
+                  decos.push(codeBlockFenceMark.range(line.from, line.to));
+                }
+              }
+              if (mode !== "source") {
+                decos.push(
+                  Decoration.widget({
+                    widget: new CodeBlockCopyWidget(codeBody),
+                    side: 1,
+                  }).range(line.to),
+                );
+              }
             } else if (isLast) {
               decos.push(
-                (isClosed && hideSyntax && !lastLineTouched
-                  ? codeBlockLastFenceMutedDeco
+                (hideClosingTicks
+                  ? codeBlockLastFenceCleanDeco
                   : codeBlockLastLineDeco
                 ).range(line.from),
               );
+              if (hideClosingTicks) {
+                if (line.to > line.from) {
+                  decos.push(hiddenMark.range(line.from, line.to));
+                }
+              } else if (isClosed && line.to > line.from) {
+                decos.push(codeBlockFenceMark.range(line.from, line.to));
+              }
             } else {
               decos.push(codeBlockLineDeco.range(line.from));
             }
@@ -441,12 +491,11 @@ export function buildMarkdownDecorationsFromState(
           return;
         }
 
-        // Style raw Markdown tables cleanly in source mode or while editing a table in live mode
+        // Style raw Markdown tables cleanly in source mode or while explicitly editing raw Markdown in live mode
         if (name === "Table") {
           const renderedAsWidget =
             mode === "reading" ||
-            (mode === "live" &&
-              !selectionTouchesRange(state, node.from, node.to));
+            (mode === "live" && !isTableInRawMode(state, node.from, node.to));
           if (renderedAsWidget) {
             return false;
           }

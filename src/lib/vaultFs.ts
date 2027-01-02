@@ -117,12 +117,20 @@ export const vaultFs = {
     return invoke<void>("open_attachments_folder");
   },
 
-  scanUnusedAttachments(): Promise<UnusedAttachmentsReport> {
-    return invoke<UnusedAttachmentsReport>("scan_unused_attachments");
+  scanUnusedAttachments(
+    minAgeMinutes?: number,
+  ): Promise<UnusedAttachmentsReport> {
+    return invoke<UnusedAttachmentsReport>("scan_unused_attachments", {
+      minAgeMinutes: minAgeMinutes ?? null,
+    });
   },
 
-  trashUnusedAttachments(): Promise<TrashUnusedAttachmentsResult> {
-    return invoke<TrashUnusedAttachmentsResult>("trash_unused_attachments");
+  trashUnusedAttachments(
+    minAgeMinutes?: number,
+  ): Promise<TrashUnusedAttachmentsResult> {
+    return invoke<TrashUnusedAttachmentsResult>("trash_unused_attachments", {
+      minAgeMinutes: minAgeMinutes ?? null,
+    });
   },
 
   createNote(relativePath: string): Promise<TreeNode> {

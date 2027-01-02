@@ -18,6 +18,7 @@ import {
 import {
   buildTableDecorations,
   parseMarkdownTable,
+  setRawTableRangeEffect,
 } from "../../editor/tableWidget";
 import {
   composeRenamedNoteFileName,
@@ -304,8 +305,12 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
       "live",
     );
     const closedLineStarts: number[] = [];
-    closedDecos.between(0, closedDoc.length, (from, to) => {
-      if (from === to) {
+    closedDecos.between(0, closedDoc.length, (from, to, deco) => {
+      if (
+        from === to &&
+        typeof deco.spec.class === "string" &&
+        deco.spec.class.includes("cm-lp-codeblock-line")
+      ) {
         closedLineStarts.push(from);
       }
     });
@@ -484,18 +489,25 @@ describe("EditorSessionStore & CodeMirror UnifiedUndo integration", () => {
     });
     expect(outsideRanges).toEqual([[0, tableRaw.length]]);
 
-    // Cursor inside table -> raw Markdown source stays editable (no block widget)
-    const insideState = outsideState.update({ selection: { anchor: 5 } }).state;
-    const insideDecos = buildTableDecorations(insideState, "live");
-    const insideRanges: [number, number][] = [];
-    insideDecos.between(0, doc.length, (from, to) => {
-      insideRanges.push([from, to]);
+    // Interactive table stays rendered in live mode until explicitly flipped to raw Markdown
+    const rawState = outsideState.update({
+      effects: setRawTableRangeEffect.of({ from: 0, to: tableRaw.length }),
+      selection: { anchor: 5 },
+    }).state;
+    const rawDecos = buildTableDecorations(rawState, "live");
+    const rawRanges: [number, number][] = [];
+    rawDecos.between(0, doc.length, (from, to) => {
+      rawRanges.push([from, to]);
     });
-    expect(insideRanges).toEqual([]);
+    expect(rawRanges).toEqual([]);
+
+    // Moving cursor back outside restores interactive table rendering
+    const restoredState = rawState.update({ selection: { anchor: doc.length } }).state;
+    expect(buildTableDecorations(restoredState, "live").size).toBe(1);
 
     // Source mode never replaces table; reading mode always replaces table
     expect(buildTableDecorations(outsideState, "source").size).toBe(0);
-    expect(buildTableDecorations(insideState, "reading").size).toBe(1);
+    expect(buildTableDecorations(rawState, "reading").size).toBe(1);
   });
 
   it("parses and decorates callout blocks with variant classes and header widget", () => {

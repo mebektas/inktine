@@ -80,7 +80,7 @@ describe("ViewRegistry & SidebarRegistry", () => {
       "outline",
       "inspector",
     ]);
-    expect(registry.getSidebarView("explorer")?.title).toBe("Explorer");
+    expect(registry.getSidebarView("explorer")?.title).toBe("Files");
     expect(registry.getSidebarView("bookmarks")?.title).toBe("Bookmarks");
   });
 });
