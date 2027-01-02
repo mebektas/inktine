@@ -201,6 +201,15 @@ pub struct UnusedAttachmentsReport {
     pub total_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashUnusedAttachmentsResult {
@@ -691,6 +700,8 @@ pub struct AppSettings {
     pub auto_trash_unused_attachments: bool,
     #[serde(default = "default_unused_attachment_grace_minutes")]
     pub unused_attachment_grace_minutes: u32,
+    #[serde(default = "default_check_updates_on_startup")]
+    pub check_updates_on_startup: bool,
 }
 
 pub const DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES: u32 = 15;
@@ -701,6 +712,10 @@ fn default_app_language() -> String {
 }
 
 fn default_auto_trash_unused_attachments() -> bool {
+    true
+}
+
+fn default_check_updates_on_startup() -> bool {
     true
 }
 
@@ -777,6 +792,7 @@ impl Default for AppSettings {
             language: default_app_language(),
             auto_trash_unused_attachments: default_auto_trash_unused_attachments(),
             unused_attachment_grace_minutes: default_unused_attachment_grace_minutes(),
+            check_updates_on_startup: default_check_updates_on_startup(),
         }
     }
 }

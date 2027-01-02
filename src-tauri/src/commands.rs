@@ -30,8 +30,8 @@ use crate::state::{
     recent_vault_id, sanitize_font_family, sanitize_zoom, AppSettings, AppState,
     ConsumeDroppedAttachmentsResult, CssSnippet, NodeKind, NoteFileContent, SortOrder,
     TrashUnusedAttachmentsResult, TrashedEntryInfo, TreeNode, UnusedAttachmentInfo,
-    UnusedAttachmentsReport, VaultBookmarks, VaultInfo, VaultLayout, VaultSettings, VaultTheme,
-    WriteNoteResult,
+    UnusedAttachmentsReport, UpdateCheckResult, VaultBookmarks, VaultInfo, VaultLayout,
+    VaultSettings, VaultTheme, WriteNoteResult,
 };
 use crate::vault_index::{
     NoteBacklinksResponse, TagCountEntry, VaultGraphData, VaultSearchQuery, VaultSearchResponse,
@@ -2601,6 +2601,117 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     open_url_in_os(&clean)
 }
 
+const GITHUB_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/mebektas/inktine/releases/latest";
+const GITHUB_RELEASES_URL_PREFIX: &str = "https://github.com/mebektas/inktine/releases/";
+const GITHUB_RELEASES_FALLBACK_URL: &str = "https://github.com/mebektas/inktine/releases/latest";
+
+fn format_display_version(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() == 3 && parts[2] == "0" {
+        format!("{}.{}", parts[0], parts[1])
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn parse_version_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let core = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_version_tuple(current), parse_version_tuple(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
+fn parse_github_release_response(
+    current_version: &str,
+    body: &str,
+) -> Result<UpdateCheckResult, String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("Invalid release metadata: {e}"))?;
+    let tag_name = parsed
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| String::from("Release metadata missing tag_name"))?;
+    let raw_url = parsed
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let release_url = if raw_url.starts_with(GITHUB_RELEASES_URL_PREFIX) {
+        raw_url.to_owned()
+    } else {
+        String::from(GITHUB_RELEASES_FALLBACK_URL)
+    };
+
+    Ok(UpdateCheckResult {
+        current_version: format_display_version(current_version),
+        latest_version: format_display_version(tag_name),
+        update_available: is_newer_version(current_version, tag_name),
+        release_url,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn configure_hidden_curl(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_hidden_curl(_cmd: &mut Command) {}
+
+fn fetch_latest_release_metadata() -> Result<UpdateCheckResult, String> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        "8",
+        "--max-filesize",
+        "262144",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: inktine-updater",
+        GITHUB_RELEASES_API_URL,
+    ])
+    .stdin(Stdio::null());
+    configure_hidden_curl(&mut cmd);
+
+    let output = cmd
+        .output()
+        .map_err(|_| String::from("Could not run curl to check for updates"))?;
+    if !output.status.success() {
+        return Err(String::from("Update check failed (offline or GitHub unreachable)"));
+    }
+    let body = String::from_utf8(output.stdout)
+        .map_err(|_| String::from("Update response was not valid UTF-8"))?;
+    parse_github_release_response(env!("CARGO_PKG_VERSION"), &body)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(fetch_latest_release_metadata)
+        .await
+        .map_err(|e| format!("Update check task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn reveal_in_file_manager(
     state: State<'_, AppState>,
@@ -3822,5 +3933,36 @@ mod tests {
         assert!(get_entry_absolute_path_in_vault(&root, "missing.md").is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_version_comparison_and_response_parsing_enforce_repo_url() {
+        assert!(!is_newer_version("1.0.0", "v1.0"));
+        assert!(!is_newer_version("1.0.0", "v1.0.0"));
+        assert!(!is_newer_version("1.0.0", "v0.5.1"));
+        assert!(is_newer_version("1.0.0", "v1.0.1"));
+        assert!(is_newer_version("1.0.0", "v1.1"));
+        assert!(is_newer_version("1.0.0", "v2.0"));
+
+        let ok = parse_github_release_response(
+            "1.0.0",
+            r#"{"tag_name":"v1.1","html_url":"https://github.com/mebektas/inktine/releases/tag/v1.1"}"#,
+        )
+        .unwrap();
+        assert_eq!(ok.current_version, "1.0");
+        assert_eq!(ok.latest_version, "1.1");
+        assert!(ok.update_available);
+        assert_eq!(
+            ok.release_url,
+            "https://github.com/mebektas/inktine/releases/tag/v1.1"
+        );
+
+        let untrusted = parse_github_release_response(
+            "1.0.0",
+            r#"{"tag_name":"v1.0","html_url":"https://evil.example/phish"}"#,
+        )
+        .unwrap();
+        assert!(!untrusted.update_available);
+        assert_eq!(untrusted.release_url, GITHUB_RELEASES_FALLBACK_URL);
     }
 }

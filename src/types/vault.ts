@@ -155,6 +155,14 @@ export interface AppSettings {
   language: AppLanguage;
   autoTrashUnusedAttachments: boolean;
   unusedAttachmentGraceMinutes: number;
+  checkUpdatesOnStartup: boolean;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
 }
 
 export type ThemeMode = "dark" | "light" | "system";

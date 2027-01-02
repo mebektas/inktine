@@ -7,12 +7,21 @@ import {
   formatZoomPercent,
 } from "../../core/layoutSettings";
 import { LANGUAGE_OPTIONS, useI18n } from "../../i18n";
-import type { AppLanguage, AppSettings } from "../../types/vault";
+import type {
+  AppLanguage,
+  AppSettings,
+  UpdateCheckResult,
+} from "../../types/vault";
 import { SettingResetButton, SettingRow } from "./SettingsPrimitives";
 
 export interface GeneralSettingsSectionProps {
   appSettings: AppSettings;
   highlightedSettingId: string | null;
+  updateCheckResult: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  updateCheckError: boolean;
+  onCheckForUpdates: () => Promise<void>;
+  onOpenReleaseUrl: (url: string) => void;
   onAdjustZoom: (action: "in" | "out" | "reset") => void;
   onToggleSidebar: () => void;
   onToggleRightPanel: () => void;
@@ -27,6 +36,11 @@ export interface GeneralSettingsSectionProps {
 export function GeneralSettingsSection({
   appSettings,
   highlightedSettingId,
+  updateCheckResult,
+  checkingUpdates,
+  updateCheckError,
+  onCheckForUpdates,
+  onOpenReleaseUrl,
   onAdjustZoom,
   onToggleSidebar,
   onToggleRightPanel,
@@ -215,6 +229,89 @@ export function GeneralSettingsSection({
             label={t("settings.general.panelWidths")}
             onClick={onResetPanelWidths}
           />
+        </SettingRow>
+
+        <SettingRow
+          settingId="general.checkUpdatesOnStartup"
+          highlighted={highlightedSettingId === "general.checkUpdatesOnStartup"}
+          label={t("settings.general.autoUpdates")}
+          htmlFor="general-auto-updates-switch"
+          hint={t("settings.general.autoUpdatesHint")}
+        >
+          <button
+            id="general-auto-updates-switch"
+            type="button"
+            role="switch"
+            aria-checked={appSettings.checkUpdatesOnStartup}
+            className="settings-switch"
+            onClick={() =>
+              onUpdateAppSettings(
+                (prev) => ({
+                  ...prev,
+                  checkUpdatesOnStartup: !prev.checkUpdatesOnStartup,
+                }),
+                { label: "Toggle automatic update check" },
+              )
+            }
+          />
+          <SettingResetButton
+            disabled={
+              appSettings.checkUpdatesOnStartup ===
+              DEFAULT_APP_SETTINGS.checkUpdatesOnStartup
+            }
+            label={t("settings.general.autoUpdates")}
+            onClick={() =>
+              onUpdateAppSettings(
+                (prev) => ({
+                  ...prev,
+                  checkUpdatesOnStartup:
+                    DEFAULT_APP_SETTINGS.checkUpdatesOnStartup,
+                }),
+                { label: "Reset automatic update check" },
+              )
+            }
+          />
+        </SettingRow>
+
+        <SettingRow
+          settingId="general.checkForUpdates"
+          highlighted={highlightedSettingId === "general.checkForUpdates"}
+          label={t("settings.general.updates")}
+          hint={
+            updateCheckError
+              ? t("settings.general.updateCheckFailed")
+              : updateCheckResult
+                ? updateCheckResult.updateAvailable
+                  ? t("settings.general.updateAvailable", {
+                      version: updateCheckResult.latestVersion,
+                    })
+                  : t("settings.general.upToDate", {
+                      version: updateCheckResult.currentVersion,
+                    })
+                : t("settings.general.updatesHint")
+          }
+        >
+          {updateCheckResult?.updateAvailable && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onOpenReleaseUrl(updateCheckResult.releaseUrl)}
+            >
+              {t("settings.general.openRelease")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn"
+            disabled={checkingUpdates}
+            onClick={() => {
+              void onCheckForUpdates();
+            }}
+          >
+            {checkingUpdates
+              ? t("settings.general.checkingUpdates")
+              : t("settings.general.checkNow")}
+          </button>
         </SettingRow>
       </div>
     </section>

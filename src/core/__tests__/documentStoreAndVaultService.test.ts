@@ -36,6 +36,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       language: "auto",
       autoTrashUnusedAttachments: true,
       unusedAttachmentGraceMinutes: 15,
+      checkUpdatesOnStartup: true,
     }),
     createAndOpenVault: vi.fn().mockResolvedValue(null),
     closeVault: vi.fn().mockResolvedValue(undefined),
@@ -100,6 +101,12 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       Promise.resolve(`/vault/${relPath}`),
     ),
     openExternalUrl: vi.fn().mockResolvedValue(undefined),
+    checkForUpdates: vi.fn().mockResolvedValue({
+      currentVersion: "1.0",
+      latestVersion: "1.0",
+      updateAvailable: false,
+      releaseUrl: "https://github.com/mebektas/inktine/releases/latest",
+    }),
     readVaultSettings: vi.fn().mockResolvedValue({
       defaultNoteExtension: "md",
       sortOrder: "nameAsc",
@@ -131,6 +138,7 @@ function createMockFs(overrides: Partial<VaultFsApi> = {}): VaultFsApi {
       language: "auto",
       autoTrashUnusedAttachments: true,
       unusedAttachmentGraceMinutes: 15,
+      checkUpdatesOnStartup: true,
     }),
     writeAppSettings: vi.fn().mockImplementation((s) => Promise.resolve(s)),
     setWindowZoom: vi.fn().mockImplementation((z) => Promise.resolve(z)),

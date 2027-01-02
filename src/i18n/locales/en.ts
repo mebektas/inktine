@@ -85,6 +85,16 @@ export const en = {
   "settings.general.panelWidths": "Panel Widths",
   "settings.general.panelWidthsHint": "Primary: {left}px, Secondary: {right}px.",
   "settings.general.resetPanelWidths": "Reset to {width}px",
+  "settings.general.autoUpdates": "Check for Updates on Startup",
+  "settings.general.autoUpdatesHint": "Silently check GitHub Releases for newer versions when inktine opens.",
+  "settings.general.updates": "App Updates",
+  "settings.general.updatesHint": "Check GitHub Releases for a newer version of inktine.",
+  "settings.general.checkNow": "Check Now",
+  "settings.general.checkingUpdates": "Checking...",
+  "settings.general.upToDate": "You are up to date (v{version}).",
+  "settings.general.updateAvailable": "Update available: v{version}",
+  "settings.general.openRelease": "Download",
+  "settings.general.updateCheckFailed": "Could not check for updates right now.",
 
   // Settings: Editor
   "settings.editor.title": "Editor",
@@ -228,12 +238,12 @@ export const en = {
 
   // Settings: About
   "settings.about.title": "About inktine",
-  "settings.about.desc": "Local-first Markdown workspace engineered for speed, privacy, and plain-file durability.",
+  "settings.about.desc": "Fast, local-first Markdown notebook.",
   "settings.about.version": "Version {version}",
   "settings.about.architecture": "Architecture",
-  "settings.about.architectureValue": "Local-first plain Markdown files on your disk with Rust filesystem safety",
+  "settings.about.architectureValue": "Local plain Markdown files with Rust safety",
   "settings.about.privacy": "Privacy & Telemetry",
-  "settings.about.privacyValue": "Zero telemetry, zero analytics. The only background network call is optional update checks.",
+  "settings.about.privacyValue": "No telemetry or analytics · Optional update check only",
   "settings.about.runtime": "Runtime",
   "settings.about.activeVault": "Active Vault",
   "settings.about.noVaultOpen": "No vault open",

@@ -50,9 +50,15 @@ import { useVaultLifecycle } from "./hooks/useVaultLifecycle";
 import { useWorkspaceLayout } from "./hooks/useWorkspaceLayout";
 import { I18nProvider } from "./i18n";
 import { formatError } from "./lib/errors";
+import { isTauriRuntime } from "./lib/platform";
 import { useEscapeKey } from "./lib/useEscapeKey";
 import { vaultFs } from "./lib/vaultFs";
-import type { TreeNode, VaultBookmarks, VaultInfo } from "./types/vault";
+import type {
+  TreeNode,
+  UpdateCheckResult,
+  VaultBookmarks,
+  VaultInfo,
+} from "./types/vault";
 
 const LazySettingsView = lazy(() =>
   import("./components/SettingsView").then((mod) => ({
@@ -104,6 +110,11 @@ export default function App() {
   const [settingsRoutingSuspended, setSettingsRoutingSuspended] =
     useState(false);
   const [createVaultModalOpen, setCreateVaultModalOpen] = useState(false);
+  const [updateCheckResult, setUpdateCheckResult] =
+    useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckError, setUpdateCheckError] = useState(false);
+  const startupUpdateCheckedRef = useRef(false);
 
   const vaultRef = useRef<VaultInfo | null>(vault);
   vaultRef.current = vault;
@@ -243,6 +254,22 @@ export default function App() {
     setExpandedFolders,
     setVaultBarOpen,
     lastUndoNotification: undoSnapshot.lastNotification,
+    onAppSettingsLoaded: (loaded) => {
+      if (
+        startupUpdateCheckedRef.current ||
+        !loaded.checkUpdatesOnStartup ||
+        !isTauriRuntime()
+      ) {
+        return;
+      }
+      startupUpdateCheckedRef.current = true;
+      void vaultFs
+        .checkForUpdates()
+        .then((res) => {
+          setUpdateCheckResult(res);
+        })
+        .catch(() => {});
+    },
   });
 
   const focusSidebarPanelById = useCallback(
@@ -715,6 +742,24 @@ export default function App() {
       onOpenInksyncConflictFile: (relativePath) => {
         handleCloseSettings();
         void handleOpenFile(relativePath);
+      },
+      updateCheckResult,
+      checkingUpdates,
+      updateCheckError,
+      onCheckForUpdates: async () => {
+        setCheckingUpdates(true);
+        setUpdateCheckError(false);
+        try {
+          const res = await vaultFs.checkForUpdates();
+          setUpdateCheckResult(res);
+        } catch {
+          setUpdateCheckError(true);
+        } finally {
+          setCheckingUpdates(false);
+        }
+      },
+      onOpenReleaseUrl: (url) => {
+        void vaultFs.openExternalUrl(url).catch(() => {});
       },
     },
   };

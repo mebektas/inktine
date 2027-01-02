@@ -17,6 +17,7 @@ import type {
   TrashedEntryInfo,
   TreeNode,
   UnusedAttachmentsReport,
+  UpdateCheckResult,
   VaultBookmarks,
   VaultFsChangeBatch,
   VaultGraphData,
@@ -179,6 +180,10 @@ export const vaultFs = {
 
   openExternalUrl(url: string): Promise<void> {
     return invoke<void>("open_external_url", { url });
+  },
+
+  checkForUpdates(): Promise<UpdateCheckResult> {
+    return invoke<UpdateCheckResult>("check_for_updates");
   },
 
   readVaultSettings(): Promise<VaultSettings> {

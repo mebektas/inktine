@@ -168,6 +168,7 @@ pub fn run() {
             commands::reveal_in_file_manager,
             commands::get_entry_absolute_path,
             commands::open_external_url,
+            commands::check_for_updates,
             commands::read_vault_settings,
             commands::write_vault_settings,
             commands::read_app_settings,

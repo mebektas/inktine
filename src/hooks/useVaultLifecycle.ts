@@ -123,6 +123,7 @@ export interface UseVaultLifecycleParams {
   setExpandedFolders: Dispatch<SetStateAction<Record<string, boolean>>>;
   setVaultBarOpen: Dispatch<SetStateAction<boolean>>;
   lastUndoNotification: UndoNotification | null;
+  onAppSettingsLoaded?: (settings: AppSettings) => void;
 }
 
 export function useVaultLifecycle({
@@ -160,7 +161,10 @@ export function useVaultLifecycle({
   setExpandedFolders,
   setVaultBarOpen,
   lastUndoNotification,
+  onAppSettingsLoaded,
 }: UseVaultLifecycleParams) {
+  const onAppSettingsLoadedRef = useRef(onAppSettingsLoaded);
+  onAppSettingsLoadedRef.current = onAppSettingsLoaded;
   const [spotlightIndex, setSpotlightIndex] = useState<VaultSpotlightIndex>(
     EMPTY_SPOTLIGHT_INDEX,
   );
@@ -471,7 +475,8 @@ export function useVaultLifecycle({
           cur.autoTrashUnusedAttachments ===
             settings.autoTrashUnusedAttachments &&
           cur.unusedAttachmentGraceMinutes ===
-            settings.unusedAttachmentGraceMinutes
+            settings.unusedAttachmentGraceMinutes &&
+          cur.checkUpdatesOnStartup === settings.checkUpdatesOnStartup
         ) {
           return;
         }
@@ -673,6 +678,7 @@ export function useVaultLifecycle({
               .setWindowZoom(normalizedSettings.zoomLevel)
               .catch(() => {});
           }
+          onAppSettingsLoadedRef.current?.(normalizedSettings);
         }
         await core.vaultService.openVault();
       } catch (err) {

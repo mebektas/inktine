@@ -33,7 +33,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Why inktine?
 
-- **Local-first and private by default:** Your notes live as plain `.md` files on your disk. Zero telemetry, zero analytics, and a strict Content Security Policy (`script-src 'self'`). The only background network call is the optional AppImage update check (asks permission first; stays disabled when managed by `am`/`soar`/`dbin`).
+- **Local-first and private by default:** Your notes live as plain `.md` files on your disk. Zero telemetry, zero analytics, and a strict Content Security Policy (`script-src 'self'`). The only background network call is the optional update check (toggleable anytime in `Settings > General`, plus opt-in `zsync` delta updates on Linux AppImage).
 - **Native desktop footprint:** Powered by Tauri v2 (native Rust backend + system WebView) with bundled offline typography (`IBM Plex Sans` & `JetBrains Mono`) and unified `Lucide` icons.
 - **Modular core without arbitrary JS plugins:** Extensibility uses typed internal registries (`EventBus`, `CommandRegistry`, `ViewRegistry`, `SidebarRegistry`) and user-managed CSS snippets (`.inktine/snippets/*.css`).
 

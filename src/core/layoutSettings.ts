@@ -33,6 +33,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   language: "auto",
   autoTrashUnusedAttachments: true,
   unusedAttachmentGraceMinutes: DEFAULT_UNUSED_ATTACHMENT_GRACE_MINUTES,
+  checkUpdatesOnStartup: true,
 };
 
 export function clampPanelWidth(width: number): number {

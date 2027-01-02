@@ -27,6 +27,7 @@ import type {
   KeybindingsMap,
   TrashUnusedAttachmentsResult,
   UnusedAttachmentsReport,
+  UpdateCheckResult,
   VaultInfo,
   VaultSettings,
   VaultTheme,
@@ -107,6 +108,11 @@ export interface SettingsViewProps {
   onForgetInksyncPassphrase: () => Promise<InksyncStatus>;
   onDisconnectInksync: () => Promise<InksyncStatus>;
   onOpenInksyncConflictFile: (relativePath: string) => void;
+  updateCheckResult: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  updateCheckError: boolean;
+  onCheckForUpdates: () => Promise<void>;
+  onOpenReleaseUrl: (url: string) => void;
 }
 
 export function SettingsView({
@@ -150,6 +156,11 @@ export function SettingsView({
   onForgetInksyncPassphrase,
   onDisconnectInksync,
   onOpenInksyncConflictFile,
+  updateCheckResult,
+  checkingUpdates,
+  updateCheckError,
+  onCheckForUpdates,
+  onOpenReleaseUrl,
 }: SettingsViewProps) {
   const { t } = useI18n();
   const sectionLabelKey = (id: SettingsSectionId): TranslationKey =>
@@ -283,6 +294,9 @@ export function SettingsView({
             }}
           >
             <span>{t(sectionLabelKey(item.id))}</span>
+            {item.id === "general" && updateCheckResult?.updateAvailable && (
+              <span className="settings-nav-badge">1</span>
+            )}
             {item.id === "appearance" && snippetsEmergencyDisabled && (
               <span className="settings-nav-badge">Off</span>
             )}
@@ -356,6 +370,11 @@ export function SettingsView({
               <GeneralSettingsSection
                 appSettings={appSettings}
                 highlightedSettingId={highlightedSettingId}
+                updateCheckResult={updateCheckResult}
+                checkingUpdates={checkingUpdates}
+                updateCheckError={updateCheckError}
+                onCheckForUpdates={onCheckForUpdates}
+                onOpenReleaseUrl={onOpenReleaseUrl}
                 onAdjustZoom={onAdjustZoom}
                 onToggleSidebar={onToggleSidebar}
                 onToggleRightPanel={onToggleRightPanel}
